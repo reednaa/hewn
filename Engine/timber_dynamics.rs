@@ -315,7 +315,10 @@ impl TimberDynamics {
                 for j in 1..n { insert(blend(a, b, j as f32 / n as f32)); }
             }
         }
-        points.sort_by_key(|p| p.0);
+        // Many teeth of a socket touch at nearly the same depth. Coordinate
+        // order decides which of them carries the load, not mesh order.
+        points.sort_unstable_by(|(a, p), (b, q)| a.cmp(b).then(p.x.total_cmp(&q.x)).then(p.y.total_cmp(&q.y)).then(p.z.total_cmp(&q.z)));
+        points.dedup_by(|b, a| a.0 == b.0 && distance_squared(a.1, b.1) <= 1.0e-12);
         for cell in points.chunk_by(|a, b| a.0 == b.0) {
             let mut bounds = Extents::default();
             for p in cell { bounds.add(p.1); }

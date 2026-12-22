@@ -1,12 +1,10 @@
 //! Two renderers draw the same World and their pixels are compared.
 //!
-//! By default the second renderer submits everything, so a difference is an
-//! error of the visibility tests. With `--cfg render_reference` it comes from
-//! an older tree in build/render-reference, with its own shaders and
-//! resources. See FrameRate.md.
+//! The base renderer submits everything, so a difference is an error of the
+//! visibility tests. See FrameRate.md.
 use hewn::error::{Error, Res};
 use hewn::exhibit::Exhibit;
-use hewn::metal::{MTLCommandBuffer, MTLDevice, finish};
+use hewn::metal::{MTLCommandBuffer, MTLDevice, TextureRef, finish};
 use hewn::renderer::*;
 use hewn::walker::Walker;
 use objc2::rc::autoreleasepool;
@@ -14,23 +12,15 @@ use std::io::Write;
 #[path = "render_practice.rs"]
 mod trial;
 use trial::argument;
-#[cfg(render_reference)]
-#[path = "../../build/render-reference/Engine/renderer.rs"]
-mod reference;
-#[cfg(not(render_reference))]
-use hewn::renderer as reference;
-#[cfg(render_reference)]
-use hewn::*;
 
-macro_rules! render {
-    ($r:expr, $w:expr, $eye:expr, $time:expr, $target:expr, $ui:expr) => {{
-        let start = seconds();
-        let command = $r.render($w, $eye, $time, $target, Some($ui))?;
-        command.commit();
-        let cpu = seconds() - start;
-        finish(&command)?;
-        [cpu * 1000., (command.GPUEndTime() - command.GPUStartTime()) * 1000., (seconds() - start) * 1000.]
-    }};
+/// CPU, GPU and total milliseconds of one finished frame.
+fn render(r: &mut Renderer, w: &World, eye: Eye, time: f32, target: &TextureRef, ui: &Interface) -> Res<[f64; 3]> {
+    let start = seconds();
+    let command = r.render(w, eye, time, target, Some(ui))?;
+    command.commit();
+    let cpu = seconds() - start;
+    finish(&command)?;
+    Ok([cpu * 1000., (command.GPUEndTime() - command.GPUStartTime()) * 1000., (seconds() - start) * 1000.])
 }
 
 fn main() -> Res {
@@ -45,14 +35,11 @@ fn main() -> Res {
         std::process::exit(2);
     }
     let height = width * 9 / 16;
-    let root = std::env::current_dir()?;
-    if cfg!(render_reference) { std::env::set_current_dir(root.join("build/render-reference"))?; }
-    let mut old = reference::Renderer::new()?;
+    let mut old = Renderer::new()?;
     old.configure(width, height, mode, DisplaySettings::default())?;
-    std::env::set_current_dir(root)?;
     let mut opt = Renderer::new()?;
     opt.configure(width, height, mode, DisplaySettings::default())?;
-    old.culling = cfg!(render_reference);
+    old.culling = false;
     let mut w = Box::<World>::default();
     w.scene = scene;
     trial::landscape(&mut w, shot)?;
@@ -119,11 +106,11 @@ fn main() -> Res {
             let time = t * 3.;
             let (before, after);
             if i & 1 != 0 {
-                after = render!(opt, &w, eye, time, &b, &ui);
-                before = render!(old, &w, eye, time, &a, &ui);
+                after = render(&mut opt, &w, eye, time, &b, &ui)?;
+                before = render(&mut old, &w, eye, time, &a, &ui)?;
             } else {
-                before = render!(old, &w, eye, time, &a, &ui);
-                after = render!(opt, &w, eye, time, &b, &ui);
+                before = render(&mut old, &w, eye, time, &a, &ui)?;
+                after = render(&mut opt, &w, eye, time, &b, &ui)?;
             }
             if i < 0 { return Ok(()); }
             let (left, right) = (opt.read(&a), opt.read(&b));

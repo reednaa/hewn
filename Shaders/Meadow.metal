@@ -18,7 +18,7 @@ float3 bladeAxis(uint encoded){
     return normalize(float3(q.x,y,q.y));
 }
 Sprout bladePoint(device const Stem& stem,uint point,device const GrassPose& pose,float tick,float2 support){
-    // The cutter intersects this same three-segment curve in GrassPose.hpp.
+    // The cutter intersects this same three-segment curve in grass_pose.rs.
     constexpr uint joint[6]={0,0,1,1,0,1};
     constexpr float edge[6]={-1.,1.,-1.,-1.,1.,1.};
     float start=float(point/6u)/3.;
