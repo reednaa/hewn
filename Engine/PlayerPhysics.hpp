@@ -65,6 +65,40 @@ struct PlayerPhysics {
         V3 moment=cross(at-m.center(f),axis);
         return 1.f/m.mass+simd_dot(moment,m.inverseInertia(f,moment));
     }
+    // Use short chains of spheres inscribed in the moving sections for
+    // self contact. Neighbouring sections overlap by design at the joint.
+    struct Pair {int i,j;V3 point,normal;float depth;};
+    using Contacts=std::array<Pair,Parts*(Parts-1)/2>;
+    static int contacts(const Frames& pose,Contacts& result){
+        static constexpr float radius[Parts]={.083f,.047f,.112f,.092f,.091f,.049f,.049f,
+            .040f,.040f,.034f,.034f,.069f,.069f,.053f,.053f,.044f,.044f};
+        int count=0;
+        for(int i=1;i<Parts;i++)for(int j=0;j<i;j++){
+            if(parent[i]==j||parent[j]==i)continue;
+            auto& f=pose[i];auto& g=pose[j];
+            if(simd_distance_squared(f.origin,g.origin)>sq(.52f))continue;
+            auto step=[](int k,const shaping::Frame& a){
+                if(k>=LFoot)return a.z*.072f;
+                if(k>=LThigh)return a.y*.135f;
+                if(k>=LHand)return a.y*.027f;
+                if(k>=LArm)return a.y*.095f;
+                if(k>=Chest)return a.x*.052f;
+                return V3{};
+            };
+            V3 x=step(i,f),y=step(j,g);
+            float best=sq(radius[i]+radius[j]);
+            V3 a{},b{};
+            for(int u=-1;u<=1;u++)for(int v=-1;v<=1;v++){
+                V3 p=f.origin+u*x,q=g.origin+v*y;
+                float d=simd_distance_squared(p,q);
+                if(d<best){best=d;a=p;b=q;}
+            }
+            if(best<sq(radius[i]+radius[j])&&best>1.e-10f)
+                result[count++]={i,j,blend(a,b,radius[i]/(radius[i]+radius[j])),
+                                 unit(a-b),radius[i]+radius[j]-sqrtf(best)};
+        }
+        return count;
+    }
     template<class W>
     void fall(const W& w,Frames& pose,float dt){
         if(!falling){
@@ -72,6 +106,14 @@ struct PlayerPhysics {
                 segments[i].offset=relative(pose[parent[i]],pose[i]);
             falling=true;
         }
+        Contacts pairs;
+        int count=contacts(pose,pairs);
+        // Angular stops, expressed as maximum swing from the joint's
+        // last driven orientation. Prevent inversion under compression.
+        static constexpr float limits[Parts]={.55f,.47f,.34f,.38f,0,1.7f,1.7f,1.6f,1.6f,
+                                              .92f,.92f,1.1f,1.1f,1.35f,1.35f,.66f,.66f};
+        struct Stop {V3 n,ra,rb;float rate;};
+        Stop stop[Parts]{};
         // Passive joint resistance. Equal and opposite angular impulses
         // let the whole figure turn freely while limiting relative spin.
         for(int i=0;i<Parts;i++){
@@ -80,6 +122,13 @@ struct PlayerPhysics {
             auto& f=pose[i];auto& g=pose[j];
             auto rest=shaping::combined(g,segments[i].offset);
             V3 bend=(cross(f.x,rest.x)+cross(f.y,rest.y)+cross(f.z,rest.z))*.5f;
+            float sine=simd_length(bend);
+            if(sine>1.e-5f){
+                float cosine=.5f*(simd_dot(f.x,rest.x)+simd_dot(f.y,rest.y)+simd_dot(f.z,rest.z)-1);
+                float gap=atan2f(sine,cosine)-limits[i];
+                V3 n=bend/sine;
+                stop[i]={n,a.inverseInertia(f,n),b.inverseInertia(g,n),gap*(gap>0?.32f:1.f)/dt};
+            }
             V3 delta=bend*(i<=Belly?290.f:78.f)+(b.omega-a.omega)*14.f;
             for(V3 axis:{X,Y,Z}){
                 V3 ra=a.inverseInertia(f,axis),rb=b.inverseInertia(g,axis);
@@ -89,16 +138,33 @@ struct PlayerPhysics {
         }
         // Sequential impulses at the two joint sockets. World contact
         // from the preceding substep propagates up the chain.
-        for(int pass=0;pass<6;pass++)for(int k=0;k<Parts;k++){
-            int i=pass%2?k:Parts-1-k,j=parent[i];if(j<0)continue;
-            auto& a=segments[i].motion;auto& b=segments[j].motion;
-            auto& f=pose[i];auto& g=pose[j];
-            V3 p=f.point(attachment(i)),q=g.point(segments[i].offset.point(attachment(i)));
-            V3 bias=(q-p)*(.26f/dt);
-            for(V3 axis:{X,Y,Z}){
-                V3 change=bias+b.velocityAt(g,q)-a.velocityAt(f,p);
-                V3 impulse=axis*(simd_dot(change,axis)/(response(a,f,p,axis)+response(b,g,q,axis)));
-                a.impulse(f,p,impulse);b.impulse(g,q,-impulse);
+        for(int pass=0;pass<9;pass++){
+            for(int k=0;k<count;k++){
+                auto [i,j,p,n,depth]=pairs[k];
+                auto& a=segments[i].motion;auto& b=segments[j].motion;
+                float speed=simd_dot(n,a.velocityAt(pose[i],p)-b.velocityAt(pose[j],p));
+                float change=std::min(1.6f,depth*.22f/dt)-speed;
+                if(change<=0)continue;
+                V3 impulse=n*(change/(response(a,pose[i],p,n)+response(b,pose[j],p,n)));
+                a.impulse(pose[i],p,impulse);b.impulse(pose[j],p,-impulse);
+            }
+            for(int k=0;k<Parts;k++){
+                int i=pass%2?k:Parts-1-k,j=parent[i];if(j<0)continue;
+                auto& a=segments[i].motion;auto& b=segments[j].motion;
+                auto& f=pose[i];auto& g=pose[j];
+                V3 p=f.point(attachment(i)),q=g.point(segments[i].offset.point(attachment(i)));
+                auto& limit=stop[i];
+                float rate=limit.rate-simd_dot(limit.n,a.omega-b.omega);
+                if(rate>0){
+                    float strength=rate/simd_dot(limit.n,limit.ra+limit.rb);
+                    a.omega+=limit.ra*strength;b.omega-=limit.rb*strength;
+                }
+                V3 bias=(q-p)*(.26f/dt);
+                for(V3 axis:{X,Y,Z}){
+                    V3 change=bias+b.velocityAt(g,q)-a.velocityAt(f,p);
+                    V3 impulse=axis*(simd_dot(change,axis)/(response(a,f,p,axis)+response(b,g,q,axis)));
+                    a.impulse(f,p,impulse);b.impulse(g,q,-impulse);
+                }
             }
         }
         for(int i=0;i<Parts;i++)segments[i].motion.step(w,pose[i],dt);
