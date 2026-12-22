@@ -1,6 +1,6 @@
 # Native display and workshop controls
 
-[Hewn 0.12.0](https://github.com/reednaa/hewn/releases/tag/v0.12.0) · [Compare the old and new picture](../../Output/Display/Prompt.png) · [Record the workshop](#regression-checks)
+[Download Hewn](https://github.com/reednaa/hewn/releases/latest) · [Compare the old and new picture](../../Output/Display/Prompt.png) · [Record the workshop](#regression-checks)
 
 ## What the player sees
 

@@ -33,7 +33,7 @@ jobs:
           ditto -x -k Hewn.app.zip "$RUNNER_TEMP/unpacked"
           app="$RUNNER_TEMP/unpacked/Hewn.app"
           codesign --verify --deep --strict "$app"
-          lipo -verify_arch arm64 "$app/Contents/MacOS/hewn"
+          lipo "$app/Contents/MacOS/hewn" -verify_arch arm64
           shasum -a 256 Hewn.app.zip > Hewn.app.zip.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

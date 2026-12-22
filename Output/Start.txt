@@ -1,4 +1,4 @@
-HEWN   /   0.12.0
+HEWN   /   0.12.1
 Apple Silicon Mac with macOS 14 or later
 
 Double-click Hewn.app in Finder. The app works on its own.
