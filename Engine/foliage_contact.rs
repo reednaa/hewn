@@ -1,7 +1,6 @@
 pub use crate::leaf_geometry::*;
 pub use crate::plant_sweep::*;
 pub use crate::timber_dynamics::*;
-use crate::work_ranges::{Shared, work_ranges};
 use shaping::Frame;
 
 /// A point is a shared material vertex within one shoot. Anchors, edge
@@ -332,37 +331,23 @@ impl FoliageContact {
     }
     /// `breeze` is the wind clock of a standing plant. A loose body has none.
     #[allow(clippy::too_many_arguments)]
-    pub fn step<W: TimberWorld + Sync + ?Sized>(&mut self, world: &W, m: &Mesh, body: &Frame, motion: &mut TimberDynamics,
+    pub fn step<W: TimberWorld + ?Sized>(&mut self, world: &W, m: &Mesh, body: &Frame, motion: &mut TimberDynamics,
                                                 dt: f32, settled: bool, breeze: Option<f32>) {
         self.torn = -1;
         (self.overload, self.joint_lift) = (0., 0.);
         (self.tear_point, self.tear_impulse) = (V3::ZERO, V3::ZERO);
         if self.sprays.is_empty() || !(dt > 0.) || !dt.is_finite() || self.nodes.len() != self.points.len() { return; }
-        // Every spray meets the same motion of the wood. Their reactions
-        // then act on it one after another, in material order.
-        const BLOCK: usize = 64;
-        let mut reactions = vec![Reaction::default(); self.sprays.len()];
-        {
-            let course = Course { world, body, motion, dt: min(dt, 0.05), settled, breeze };
-            let (points, out) = (Shared::new(&mut self.points), Shared::new(&mut reactions));
-            let (nodes, edges, faces, sprays) = (&self.nodes, &self.edges, &self.faces, &self.sprays);
-            let solve = |job: usize| {
-                let (mut work, mut bent) = (vec![], vec![]);
-                for i in job * BLOCK..sprays.len().min((job + 1) * BLOCK) {
-                    let s = &sprays[i];
-                    let Some(l) = m.limbs.get(s.limb as usize).filter(|l| l.uid == s.uid) else { continue };
-                    // SAFETY: sprays own disjoint ranges of points, and one reaction each.
-                    let (points, out) = unsafe { (points.range(s.first, s.end), out.at(i)) };
-                    *out = course.solve(l, s, &nodes[s.first..s.end], &edges[s.edge..s.last_edge], &faces[s.face..s.last_face], points, &mut work, &mut bent);
-                }
-            };
-            let jobs = sprays.len().div_ceil(BLOCK);
-            if jobs >= 8 { work_ranges(jobs, solve); } else { (0..jobs).for_each(solve); }
-        }
+        // Each spray meets the wood as the sprays before it left it. Solving
+        // them all against one motion would brake a fast crown too hard.
+        let (mut work, mut bent) = (vec![], vec![]);
         // Drag and impact can remove kinetic energy from the moving trunk.
         // Once a support is quiet, static friction takes the remaining load.
         let loose = breeze.is_none() && !settled && motion.fitted();
-        for (s, r) in self.sprays.iter().zip(&reactions) {
+        for s in &self.sprays {
+            let Some(l) = m.limbs.get(s.limb as usize).filter(|l| l.uid == s.uid) else { continue };
+            let course = Course { world, body, motion: &*motion, dt: min(dt, 0.05), settled, breeze };
+            let r = course.solve(l, s, &self.nodes[s.first..s.end], &self.edges[s.edge..s.last_edge], &self.faces[s.face..s.last_face],
+                &mut self.points[s.first..s.end], &mut work, &mut bent);
             self.joint_lift = max(self.joint_lift, r.lift);
             if r.demand > self.overload {
                 (self.overload, self.tear_point, self.tear_impulse) = (r.demand, r.at, r.impulse);
