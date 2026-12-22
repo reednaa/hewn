@@ -1,0 +1,100 @@
+pub use crate::grass_pose::*;
+pub use crate::plant_sweep::*;
+pub use crate::vertex_runs::*;
+use crate::meadow::Meadow;
+use crate::world::World;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Head { pub first: usize, pub end: usize, pub micrograms: i64, pub radius: f32 }
+#[derive(Clone, Copy, Debug)]
+pub struct BlossomPoint { pub p: V3, pub n: V3, pub tint: C }
+
+/// The head belongs to the distal interval of one stem. Store the local
+/// geometry only once, and use its frame for drawing, collision and landing.
+#[derive(Clone, Debug)]
+pub struct Blossoms { pub points: Vec<BlossomPoint>, pub heads: Vec<Head>, pub stems_by_anchor: Vec<i32>, pub first: i32 }
+impl Default for Blossoms { fn default() -> Self { Self::NONE } }
+impl Blossoms {
+    pub const NONE: Blossoms = Blossoms { points: Vec::new(), heads: Vec::new(), stems_by_anchor: Vec::new(), first: -1 };
+    #[inline] pub fn find(&self, id: i32) -> Option<&Head> {
+        if self.first < 0 || id < self.first { None } else { self.heads.get((id - self.first) as usize) }
+    }
+    /// The flower of a cutting stays with its tip.
+    #[inline] pub fn carried(&self, c: &Cutting) -> Option<&Head> { if c.hi == 1. { self.find(c.source) } else { None } }
+    pub fn stem(&self, anchor: u32) -> i32 { self.stems_by_anchor.get(anchor as usize).copied().unwrap_or(-1) }
+    /// Frame of the head on the last span of a ribbon.
+    fn mount(p: &[V3], edge: &[V3]) -> shaping::Frame {
+        let i = p.len() - 1;
+        shaping::along_ref(p[i], p[i] - p[i - 1], unit(edge[i - 1]))
+    }
+    pub fn frame(r: &GrassRibbon) -> shaping::Frame { Self::mount(&r.p, &r.edge) }
+    pub fn clipped_frame(r: &ClippedRibbon) -> shaping::Frame { Self::mount(&r.p[..r.count], &r.edge) }
+    /// Give every flower among the props a living stem of its own.
+    pub fn grow(w: &mut World) {
+        if w.base.study { return; }
+        w.meadow.flowers.first = w.meadow.stems.len() as i32;
+        w.meadow.flowers.stems_by_anchor = vec![-1; w.anchor_cells.len() + 1];
+        let kind = |v: &Vertex| (v.attrs & 255, v.attrs >> 16);
+        let mut i = 0;
+        while i + 8 < w.props.v.len() {
+            let v = &w.props.v;
+            let (material, anchor) = kind(&v[i]);
+            if anchor == 0 || material != GRASS || kind(&v[i + 6]) != (PETAL, anchor) { i += 3; continue; }
+            let mut end = i + 6;
+            while end < v.len() && kind(&v[end]) == (PETAL, anchor) { end += 3; }
+            let (a, b, tip) = (v[i].pos(), v[i + 1].pos(), v[i + 2].pos());
+            let p = (a + b) * 0.5;
+            let height = tip.y - w.ground(p.x, p.z) + 0.008;
+            if !(height > 0.06 && height < 1.1) { i += 3; continue; }
+            let side = unit(a - b);
+            let width = clamp(0.016 * height, 0.0038, 0.009);
+            let m = &mut w.meadow;
+            let id = m.stems.len() as i32;
+            if !m.plant(&w.bed, p.xz(), tip.xz() - p.xz(), side.xz() * width, height, 0x869936) { i += 3; continue; }
+            let stem = &mut m.stems[id as usize];
+            stem.bend *= 0.57;
+            let cell = stem.cell;
+            m.flowers.stems_by_anchor[anchor as usize] = id;
+            let local = shaping::along_ref(tip, tip - p, side);
+            let start = m.flowers.points.len();
+            let (mut area, mut r) = (0f32, 0f32);
+            for t in w.props.v[i + 6..end].chunks_exact(3) {
+                let q = [0, 1, 2].map(|k| shaping::inverse_point(&local, t[k].pos()));
+                for (v, d) in t.iter().zip(q) {
+                    let n = shaping::normal(v);
+                    m.flowers.points.push(BlossomPoint { p: d, n: v3(dot(local.x, n), dot(local.y, n), dot(local.z, n)), tint: v.albedo });
+                    r = max(r, length(d));
+                }
+                area += 0.5 * length(cross(q[1] - q[2], q[0] - q[2]));
+            }
+            m.flowers.heads.push(Head { first: start, end: m.flowers.points.len(), micrograms: (2.8e7 * area as f64).round() as i64, radius: r });
+            let bin = m.bin(&w.bed, cell);
+            let root = m.bins[bin].last_mut().unwrap();
+            root.bound += r;
+            m.max_lean = max(m.max_lean, root.bound);
+            i = end;
+        }
+    }
+    #[inline] fn place(&self, h: &Head, f: &shaping::Frame, out: &mut [Vertex]) {
+        for (v, p) in out.iter_mut().zip(&self.points[h.first..h.end]) { *v = Vertex::new(f.point(p.p), f.direction(p.n), p.tint, PETAL); }
+    }
+    pub fn draw(&self, out: &mut Mesh, h: &Head, f: &shaping::Frame) {
+        let start = out.v.len();
+        out.v.resize(start + h.end - h.first, Vertex::default());
+        self.place(h, f, &mut out.v[start..]);
+    }
+    /// Draw the heads of uncut stems outside the covered cells of `mask`.
+    pub fn living(out: &mut Mesh, m: &Meadow, bed: &Bed, mask: &[V2]) {
+        let flowers = &m.flowers;
+        append_runs(out, flowers.heads.len(), |i| {
+            let id = flowers.first as usize + i;
+            if m.retained[id] != 1. || (!mask.is_empty() && mask.get(m.stems[id].cell as usize).is_some_and(|s| s.y > 1.99)) { return 0; }
+            flowers.heads[i].end - flowers.heads[i].first
+        }, |i, dst| flowers.place(&flowers.heads[i], &Self::frame(&m.ribbon(bed, flowers.first + i as i32)), dst));
+    }
+    pub fn test(&self, h: &Head, f: &shaping::Frame, sweep: &PlantSweep, hit: &mut SweepHit) {
+        if !sweep.near(f.origin - h.radius, f.origin + h.radius) { return; }
+        for t in self.points[h.first..h.end].chunks_exact(3) { sweep.triangle(f.point(t[0].p), f.point(t[1].p), f.point(t[2].p), hit); }
+    }
+}
+use crate::bed::Bed;

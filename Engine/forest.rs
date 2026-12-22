@@ -1,0 +1,869 @@
+pub use crate::branch_failure::*;
+pub use crate::contact::*;
+pub use crate::foliage_contact::*;
+pub use crate::inventory::*;
+pub use crate::leaf_shear::*;
+pub use crate::shaping::*;
+pub use crate::soil_impact::*;
+pub use crate::stone_contact::*;
+pub use crate::tree_parts::*;
+pub use crate::wood_debris::*;
+use shaping::Frame;
+use std::mem::take;
+
+pub mod wood { pub use crate::branch_failure::wood::*; }
+pub mod botany { pub use crate::leaf_shear::botany::*; }
+
+/// Whatever holds a forest. The defaults describe bare, rigid ground.
+pub trait ForestWorld: DebrisWorld {
+    fn forest(&self) -> &Forest;
+    fn forest_mut(&mut self) -> &mut Forest;
+    fn housing_revision(&self) -> i32 { 0 }
+    /// Soil which yields to a falling trunk.
+    fn soil_mut(&mut self) -> Option<&mut Bed> { None }
+    // Consequences of a contact. The moving bodies are not in `forest().wood`
+    // while these run. Debris and standing trees are.
+    fn timber_house(&mut self, _hit: &TimberStrike, _face: i32) {}
+    fn timber_contact(&mut self, _hit: &TimberStrike, _rock: bool) {}
+    fn branch_break(&mut self, _body: &Downwood, _point: V3) {}
+}
+
+/// `Tree::Fracture`
+#[derive(Clone, Copy, Default, Debug)]
+pub struct TreeCut {
+    pub removed: i32,
+    pub direction: V3, pub pivot: V3,
+    pub moving: u64,
+    pub radius: f32,
+    pub felled: bool, pub changed: bool,
+}
+#[derive(Clone, Default)]
+pub struct Tree {
+    pub base: V3,
+    pub height: f32, pub radius: f32,
+    /// The rooted portion. A cut changes this actual mesh.
+    pub shape: Mesh,
+    pub cut: TreeCut,
+    pub leaves: FoliageContact,
+    pub stir: f32,
+}
+impl Tree {
+    #[inline] pub fn falling(&self) -> bool { self.cut.moving != 0 }
+    #[inline] pub fn pivot(&self) -> V3 { self.cut.pivot }
+}
+
+#[derive(Clone)]
+pub struct Downwood {
+    pub id: u64,
+    pub shape: Mesh,
+    pub pose: Frame,
+    pub grams: i32,
+    /// The stump that still holds this trunk, or -1.
+    pub hinge: i32,
+    pub motion: TimberDynamics,
+    pub bridge: wood::Bridge,
+    pub leaves: FoliageContact,
+    pub resting: bool,
+    pub stir: f32,
+    /// A handled section still owns its exact immutable record. No repeated
+    /// recentering or rebuilding the grain when it is picked up and set down.
+    pub record: Option<ArtifactRef>,
+}
+impl Default for Downwood {
+    fn default() -> Self {
+        Downwood { id: 0, shape: Mesh::default(), pose: Frame::default(), grams: 0, hinge: -1, motion: Default::default(),
+            bridge: Default::default(), leaves: Default::default(), resting: false, stir: 0., record: None }
+    }
+}
+impl Downwood {
+    pub fn weigh(shape: &Mesh) -> i32 { (treeparts::milligrams(shape) / 1000) as i32 }
+    #[inline] pub fn moving(&self) -> bool { !self.resting || self.hinge >= 0 }
+    pub fn point(&self, limb: i32, material: V3) -> V3 { self.motion.branches.frame(&self.pose, limb).point(material) }
+    pub fn velocity_at(&self, limb: i32, material: V3) -> V3 {
+        if self.resting { V3::ZERO } else { self.motion.branch_velocity(&self.pose, limb, self.point(limb, material)) }
+    }
+    pub fn local(&self, p: V3) -> V3 { shaping::inverse_point(&self.pose, p) }
+    /// Height of the lowest bark above its support. A `tipping` trunk ignores its own stump.
+    pub fn clearance<W: TimberWorld + ?Sized>(&self, w: &W, frame: &Frame, tipping: bool) -> f32 {
+        if self.motion.fitted() && !tipping { return self.motion.clearance(w, frame); }
+        let mut gap = f32::INFINITY;
+        for l in self.shape.limbs.iter().filter(|l| l.role != TreeRole::Foliage && l.role != TreeRole::Root) {
+            let n = clamp((distance(l.a, l.b) / 0.28) as i32, 1, 44);
+            for i in (tipping && l.parent < 0) as i32..=n {
+                let t = i as f32 / n as f32;
+                let p = frame.point(blend(l.a, l.b, t));
+                gap = min(gap, p.y - wood_support(w, p.x, p.z) - 0.91 * blend(l.r0, l.r1, t));
+            }
+        }
+        if gap.is_finite() { gap } else { 0. }
+    }
+    pub fn submit(&self, g: &mut Mesh) { self.leaves.submit(g, &self.shape, &self.pose, Some(&self.motion.branches)); }
+    /// Sleeping snapshots store geometry and kinematics, not the inertial
+    /// cache. Restore that cache without changing the archived motion.
+    pub fn prime(&mut self) -> bool {
+        if self.motion.fitted() { return true; }
+        let m = &mut self.motion;
+        let (branches, velocity, omega, quiet) = (take(&mut m.branches), m.velocity, m.omega, m.quiet);
+        let ok = m.fit(&self.shape, self.grams);
+        (m.branches, m.velocity, m.omega, m.quiet) = (branches, velocity, omega, quiet);
+        ok
+    }
+    pub fn wake(&mut self) -> bool {
+        self.resting = false;
+        self.stir = 0.;
+        self.grams = Self::weigh(&self.shape);
+        self.leaves.fit(&self.shape);
+        let prior = take(&mut self.motion.branches);
+        if !self.motion.fit(&self.shape, self.grams) { return false; }
+        self.motion.branches = prior;
+        self.motion.branches.fit(&self.shape)
+    }
+    /// After a fracture the material points retain their instantaneous
+    /// velocity. Refit the inertia around each new mass centre. The rock
+    /// impulse was applied by the contact solver and must not be applied twice.
+    pub fn inherit(&mut self, origin: V3, translation: V3, rotation: V3) {
+        self.record = None;
+        self.wake();
+        self.motion.velocity = translation + cross(rotation, self.motion.center(&self.pose) - origin);
+        self.motion.omega = rotation;
+    }
+}
+
+/// A run of `standing` which belongs to one tree or one resting body.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ForestSpan { pub first: i32, pub end: i32, pub tree: i32, pub body: i32, pub foliage: shaping::Extents }
+#[derive(Clone, Copy, Debug)]
+pub struct ForestHit { pub body: i32, pub tree: i32, pub face: i32, pub location: V3, pub plane: treeparts::Cut }
+impl Default for ForestHit { fn default() -> Self { ForestHit { body: -1, tree: -1, face: -1, location: V3::ZERO, plane: Default::default() } } }
+#[derive(Clone, Copy, Debug)]
+pub struct ForestDamage {
+    pub p: V3, pub energy: f32,
+    pub removed: i32, pub grams: i32, pub failed: i32, pub links: i32,
+    pub tree: i32, pub body: i32,
+    pub released: bool,
+}
+impl Default for ForestDamage {
+    fn default() -> Self { ForestDamage { p: V3::ZERO, energy: 0., removed: 0, grams: 0, failed: 0, links: 0, tree: -1, body: -1, released: false } }
+}
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Landing {
+    pub stone_atoms: i32, pub rock_impacts: i32,
+    pub branch_breaks: i32, pub branch_bonds: i32,
+    pub peak_strain: f32, pub peak_bend: f32,
+    pub break_point: V3,
+    pub displaced: Units,
+    pub peak_stone: f32, pub peak_earth: f32,
+    pub point: V3,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Pass { Sweep, Resolve, Skin, Separate, Fit, Ready }
+/// Only a standing tree has a fixed material frame throughout an axe
+/// swing. Work on an isolated mesh during the backswing and publish
+/// nothing until the ordinary swept contact independently agrees.
+#[derive(Clone)]
+pub struct Windup { pass: Pass, hit: WoodImpact, source: Mesh, work: wood::FractureWork, loose: Downwood, detached: bool }
+impl Windup {
+    fn matches(&self, q: &WoodImpact) -> bool {
+        let h = &self.hit;
+        (h.tree, h.face, h.stone, h.energy, h.momentum, h.span, h.thickness) == (q.tree, q.face, q.stone, q.energy, q.momentum, q.span, q.thickness)
+            && (h.point, h.motion, h.blade, h.edge, h.normal) == (q.point, q.motion, q.blade, q.edge, q.normal) && h.contacts == q.contacts
+    }
+    pub fn advance(&mut self) {
+        let (m, hit, work) = (&mut self.source, &self.hit, &mut self.work);
+        self.pass = match self.pass {
+            Pass::Sweep => { work.sweep(m, hit); Pass::Resolve }
+            Pass::Resolve => { work.resolve(m, hit, -9.81 * Y, true); Pass::Skin }
+            Pass::Skin => { work.skin(m, hit); if work.result.separated { Pass::Separate } else { Pass::Ready } }
+            Pass::Separate => {
+                self.detached = wood::detach(m, &work.result, &mut self.loose.shape);
+                if self.detached { Pass::Fit } else { Pass::Ready }
+            }
+            Pass::Fit => { self.loose.wake(); Pass::Ready }
+            Pass::Ready => Pass::Ready,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Forest {
+    pub trees: Vec<Tree>,
+    pub wood: Vec<Downwood>,
+    pub spans: Vec<ForestSpan>,
+    pub standing: Mesh,
+    pub index: ContactIndex,
+    pub revision: i32, pub active: i32, pub bed_revision: i32,
+    pub root_revision: i32, pub root_vertices: i32, pub root_spans: i32,
+    pub support_revision: i32, pub house_revision: i32,
+    pub cuts: u32,
+    pub debris: WoodDebris,
+    pub chips: RNG,
+    pub last: ForestDamage,
+    pub landing: Landing,
+    pub feedback: String,
+    pub windup: Option<Box<Windup>>,
+}
+impl Default for Forest {
+    fn default() -> Self {
+        Forest { trees: vec![], wood: vec![], spans: vec![], standing: Mesh::default(), index: ContactIndex::default(),
+            revision: 0, active: 0, bed_revision: 0, root_revision: 0, root_vertices: 0, root_spans: 0, support_revision: -1, house_revision: -1,
+            cuts: 0, debris: WoodDebris::default(), chips: RNG::new(187043), last: Default::default(), landing: Default::default(),
+            feedback: String::new(), windup: None }
+    }
+}
+
+/// What a sweep did to the leaves of one plant.
+struct Shorn { broken: bool, seams: Vec<FoliageSeam> }
+
+impl Forest {
+    fn next_id(&mut self, origin: u64) -> u64 { self.cuts += 1; specimen_id(origin, 0x220000 + self.cuts - 1) }
+    pub fn prepare(&mut self, contact: &WoodImpact) {
+        let tree = self.trees.get(contact.tree as usize).filter(|t| contact.surface == Impact::Tree && contact.valid() && !t.falling());
+        let Some(tree) = tree else { self.windup = None; return };
+        let hit = contact.local(&Frame::default());
+        if !self.windup.as_ref().is_some_and(|w| w.matches(&hit)) {
+            self.windup = Some(Box::new(Windup { pass: Pass::Sweep, hit, source: tree.shape.clone(), work: Default::default(), loose: Default::default(), detached: false }));
+        }
+        self.windup.as_mut().unwrap().advance();
+    }
+    /// Refresh the contact mesh of everything at rest. `roots` includes the trees.
+    pub fn rebuild(&mut self, roots: bool) {
+        let roots = roots || self.root_revision == 0 || self.root_spans as usize != self.trees.len();
+        let (standing, spans) = (&mut self.standing, &mut self.spans);
+        let close = |standing: &Mesh, spans: &mut Vec<ForestSpan>, first: usize, tree: i32, body: i32| {
+            let mut foliage = shaping::Extents::default();
+            for v in standing.v[first..].iter().filter(|v| v.attrs & 255 == LEAF) { foliage.add(v.pos()); }
+            spans.push(ForestSpan { first: first as i32, end: standing.v.len() as i32, tree, body, foliage });
+        };
+        if roots {
+            self.windup = None;
+            standing.v.clear();
+            spans.clear();
+            for (i, t) in self.trees.iter().enumerate() {
+                let first = standing.v.len();
+                standing.v.extend_from_slice(&t.shape.v);
+                close(standing, spans, first, i as i32, -1);
+            }
+            self.root_revision += 1;
+            self.root_vertices = standing.v.len() as i32;
+            self.root_spans = self.trees.len() as i32;
+        } else {
+            standing.v.truncate(self.root_vertices as usize);
+            spans.truncate(self.root_spans as usize);
+        }
+        self.active = 0;
+        for (i, body) in self.wood.iter().enumerate() {
+            if body.moving() { self.active += 1; continue; }
+            let first = standing.v.len();
+            body.submit(standing);
+            close(standing, spans, first, -1, i as i32);
+        }
+        self.index.build(&self.standing, if roots { 0 } else { self.root_vertices }, false);
+        self.revision += 1;
+    }
+    /// The owner of a face of `standing`.
+    pub fn span_of(&self, face: i32) -> Option<&ForestSpan> { self.spans.get(self.spans.partition_point(|r| r.end <= face)) }
+    pub fn sight(&self, eye: Eye) -> ForestHit {
+        let (mut location, mut face) = (V3::ZERO, -1);
+        if !self.index.trace_face(&self.standing, eye.p, eye.p + eye.forward() * 2.93, &mut location, &mut face) { return ForestHit::default(); }
+        let Some(r) = self.span_of(face) else { return ForestHit::default() };
+        let mut hit = ForestHit { tree: r.tree, body: r.body, face: face - r.first, location, ..Default::default() };
+        if let Some(b) = self.wood.get(r.body as usize) {
+            let frame = b.motion.branches.frame(&b.pose, wood::selected_limb(&b.shape, hit.face));
+            hit.plane = treeparts::locate(&b.shape, shaping::inverse_point(&frame, location), hit.face);
+        }
+        hit
+    }
+    pub fn target(&self, eye: Eye) -> i32 { self.target_of(eye, &self.sight(eye)) }
+    /// `target` for a known sight. The tree which can be felled from here, or -1.
+    pub fn target_of(&self, eye: Eye, hit: &ForestHit) -> i32 {
+        match self.trees.get(hit.tree as usize) {
+            Some(t) if !t.falling() && !t.cut.felled && distance_squared(t.base.xz(), eye.p.xz()) <= sq(2.8) => hit.tree,
+            _ => -1,
+        }
+    }
+    /// Does any resting timber lie in an area, given its test for a disc?
+    pub fn intersects(&self, touches: impl Fn(V2, f32) -> bool) -> bool {
+        self.wood.iter().filter(|p| p.resting).any(|p| p.shape.limbs.iter().filter(|l| l.role != TreeRole::Foliage).any(|l| {
+            let n = max(1, (distance(l.a, l.b) / 0.23) as i32);
+            (0..=n).any(|i| {
+                let s = i as f32 / n as f32;
+                touches(p.pose.point(blend(l.a, l.b, s)).xz(), blend(l.r0, l.r1, s))
+            })
+        }))
+    }
+    pub fn constrain(&self, mut at: V2, height: f32) -> V2 {
+        for body in self.wood.iter().filter(|b| b.resting) {
+            for limb in body.shape.limbs.iter().filter(|l| l.role != TreeRole::Foliage && l.r0 >= 0.038) {
+                let (a, b) = (body.pose.point(limb.a), body.pose.point(limb.b));
+                let side = b.xz() - a.xz();
+                let s = saturate(dot(side, at - a.xz()) / max(0.00001, length_squared(side)));
+                let (p, r) = (blend(a, b, s), blend(limb.r0, limb.r1, s));
+                if p.y + r < height + 0.32 || p.y - r > height + 1.61 { continue; }
+                let d = at - p.xz();
+                let d2 = length_squared(d);
+                if d2 < sq(0.194 + r) && d2 > 1.0e-8 { at = p.xz() + normalize(d) * (0.194 + r); }
+            }
+        }
+        at
+    }
+    /// Launch the chips of a cut, moving them out of the result.
+    pub fn eject(debris: &mut WoodDebris, chips: &mut RNG, result: &mut wood::Result, impact: &WoodImpact, pose: &Frame, origin: u64, uid: u32) {
+        let mut remaining = result.grams * 1000;
+        if remaining == 0 || result.fragments.is_empty() { return; }
+        let sizes: Vec<f32> = result.fragments.iter().map(kerf::volume).collect();
+        let mut volume: f64 = sizes.iter().map(|&v| v as f64).sum();
+        // Give each atom cluster its own share of the impact energy.
+        // Avoid allocating energy per fragment (which would multiply it).
+        let budget = result.energy * if impact.stone { 0.035 } else { 0.021 };
+        let limit = (2. * budget / max(0.001, result.grams as f32 * 0.001)).sqrt();
+        let normal = if length_squared(impact.normal) > 0.5 { impact.normal } else { -unit(impact.motion) };
+        for (i, (shape, atoms)) in take(&mut result.fragments).into_iter().zip(take(&mut result.addresses)).enumerate() {
+            let follow = (sizes.len() - i - 1) as i32;
+            let share = (sizes[i] as f64 * remaining as f64 / volume.max(1.0e-14)).round() as i32;
+            let milligrams = if follow == 0 { remaining } else { clamp(share, 1, remaining - follow) };
+            remaining -= milligrams;
+            volume -= sizes[i] as f64;
+            let center = pose.point(kerf::center(&shape));
+            let size = max(0.00000001, sizes[i]).cbrt();
+            // The exit direction follows the actual surface normal and
+            // the side of the wedge that released this portion. Thin
+            // slivers carry more speed per gram than large knots.
+            let outward = center - impact.point;
+            let transverse = outward - normal * dot(outward, normal);
+            let scatter = radial(chips.f() * TAU) + Y * chips.range(-0.84, 0.84);
+            let out = unit(transverse + scatter * 0.014);
+            let release = if impact.stone { unit(normal * 0.78 + out * 0.81) }
+                else { unit(normal * 0.94 + out * 0.73 + Y * chips.range(0.04, 0.62)) };
+            let speed = min(5.4, limit) * chips.range(0.37, 0.92) * clamp(0.022 / size, 0.36, 1.);
+            debris.launch(WoodChip { shape, atoms, milligrams, origin, uid, pose: *pose, crushed: impact.stone, velocity: release * speed,
+                omega: unit(cross(normal, scatter) + out * 0.27) * min(69., 0.41 * speed / size), ..Default::default() });
+        }
+    }
+    /// Cut with a tool. False if nothing came loose.
+    pub fn impact(&mut self, contact: &WoodImpact) -> bool {
+        self.last = ForestDamage { tree: contact.tree, body: contact.body, ..Default::default() };
+        if !contact.valid() { return false; }
+        let rooted = contact.tree >= 0;
+        // Exactly one of these is the struck piece.
+        let mut tree = if rooted { self.trees.get_mut(contact.tree as usize) } else { None };
+        let mut body = if rooted { None } else { self.wood.get_mut(contact.body as usize) };
+        let (source, motion, body_pose) = match (&mut tree, &mut body) {
+            (Some(t), _) if !t.falling() => (&mut t.shape, None, Frame::default()),
+            (_, Some(b)) if b.resting => (&mut b.shape, Some(&b.motion), b.pose),
+            _ => return false,
+        };
+        let selected = wood::selected_limb(source, contact.face);
+        let Some(&TreeLimb { uid, role, .. }) = source.limbs.get(selected as usize) else { return false };
+        let pose = motion.map_or(body_pose, |m| m.branches.frame(&body_pose, selected));
+        let hit = contact.local(&pose);
+        let gravity = v3(pose.x.y, pose.y.y, pose.z.y) * -9.81;
+        let mut prepared = self.windup.take_if(|w| rooted && w.pass == Pass::Ready && w.matches(&hit));
+        let mut result = match &mut prepared {
+            Some(w) => { *source = take(&mut w.source); take(&mut w.work.result) }
+            None => wood::fracture(source, &hit, gravity, rooted),
+        };
+        if result.limb < 0 || (!result.separated && result.removed.is_empty()) { return false; }
+        let origin = source.tree_id;
+        self.last.p = contact.point;
+        self.last.energy = result.energy;
+        self.last.removed = result.removed.len() as i32;
+        self.last.grams = result.grams;
+        self.last.failed = result.failed;
+        self.last.links = result.hinge.fibres.len() as i32;
+        Self::eject(&mut self.debris, &mut self.chips, &mut result, contact, &pose, origin, uid);
+        self.feedback = format!("Cut   {} g of wood", result.grams);
+        let aim = unit(contact.motion);
+        let impulse = aim * contact.momentum;
+        let mut loose = Downwood::default();
+        if result.separated {
+            self.last.released = match &mut prepared {
+                Some(w) => { loose = take(&mut w.loose); w.detached }
+                None => wood::detach(source, &result, &mut loose.shape),
+            };
+        }
+        let released = self.last.released;
+        if released {
+            loose.pose = pose;
+            loose.id = specimen_id(origin, 0x220000 + self.cuts);
+            self.cuts += 1;
+        }
+        // Each surviving shoot carries its prior bend and velocity
+        // onto the separated limb, matched by source and shoot uid.
+        if let Some(b) = &mut body {
+            b.record = None;
+            b.grams = Downwood::weigh(&b.shape);
+            if released { (loose.leaves, loose.motion.branches) = (b.leaves.clone(), b.motion.branches.clone()); }
+            if !b.leaves.points.is_empty() { b.leaves.fit(&b.shape); }
+        }
+        if let Some(t) = &mut tree {
+            t.cut.changed = true;
+            t.cut.removed += self.last.removed;
+            t.cut.direction = aim;
+            if released && t.stir > 0. {
+                loose.leaves = t.leaves.clone();
+                t.leaves.fit(&t.shape);
+                if t.leaves.points.is_empty() { t.stir = 0.; }
+            }
+        }
+        if released {
+            if prepared.is_none() { loose.wake(); } else if !loose.leaves.points.is_empty() { loose.leaves.fit(&loose.shape); }
+            loose.motion.bounded_impulse(&pose, contact.point, impulse * 0.45, contact.energy * 0.09);
+        }
+        // Even when fibres survive, a loose piece can roll or recoil.
+        if let Some(b) = &mut body {
+            let (push, work) = if released { (0.16, 0.04) } else { (0.37, 0.07) };
+            if released { b.id = specimen_id(origin, 0x220000 + self.cuts); self.cuts += 1; }
+            if b.wake() || released { b.motion.bounded_impulse(&b.pose, contact.point, impulse * push, contact.energy * work); }
+        }
+        if released {
+            self.feedback = if !rooted { "Timber separated" } else { "Branch detached" }.into();
+            if let Some(t) = tree.filter(|t| role == TreeRole::Trunk && !t.cut.felled) {
+                let s = &result.hinge;
+                (t.cut.pivot, t.cut.radius, t.cut.moving) = (s.p, s.radius, loose.id);
+                loose.hinge = contact.tree;
+                if let Some(g) = t.shape.grids.iter().find(|g| g.uid == uid).filter(|_| !s.fibres.is_empty()) {
+                    loose.bridge.setup(s, g, &pose, &loose.motion, impulse);
+                }
+                self.feedback = "Wood tearing   Stand clear".into();
+            }
+            self.wood.push(loose);
+        }
+        self.rebuild(rooted);
+        true
+    }
+    /// `attachment` receives the pose of the record in the hand.
+    pub fn pick(&mut self, body: i32, inv: &mut Inventory, attachment: Option<&mut Frame>) -> bool {
+        let Some(p) = self.wood.get_mut(body as usize).filter(|p| p.resting) else { return false };
+        let handled = p.record.is_some();
+        let mut hold = p.pose;
+        if !handled {
+            let Some(record) = treeparts::to_artifact(&p.shape, p.id) else { self.feedback = "Leave the branch here".into(); return false };
+            if record.grams != p.grams { self.feedback = "Invalid timber weight".into(); return false; }
+            let f = treeparts::frame(&p.shape);
+            hold = Frame { origin: p.pose.point(f.center), x: p.pose.direction(f.x), y: p.pose.direction(f.y), z: p.pose.direction(f.z) };
+            p.record = Some(record);
+        }
+        if let Some(attachment) = attachment { *attachment = hold; }
+        let object = p.record.clone().unwrap();
+        let haul = object.item == Item::Log && (object.length > 1.4 || object.grams > 7000);
+        if !(if haul { inv.haul(object) } else { inv.put(object) }) {
+            if !handled { p.record = None; }
+            self.feedback = if haul { "Release the timber first" } else { "Make room for this branch" }.into();
+            return false;
+        }
+        self.feedback = if haul { "Dragging timber   X to release" } else { "Picked up a cut branch" }.into();
+        self.wood.remove(body as usize);
+        self.rebuild(false);
+        true
+    }
+    /// A split liberates the moving material frame on the far side of the
+    /// failed section. Transfer its bend velocity and the surviving shoots.
+    /// The old body already received the contact impulse. Preserve total
+    /// linear and angular momentum across the split without a second blow.
+    fn divide(&mut self, p: &mut Downwood, result: &wood::Result, freed: &mut Vec<Downwood>) -> bool {
+        let limb = result.limb;
+        let m = &p.motion;
+        let (origin, velocity, omega) = (m.center(&p.pose), m.velocity, m.omega);
+        let spin = m.inertia(&p.pose, omega);
+        let mut branch = Downwood { pose: m.branches.frame(&p.pose, limb), ..Default::default() };
+        let rolling = p.pose.direction(m.branches.axis_rate(limb));
+        if !wood::detach(&mut p.shape, result, &mut branch.shape) { return false; }
+        branch.id = self.next_id(p.shape.tree_id);
+        branch.leaves = p.leaves.clone();
+        branch.motion.branches = p.motion.branches.clone();
+        branch.inherit(origin, velocity, omega);
+        let end = branch.motion.center(&branch.pose);
+        branch.motion.velocity += p.pose.direction(p.motion.branches.velocity(limb, p.local(end)));
+        branch.motion.omega += rolling;
+        p.inherit(origin, velocity, omega);
+        let (m, d) = (&mut p.motion, &mut branch.motion);
+        // A crushing impact may also have liberated separate chips. Their
+        // momentum has its own ejection path.
+        if result.grams == 0 && m.fitted() && d.fitted() {
+            let base = m.center(&p.pose);
+            let total = m.mass + d.mass;
+            let center = base + (end - base) * (d.mass / total);
+            let (u, v) = (base - center, end - center);
+            let remaining = spin + cross(origin - center, velocity * total) - m.inertia(&p.pose, m.omega) - d.inertia(&branch.pose, d.omega)
+                - cross(u, m.velocity * m.mass) - cross(v, d.velocity * d.mass);
+            let [x, y, z] = [X, Y, Z].map(|axis| m.inertia(&p.pose, axis) + d.inertia(&branch.pose, axis)
+                + cross(u, cross(axis, u)) * m.mass + cross(v, cross(axis, v)) * d.mass);
+            let determinant = dot(x, cross(y, z));
+            if determinant > 0. {
+                let correction = v3(dot(cross(y, z), remaining), dot(cross(z, x), remaining), dot(cross(x, y), remaining)) / determinant;
+                let drift = velocity - (m.velocity * m.mass + d.velocity * d.mass) / total;
+                m.velocity += drift + cross(correction, u);
+                d.velocity += drift + cross(correction, v);
+                m.omega += correction;
+                d.omega += correction;
+            }
+        }
+        freed.push(branch);
+        true
+    }
+    /// Fail the most strained fork. Reports whether wood broke, and where a branch came off.
+    fn bend(&mut self, p: &mut Downwood, freed: &mut Vec<Downwood>) -> (bool, Option<V3>) {
+        let yielded = wood::bending::solve(&mut p.shape, &mut p.motion.branches, &mut self.landing.peak_strain, &mut self.landing.peak_bend);
+        let cut = &yielded.cut;
+        if cut.failed == 0 { return (false, None); }
+        p.record = None;
+        let mut point = None;
+        if cut.separated {
+            let at = p.point(cut.limb, cut.hinge.p);
+            if !self.divide(p, cut, freed) { yielded.rollback(&mut p.shape); return (false, None); }
+            self.landing.branch_breaks += 1;
+            self.landing.break_point = at;
+            point = Some(at);
+        }
+        self.landing.branch_bonds += cut.failed;
+        (true, point)
+    }
+    fn strike_stone(&mut self, p: &mut Downwood, stone: &TimberStrike, freed: &mut Vec<Downwood>) -> bool {
+        let Some(&l) = p.shape.limbs.get(stone.limb as usize).filter(|_| stone.joules > 0.) else { return false };
+        self.landing.rock_impacts += 1;
+        if stone.joules > self.landing.peak_stone { self.landing.peak_stone = stone.joules; self.landing.point = stone.point; }
+        // Work at the contact includes rebound, vibration, flexion of the
+        // whole crown and friction. Only the crushing part opens the bark.
+        let available = stone.joules * 0.087;
+        if available < 0.025 || l.role == TreeRole::Foliage { return false; }
+        let origin = p.shape.tree_id;
+        let contact = WoodImpact { stone: true, point: stone.point, normal: stone.normal, face: l.first as i32, energy: available,
+            momentum: stone.impulse, motion: stone.normal, ..Default::default() };
+        let fibre = p.motion.branches.frame(&p.pose, stone.limb);
+        let hit = WoodImpact { point: stone.local, contacts: vec![stone.local], ..contact.local(&fibre) };
+        let force = -v3(fibre.x.y, fibre.y.y, fibre.z.y) * 9.81;
+        let mut result = wood::fracture(&mut p.shape, &hit, force, false);
+        if result.removed.is_empty() && !result.separated { return false; }
+        self.landing.stone_atoms += result.removed.len() as i32;
+        let (com, velocity, omega) = (p.motion.center(&p.pose), p.motion.velocity, p.motion.omega);
+        Self::eject(&mut self.debris, &mut self.chips, &mut result, &contact, &fibre, origin, l.uid);
+        if !(result.separated && self.divide(p, &result, freed)) { p.inherit(com, velocity, omega); }
+        true
+    }
+    /// One leaf can leave its parent only once. Material indices and the
+    /// current bend are transferred before rebasing the remaining limbs.
+    pub fn take_leaf(m: &mut Mesh, leaves: &FoliageContact, k: i32, pose: &Frame) -> Option<WoodChip> {
+        let l = *m.limbs.get(k as usize).filter(|l| k > 0 && l.role == TreeRole::Foliage && l.milligrams() > 0)?;
+        let mut shape = leaves.portion(m, k);
+        if shape.v.is_empty() { return None; }
+        for v in &mut shape.v { v.attrs &= !0xff00; }
+        let mut leaf = WoodChip { shape, pose: *pose, foliage: true, origin: m.tree_id, uid: l.uid, milligrams: l.milligrams() as i32, ..Default::default() };
+        let veined = m.v[l.first as usize].albedo >> 24 != 0;
+        botany::LeafShear::identify(&mut leaf, 0, if veined { botany::LeafShear::end(&l) } else { l.count as i32 / 3 });
+        m.v.drain(l.first as usize..(l.first + l.count) as usize);
+        m.limbs.remove(k as usize);
+        for next in &mut m.limbs[k as usize..] {
+            next.first -= l.count;
+            if next.parent > k { next.parent -= 1; }
+        }
+        Some(leaf)
+    }
+    /// Bend and cut the leaves of one plant. `motion` is set for a moving body.
+    #[allow(clippy::too_many_arguments)]
+    fn shear(m: &mut Mesh, leaves: &mut FoliageContact, pose: &Frame, branches: &BranchStrain, motion: Option<&TimberDynamics>,
+             sweep: &mut PlantSweep, clock: f32, mut hard: Option<&mut WoodImpact>, debris: &mut WoodDebris) -> Option<Shorn> {
+        let mut hits = leaves.probe(m, pose, branches, sweep, clock);
+        if hits.is_empty() { return None; }
+        leaves.open(m, pose, branches, clock);
+        for h in &mut hits {
+            if let Some(motion) = motion { h.hit.velocity -= motion.branch_velocity(pose, h.limb, h.hit.point); }
+            leaves.respond(m, sweep, h);
+        }
+        let mut shorn = Shorn { broken: hits.iter().any(|h| h.tear), seams: vec![] };
+        for h in hits.iter().rev().filter(|h| h.tear) {
+            let end = { let l = &m.limbs[h.limb as usize]; (l.first + l.count) as i32 };
+            let old = m.v.len() as i32;
+            let cut = if sweep.sharp { botany::LeafShear::divide(m, h.limb, leaves, h) } else { None };
+            let leaf = match cut {
+                Some((leaf, seam)) => { shorn.seams.push(seam); Some(leaf) }
+                None => Self::take_leaf(m, leaves, h.limb, &h.pose),
+            };
+            let Some(mut leaf) = leaf else { continue };
+            // Solid contacts were resolved against the geometry before the soft
+            // sweep. Keep their face references aligned with the surviving wood.
+            if let Some(hard) = hard.as_mut().filter(|hard| hard.face >= end) { hard.face += m.v.len() as i32 - old; }
+            (leaf.velocity, leaf.omega) = (h.flight, h.spin);
+            if let Some(motion) = motion {
+                leaf.velocity += motion.branch_velocity(pose, h.limb, h.hit.point);
+                leaf.omega += motion.omega;
+            }
+            debris.launch(leaf);
+        }
+        Some(shorn)
+    }
+    /// Sweep the foliage. `hard` is the solid contact of the same stroke.
+    pub fn brush(&mut self, sweep: &mut PlantSweep, clock: f32, mut hard: Option<&mut WoodImpact>) {
+        if sweep.path.is_empty() { return; }
+        const STIR: f32 = 0.88;
+        let (mut changed, mut roots) = (false, false);
+        for s in &self.spans {
+            if !sweep.near(s.foliage.lo - 0.22, s.foliage.hi + 0.22) { continue; }
+            let same = hard.as_deref_mut().filter(|h| h.valid() && h.surface == Impact::Tree && h.tree == s.tree && h.body == s.body);
+            if s.tree >= 0 {
+                let t = &mut self.trees[s.tree as usize];
+                let Some(shorn) = Self::shear(&mut t.shape, &mut t.leaves, &Frame::default(), &BranchStrain::default(), None, sweep, clock, same, &mut self.debris) else { continue };
+                t.stir = STIR;
+                if !shorn.broken { continue; }
+                t.cut.changed = true;
+                (roots, changed) = (true, true);
+                t.leaves.fit(&t.shape);
+                if t.leaves.points.is_empty() { t.stir = 0.; }
+                for seam in &shorn.seams { t.leaves.restore(seam); }
+            } else {
+                let b = &mut self.wood[s.body as usize];
+                let Some(shorn) = Self::shear(&mut b.shape, &mut b.leaves, &b.pose, &b.motion.branches, None, sweep, clock, same, &mut self.debris) else { continue };
+                if shorn.broken {
+                    let quiet = b.motion.quiet;
+                    b.record = None;
+                    b.wake();
+                    b.motion.quiet = quiet;
+                    b.resting = true;
+                    changed = true;
+                }
+                b.stir = if b.leaves.points.is_empty() { 0. } else { STIR };
+                for seam in &shorn.seams { b.leaves.restore(seam); }
+            }
+        }
+        if self.active > 0 {
+            for b in self.wood.iter_mut().filter(|b| b.moving() && !b.leaves.points.is_empty()) {
+                let Some(shorn) = Self::shear(&mut b.shape, &mut b.leaves, &b.pose, &b.motion.branches, Some(&b.motion), sweep, clock, None, &mut self.debris) else { continue };
+                if !shorn.broken { continue; }
+                b.inherit(b.motion.center(&b.pose), b.motion.velocity, b.motion.omega);
+                for seam in &shorn.seams { b.leaves.restore(seam); }
+            }
+        }
+        if changed { self.rebuild(roots); }
+    }
+    pub fn stirring(&self, s: &ForestSpan) -> bool {
+        (if s.tree >= 0 { self.trees[s.tree as usize].stir } else { self.wood[s.body as usize].stir }) > 0.
+    }
+    pub fn release_leaves(debris: &mut WoodDebris, p: &mut Downwood) -> bool {
+        let k = p.leaves.torn;
+        if k <= 0 { return false; }
+        let motion = &p.motion;
+        let Some(mut spray) = Self::take_leaf(&mut p.shape, &p.leaves, k, &motion.branches.frame(&p.pose, k)) else { return false };
+        let center = spray.pose.point(shaping::bounds(&spray.shape).mid());
+        spray.velocity = motion.branch_velocity(&p.pose, k, center);
+        let kick = p.leaves.tear_impulse * (1.0e6 / spray.milligrams as f32);
+        let delta = length(kick);
+        if delta > 0. { spray.velocity += kick * min(1., length(spray.velocity) / delta); }
+        spray.omega = motion.omega + p.pose.direction(motion.branches.axis_rate(k));
+        debris.launch(spray);
+        p.inherit(motion.center(&p.pose), motion.velocity, motion.omega);
+        true
+    }
+    /// A swept bound for each moving segment rejects the distant forest.
+    /// The narrow phase follows the actual deformed axes on every substep.
+    /// `body` has been taken out of `wood`, which leaves an empty slot.
+    fn partners(trees: &[Tree], wood: &mut [Downwood], body: &Downwood, dt: f32) -> Vec<TimberNeighbor> {
+        struct Segment { local: TimberAxis, world: TimberAxis, lo: V3, hi: V3, margin: f32 }
+        let mut result = vec![];
+        let mut bounds = shaping::Extents::default();
+        let rod = |l: &TreeLimb, limb: usize| TimberAxis { a: l.a, b: l.b, start: l.r0, end: l.r1, limb: limb as i32 };
+        let solid = |l: &TreeLimb| l.role != TreeRole::Foliage && l.role != TreeRole::Root && l.r0.max(l.r1) > 0. && distance_squared(l.a, l.b) > 1.0e-11;
+        let motion = &body.motion;
+        let center = motion.center(&body.pose);
+        let (speed, turn) = (length(motion.velocity), length(motion.omega));
+        let moving: Vec<Segment> = body.shape.limbs.iter().enumerate().filter(|(_, l)| solid(l)).map(|(i, l)| {
+            let local = rod(l, i);
+            let world = local.world(&motion.branches.frame(&body.pose, i as i32));
+            let speed = speed + turn * distance(world.a, center).max(distance(world.b, center));
+            let margin = l.r0.max(l.r1) + 0.004 + dt * (speed + 10. * dt);
+            let (lo, hi) = (vmin(world.a, world.b) - margin, vmax(world.a, world.b) + margin);
+            bounds.add(lo);
+            bounds.add(hi);
+            Segment { local, world, lo, hi, margin }
+        }).collect();
+        if moving.is_empty() { return result; }
+        let mut meet = |shape: &Mesh, frame: &dyn Fn(i32) -> Frame, trunks: bool, pose: Frame, resting: bool, index: i32| {
+            let common = shape.tree_id != 0 && shape.tree_id == body.shape.tree_id;
+            for (j, l) in shape.limbs.iter().enumerate() {
+                if !solid(l) || (trunks && l.role != TreeRole::Trunk) { continue; }
+                let axis = rod(l, j).world(&frame(j as i32));
+                let r = l.r0.max(l.r1);
+                let (lo, hi) = (vmin(axis.a, axis.b) - r, vmax(axis.a, axis.b) + r);
+                if lo.gt(bounds.hi).any() || hi.lt(bounds.lo).any() { continue; }
+                for a in &moving {
+                    if lo.gt(a.hi).any() || hi.lt(a.lo).any() { continue; }
+                    let uv = TimberNeighbor::closest(&a.world, &axis);
+                    if distance_squared(a.world.at(uv.x), axis.at(uv.y)) > sq(a.margin + r) { continue; }
+                    // Forks overlap at birth. A newly severed joint is
+                    // not an impact between two nested cylinders.
+                    if common && distance_squared(a.local.at(uv.x), blend(l.a, l.b, uv.y)) < sq(a.local.radius(uv.x) + axis.radius(uv.y) + 0.001) { continue; }
+                    result.push(TimberNeighbor { own: a.local, peer: axis, pose, resting, body: index });
+                }
+            }
+        };
+        for (i, o) in wood.iter().enumerate() { meet(&o.shape, &|j| o.motion.branches.frame(&o.pose, j), false, o.pose, o.resting, i as i32); }
+        for tree in trees.iter().filter(|t| t.shape.tree_id != body.shape.tree_id) {
+            let range = tree.radius + tree.height * 0.25 + 0.1;
+            if tree.base.xz().gt(bounds.hi.xz() + range).any() || tree.base.xz().lt(bounds.lo.xz() - range).any() { continue; }
+            meet(&tree.shape, &|_| Frame::default(), true, Frame::default(), true, -1);
+        }
+        result.retain(|n| n.body < 0 || wood[n.body as usize].prime());
+        result
+    }
+    /// Is a sleeping body borne by something fixed? `on` receives the other
+    /// resting bodies which it touches from above.
+    fn supported<W: ForestWorld + ?Sized>(w: &W, wood: &mut [Downwood], i: usize, on: &mut Vec<i32>) -> bool {
+        let mut p = take(&mut wood[i]);
+        let peers = Self::partners(&w.forest().trees, wood, &p, 0.);
+        let fixed = p.motion.supported(w, &p.pose, &peers, wood, on);
+        wood[i] = p;
+        fixed
+    }
+    /// `supported` for a body in the world's forest.
+    pub fn supports<W: ForestWorld + ?Sized>(w: &mut W, i: usize) -> (bool, Vec<i32>) {
+        let mut wood = take(&mut w.forest_mut().wood);
+        let mut on = vec![];
+        let fixed = Self::supported(w, &mut wood, i, &mut on);
+        w.forest_mut().wood = wood;
+        (fixed, on)
+    }
+    pub fn tick<W: ForestWorld + ?Sized>(w: &mut W, dt: f32) {
+        let mut debris = take(&mut w.forest_mut().debris);
+        debris.tick(w, dt);
+        w.forest_mut().debris = debris;
+        let breeze = Some(w.wind_clock().unwrap_or(0.));
+        for i in 0..w.forest().trees.len() {
+            if w.forest().trees[i].stir <= 0. { continue; }
+            let mut leaves = take(&mut w.forest_mut().trees[i].leaves);
+            leaves.step(w, &w.forest().trees[i].shape, &Frame::default(), &mut TimberDynamics::default(), dt, false, breeze);
+            let t = &mut w.forest_mut().trees[i];
+            t.stir = max(0., t.stir - dt);
+            if t.stir > 0. { t.leaves = leaves; }
+        }
+        let mut wood = take(&mut w.forest_mut().wood);
+        let changed = !wood.is_empty() && Self::tick_wood(w, &mut wood, dt, breeze);
+        let f = w.forest_mut();
+        f.wood = wood;
+        if changed { f.rebuild(false); }
+    }
+    fn tick_wood<W: ForestWorld + ?Sized>(w: &mut W, wood: &mut Vec<Downwood>, dt: f32, breeze: Option<f32>) -> bool {
+        let mut changed = false;
+        for p in wood.iter_mut().filter(|p| p.stir > 0. && p.resting) {
+            p.stir = max(0., p.stir - dt);
+            p.leaves.step(w, &p.shape, &p.pose, &mut p.motion, dt, p.stir == 0., breeze);
+            changed |= p.stir == 0.;
+        }
+        let (bed, house) = (w.bed_revision().unwrap_or(0), w.housing_revision());
+        let f = w.forest_mut();
+        let earth_moved = f.bed_revision != bed;
+        if earth_moved || f.support_revision != f.revision || f.house_revision != house {
+            (f.bed_revision, f.support_revision, f.house_revision) = (bed, f.revision, house);
+            changed |= Self::wake_unsupported(w, wood, earth_moved);
+        }
+        if w.forest().active == 0 && !changed { return false; }
+        let (mut freed, mut earth) = (vec![], false);
+        for i in 0..wood.len() {
+            if wood[i].resting { continue; }
+            let mut p = take(&mut wood[i]);
+            changed |= Self::step_body(w, wood, &mut p, dt, &mut freed, &mut earth);
+            wood[i] = p;
+        }
+        for p in wood.iter_mut().filter(|p| p.resting && p.motion.disturbed) {
+            p.resting = false;
+            p.motion.wake();
+            p.motion.branches.fit(&p.shape);
+            p.leaves.fit(&p.shape);
+            changed = true;
+        }
+        if earth && let Some(bed) = w.soil_mut() { bed.update_meshes(); }
+        changed |= !freed.is_empty();
+        wood.append(&mut freed);
+        changed
+    }
+    /// Recheck a sleeping pile after its supporting timber is
+    /// picked up, its roof collapses, or the soil is dug away.
+    fn wake_unsupported<W: ForestWorld + ?Sized>(w: &W, wood: &mut [Downwood], earth_moved: bool) -> bool {
+        let mut held = vec![true; wood.len()];
+        let mut supports = vec![];
+        let mut on = vec![];
+        for i in 0..wood.len() {
+            let p = &mut wood[i];
+            if !p.resting { held[i] = false; continue; }
+            let solved = p.motion.quiet > 0.;
+            if if solved { !p.prime() } else { !earth_moved } { continue; }
+            let gap = p.clearance(w, &p.pose, false);
+            held[i] = gap <= 0.023 && (!solved || !earth_moved || gap >= -0.002);
+            if gap > 0.023 && solved {
+                on.clear();
+                held[i] = Self::supported(w, wood, i, &mut on);
+                supports.extend(on.iter().map(|&j| (i, j as usize)));
+            }
+        }
+        // Every sleeping component needs a path back to a fixed
+        // support. A pair in midair cannot hold one another up.
+        let mut update = true;
+        while update {
+            update = false;
+            for &(i, j) in &supports { if !held[i] && held[j] { held[i] = true; update = true; } }
+        }
+        let mut woken = false;
+        for (p, _) in wood.iter_mut().zip(held).filter(|(p, held)| p.resting && !held) { p.wake(); woken = true; }
+        woken
+    }
+    /// Move one body, which is not in `wood`, and carry out what its contacts did.
+    fn step_body<W: ForestWorld + ?Sized>(w: &mut W, wood: &mut [Downwood], p: &mut Downwood, dt: f32, freed: &mut Vec<Downwood>, earth: &mut bool) -> bool {
+        if !p.motion.fitted() && !p.wake() { return false; }
+        let trees = &w.forest().trees;
+        let neighbors = Self::partners(trees, wood, p, dt);
+        let tree = trees.get(p.hinge as usize);
+        let mut settled = false;
+        if tree.is_some() && !p.bridge.ties.is_empty() {
+            let bridge = &mut p.bridge;
+            let tether = bridge.tether(dt, p.motion.about(&p.pose, bridge.anchor, bridge.axis));
+            p.motion.step(w, &mut p.pose, dt, Some(&tether), None, &neighbors, wood);
+            bridge.advance(p.motion.angle_change);
+            let strength: f32 = bridge.ties.iter().map(|t| t.force).sum();
+            if p.motion.impact_impulse > 0. && length(p.motion.reaction) > strength { bridge.ties.clear(); }
+        } else {
+            let stump = tree.map(|t| TimberStump { base: t.base, top: t.cut.pivot, radius: t.cut.radius,
+                wood: t.shape.grids.iter().find(|g| g.uid == p.shape.limbs[0].uid) });
+            settled = p.motion.step(w, &mut p.pose, dt, None, stump.as_ref(), &neighbors, wood);
+        }
+        let rooted = tree.is_some();
+        if p.motion.house_face >= 0 { w.timber_house(&p.motion.house_hit, p.motion.house_face); }
+        let (soil, stone) = (p.motion.soil_hit, p.motion.stone_hit);
+        for contact in &p.motion.strikes { w.timber_contact(&contact.hit, contact.stone); }
+        if soil.joules > 0. {
+            let shifted = w.soil_mut().map_or(0, |bed| press_soil(bed, &soil, 0., V2::ZERO));
+            let landing = &mut w.forest_mut().landing;
+            landing.peak_earth = max(landing.peak_earth, soil.joules);
+            landing.displaced += shifted;
+            if shifted != 0 { *earth = true; settled = false; }
+        }
+        let old = freed.len();
+        if w.forest_mut().strike_stone(p, &stone, freed) { settled = false; }
+        let (broke, point) = w.forest_mut().bend(p, freed);
+        settled &= !broke;
+        if let Some(point) = point { w.branch_break(p, point); }
+        // A freshly broken branch has already moved this tick. Resolve
+        // its leaves once at the impact pose, before its first draw.
+        for part in freed[old..].iter_mut() { Self::settle_leaves(w, part, dt, false); }
+        if Self::settle_leaves(w, p, dt, settled) { settled = false; }
+        if rooted {
+            let cut = &mut w.forest_mut().trees[p.hinge as usize].cut;
+            let delta = p.motion.center(&p.pose) - cut.pivot;
+            if length_squared(delta.xz()) > 0.01 { cut.direction = unit(up(delta.xz(), 0.)); }
+            if settled { cut.moving = 0; cut.felled = true; p.hinge = -1; }
+        }
+        p.resting = settled;
+        settled
+    }
+    /// Bend the leaves of a body that just moved. True if one tore off.
+    fn settle_leaves<W: ForestWorld + ?Sized>(w: &mut W, p: &mut Downwood, dt: f32, settled: bool) -> bool {
+        p.leaves.step(w, &p.shape, &p.pose, &mut p.motion, dt, settled, None);
+        p.pose.origin.y += p.leaves.joint_lift;
+        Self::release_leaves(&mut w.forest_mut().debris, p)
+    }
+    pub fn draw(&self, mesh: &mut Mesh) {
+        self.debris.draw(mesh);
+        for t in self.trees.iter().filter(|t| t.stir > 0.) { t.leaves.submit(mesh, &t.shape, &Frame::default(), None); }
+        for p in self.wood.iter().filter(|p| p.moving() || p.stir > 0.) { p.submit(mesh); }
+    }
+}
+impl Peers for [Downwood] {
+    #[inline] fn peer(&mut self, body: i32) -> &mut TimberDynamics { &mut self[body as usize].motion }
+}

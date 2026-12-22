@@ -4,9 +4,6 @@ pub mod cells {
     use crate::artifact::*;
     use crate::voronoi::Patch;
 
-    /// A convex polygon whose corners can be moved in place.
-    pub trait CellPolygon: Patch { fn points_mut(&mut self) -> &mut [V3]; }
-
     /// A jittered 3D Voronoi diagram. One site per unit box, with reciprocal
     /// links to the six face, twelve edge and eight corner neighbours. A link
     /// exists only where the sites share a positive area of bisector.
@@ -71,18 +68,24 @@ pub mod cells {
         #[inline] pub fn clip<P: Patch>(&self, polygon: &mut P, skip: Option<usize>) {
             for (i, &d) in self.d.iter().enumerate() {
                 if polygon.points().len() < 3 { return; }
-                if Some(i) != skip { polygon.trim(d, 0.5 * length_squared(d)); }
+                let land = 0.5 * length_squared(d);
+                if Some(i) != skip && polygon.points().iter().any(|&p| dot(d, p) > land) { polygon.trim(d, land); }
             }
         }
-        #[inline] pub fn exterior<P: CellPolygon>(&self, polygon: &mut P) {
-            for p in polygon.points_mut() { *p -= self.center; }
+        fn shift<P: Patch>(polygon: &mut P, by: V3) {
+            let source = polygon.clone();
+            polygon.clear();
+            for &p in source.points() { polygon.push(p + by); }
+        }
+        #[inline] pub fn exterior<P: Patch>(&self, polygon: &mut P) {
+            Self::shift(polygon, -self.center);
             self.clip(polygon, None);
-            for p in polygon.points_mut() { *p += self.center; }
+            Self::shift(polygon, self.center);
         }
         /// Always emitted by the lower site, including for the other
         /// side of a bond. The same corners serve both fracture faces.
         /// Returns the in-plane axes.
-        #[inline] pub fn panel<P: CellPolygon>(&self, p: &mut P, axis: usize) -> (V3, V3) {
+        #[inline] pub fn panel<P: Patch>(&self, p: &mut P, axis: usize) -> (V3, V3) {
             let i = axis * 2 + 1;
             let (n, o) = (unit(self.d[i]), self.d[i] * 0.5);
             let u = unit(cross(if n.y.abs() < 0.9 { Y } else { X }, n));
@@ -92,7 +95,7 @@ pub mod cells {
             p.push(o + 2. * u + 2. * v);
             p.push(o - 2. * u + 2. * v);
             self.clip(p, Some(i));
-            for q in p.points_mut() { *q += self.center; }
+            Self::shift(p, self.center);
             (u, v)
         }
     }

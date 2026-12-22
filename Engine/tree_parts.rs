@@ -2,7 +2,6 @@ pub use crate::artifact::*;
 
 pub mod treeparts {
     use super::*;
-    use crate::order::cpp_sort;
     use std::sync::Arc;
 
     #[derive(Clone, Copy, Debug)]
@@ -238,7 +237,7 @@ pub mod treeparts {
                     let v = p - cut.p;
                     (dot(v, y).atan2(dot(v, x)), p)
                 }).collect();
-                cpp_sort(&mut ring, |a, b| a.0 < b.0);
+                ring.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.array().partial_cmp(&b.1.array()).expect("finite section")));
                 let slice = |m: &mut Mesh, a: V3, b: V3, normal: V3| {
                     let (u, v) = (blend(cut.p, a, 0.815), blend(cut.p, b, 0.815));
                     let (h, k) = (blend(cut.p, a, 0.412), blend(cut.p, b, 0.412));

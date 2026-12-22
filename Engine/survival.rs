@@ -18,6 +18,8 @@ impl Survival {
     pub const REACH: f32 = 2.76;
     pub fn remember(&mut self) { todo!() }
     pub fn untouched(&self, k: usize) -> bool { todo!() }
+    /// `untouched(k)` with the node passed in, for a caller that has the list borrowed.
+    pub fn untouched_node(&self, k: usize, node: &Resource) -> bool { todo!() }
     pub fn active(&self, id: i32) -> bool { todo!() }
     pub fn focus(&self, id: i32) -> V3 { todo!() }
     pub fn nearest(&self, p: V3, item: Item, tool: Item) -> i32 { todo!() }

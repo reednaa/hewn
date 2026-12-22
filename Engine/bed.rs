@@ -719,6 +719,13 @@ impl Bed {
         }
         None
     }
+    /// Replace the settling columns. False for an unknown or repeated id.
+    pub fn set_active(&mut self, ids: Vec<i32>) -> bool {
+        self.queued.fill(false);
+        self.queued.resize(self.cells.len(), false);
+        self.active = ids;
+        self.active.iter().all(|&id| self.queued.get_mut(id as usize).is_some_and(|q| !std::mem::replace(q, true)))
+    }
     pub fn receiving_cell(&self, p: V2) -> i32 {
         let id = self.at(p);
         if id < 0 || !self.cells[id as usize].fixed { return id; }

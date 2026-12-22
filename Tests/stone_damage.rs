@@ -1,0 +1,242 @@
+use hewn::stone_damage::*;
+use std::collections::BTreeSet;
+
+fn same(a: &Mesh, b: &Mesh) -> bool { vertex_bytes(&a.v) == vertex_bytes(&b.v) }
+
+struct Outcrop {
+    props: Mesh,
+    debris: WoodDebris,
+    supports: Vec<V2>,
+    damage: StoneDamage,
+    contact: StoneContact,
+    index: ContactIndex,
+    a: V3, b: V3,
+}
+impl TimberWorld for Outcrop {
+    fn ground(&self, _: f32, _: f32) -> f32 { -0.56 }
+    fn anchor_shift(&self, anchor: u32) -> f32 { support_shift(Some(&[1]), &self.supports, &[], anchor) }
+}
+impl StoneWorld for Outcrop {
+    fn scene(&self) -> i32 { 17 }
+    fn stone_parts(&mut self) -> (&mut StoneDamage, &mut Mesh, &mut WoodDebris) { (&mut self.damage, &mut self.props, &mut self.debris) }
+}
+impl Outcrop {
+    fn new() -> Outcrop {
+        let mut w = Outcrop { props: Mesh::default(), debris: WoodDebris::default(), supports: vec![V2::ZERO, v2(0.273, 0.)], damage: StoneDamage::default(),
+            contact: StoneContact::default(), index: ContactIndex::new(), a: v3(-1.142, 0.523, 1.749), b: v3(1.177, 0.309, 1.627) };
+        let mut rng = RNG { seed: 1947 };
+        w.props.stone(&mut rng, w.a, v3(0.42, 0.476, 0.446), 0x978485);
+        let second = w.props.v.len();
+        w.props.stone(&mut rng, w.b, v3(0.329, 0.386, 0.325), 0x88776c);
+        for v in &mut w.props.v[second..] { v.attrs |= 1 << 16; }
+        w.index_rocks();
+        w
+    }
+    fn index_rocks(&mut self) {
+        self.contact.build(&self.props);
+        self.index.build(&self.props, 0, true);
+        self.index.shifts = vec![stone_offset(self, 1)];
+    }
+    fn aim_with(&self, target: V3, outward: V3, joules: f32, driver: StoneDriver) -> StoneStrike {
+        let mut hit = StoneStrike { motion: -unit(outward), energy: joules, driver, ..Default::default() };
+        assert!(self.index.trace_face(&self.props, target - hit.motion * 1.25, target, &mut hit.point, &mut hit.face));
+        hit
+    }
+    fn aim(&self, target: V3, outward: V3, joules: f32) -> StoneStrike { self.aim_with(target, outward, joules, StoneDriver::Pick) }
+    fn strike(&mut self, hit: &StoneStrike) -> StoneEffect {
+        let result = StoneDamage::strike(self, hit);
+        if result.changed() { self.index_rocks(); }
+        result
+    }
+    fn check(&self) {
+        for r in &self.damage.rocks {
+            let mut seen = BTreeSet::new();
+            let (mut mg, mut volume) = (0i64, 0f64);
+            for chip in self.debris.chips.iter().filter(|c| c.origin == r.source) {
+                assert!(chip.mineral && !chip.foliage && chip.milligrams > 0);
+                assert!(!chip.atoms.is_empty() && !chip.shape.v.is_empty());
+                for &id in &chip.atoms { assert!(seen.insert(id)); }
+                for v in &chip.shape.v { assert!(v.attrs == STONE); }
+                assert!(treeparts::finite(kerf::center(&chip.shape)));
+                mg += chip.milligrams as i64;
+                volume += kerf::volume(&chip.shape) as f64;
+            }
+            assert!(mg == r.milligrams && mg + r.remaining() == r.original_milligrams);
+            assert!(seen.iter().eq(&r.removed));
+            for v in &r.skin.v { assert!(v.attrs >> 16 == r.anchor); }
+            let gap = kerf::volume(&r.original) as f64 - kerf::volume(&r.skin) as f64 - volume;
+            assert!(gap.abs() < 2.0e-6, "volume gap {gap}");
+            assert!((volume * r.density as f64 * 1.0e6 - mg as f64).abs() < 1.5 + mg as f64 * 0.00045);
+        }
+    }
+}
+
+/// Integrate a whole small non-spherical rock, including all partial atoms.
+fn shape(legacy: bool) {
+    let mut m = Mesh::default();
+    m.stone(&mut RNG { seed: 353 }, v3(2., 0.14, -0.93), v3(0.018, 0.024, 0.019), 0xc49f74);
+    let mut rock = mineral::source(&m, m.v.len(), 6, 0, legacy, None).unwrap();
+    assert!(rock.face == 0 && same(&rock.original, &m));
+    let mut total = 0;
+    let (mut oblique, mut large) = (false, false);
+    for id in 0..rock.count() as i32 {
+        let base = rock.grid.base(id);
+        let atom = mineral::measure(&rock, base).atom;
+        total += mineral::nanograms(&rock, &atom);
+        if atom.fill == 0. { continue; }
+        large |= atom.fill > 1.01;
+        for side in (1..rock.grid.sides()).step_by(2) {
+            let next = rock.grid.neighbor(id, side);
+            if next < 0 { continue; }
+            assert!(rock.grid.neighbor(next, side - 1) == id);
+            if side >= 7 && atom.links[side] > 0.003 {
+                let n = rock.grid.normal(base, side);
+                oblique |= n.y.abs() > 0.08 && n.y.abs() < 0.92;
+            }
+            let other = mineral::measure(&rock, rock.grid.base(next)).atom;
+            assert!((atom.links[side] - other.links[side - 1]).abs() < 1.0e-5);
+        }
+    }
+    assert!(large == !legacy && oblique == !legacy);
+    let error = (total + 500000) / 1000000 - rock.original_milligrams;
+    assert!(error.abs() <= 1, "mass differs by {error} mg");
+    let mut sheet = Mesh::default();
+    sheet.tri(V3::ZERO, X, Z, 0xaca3a5, STONE);
+    assert!(mineral::source(&sheet, 3, 0, 0, false, None).is_none());
+}
+
+fn loading() {
+    let mut w = Outcrop::new();
+    let start = w.props.clone();
+    let mut hit = w.aim(w.a, Y, 0.06);
+    assert!(w.strike(&hit).work == 0.);
+    let k = hit.face as usize;
+    let [p, q, s] = [0, 1, 2].map(|j| w.props.v[k + j].pos());
+    hit.motion = unit(q - p);
+    hit.energy = 400.;
+    assert!(!w.strike(&hit).changed());
+    hit.motion = -face(p, q, s);
+    hit.area = 0.05;
+    assert!(!w.strike(&hit).changed() && same(&start, &w.props) && w.damage.rocks.is_empty());
+
+    // A repeated strike just above local yield accumulates work in
+    // the touched material. It cannot damage another part of the rock.
+    let mut base = mineral::source(&w.props, w.props.v.len(), hit.face, w.scene(), false, None).unwrap();
+    hit.area = 0.000035;
+    hit.energy = base.hardness * 0.45 * 0.0038 * hit.area + 0.019;
+    let first = w.strike(&hit);
+    assert!(first.work > 0. && !first.changed() && same(&start, &w.props));
+    assert!(w.damage.rocks.len() == 1 && w.damage.rocks[0].wear.len() == 1);
+    assert!(w.damage.rocks[0].wear[0].atom == base.grid.at(hit.point));
+    let mut blows = 1;
+    while w.damage.revision == 0 && blows < 200 { w.strike(&hit); blows += 1; }
+    assert!(blows > 1 && w.damage.revision == 1 && !w.debris.chips.is_empty());
+    w.check();
+}
+
+fn directions() {
+    for n in [Y, -Y, X, -X, Z, -Z, unit(v3(-0.42, 0.79, 0.32))] {
+        let mut w = Outcrop::new();
+        let h = w.aim(w.a, n, 63.);
+        let before = w.props.clone();
+        let result = w.strike(&h);
+        assert!(result.changed() && result.milligrams > 0 && result.fragments > 0 && result.depth > 0.);
+        assert!(result.work <= h.energy && dot(result.normal, n) > 0.05);
+        // The second, anchored boulder is byte-identical.
+        let at = w.damage.rocks[0].original.v.len();
+        assert!(vertex_bytes(&before.v[at..]) == vertex_bytes(&w.props.v[at..before.v.len()]));
+        assert!(dot(w.aim(w.a, n, 0.).point - h.point, n) < -0.00001);
+        w.check();
+    }
+}
+
+fn material() {
+    let [pick, axe, wood] = [StoneDriver::Pick, StoneDriver::Axe, StoneDriver::Timber].map(|driver| {
+        let mut w = Outcrop::new();
+        let hit = w.aim_with(w.a, Y, 35., driver);
+        let result = w.strike(&hit);
+        w.check();
+        result.milligrams
+    });
+    assert!(pick > axe && axe > wood);
+}
+
+fn replay() {
+    let mut w = Outcrop::new();
+    let site = w.a + X * 0.023;
+    let top = w.contact.height(&w, site.xz(), -1.);
+    let mut first = w.aim_with(site, Y, 195., StoneDriver::Timber);
+    first.face = -1;
+    assert!(w.strike(&first).changed() && w.contact.height(&w, site.xz(), -1.) < top);
+    for i in 0..5 {
+        let b = w.b + Y * stone_offset(&w, 1);
+        let mut h = w.aim(b, if i % 2 == 1 { X } else { Y }, 48.);
+        assert!(w.props.v[h.face as usize].attrs >> 16 == 1);
+        // Reorient the pick to the newly exposed facet. A fixed
+        // trajectory can glance off the side of the growing recess.
+        let [p, q, s] = [0, 1, 2].map(|j| w.props.v[h.face as usize + j].pos());
+        h.motion = -face(p, q, s);
+        assert!(w.strike(&h).changed());
+        assert!(w.debris.chips.last().unwrap().pose.origin.y == stone_offset(&w, 1));
+        w.supports[1].x -= 0.012;
+        w.index_rocks();
+        let h = w.aim(site, Y, 39.);
+        assert!(w.strike(&h).changed());
+    }
+    w.check();
+    let mut other = Outcrop::new();
+    other.supports = w.supports.clone();
+    other.damage.rocks = w.damage.rocks.iter().map(|r| {
+        let mut saved = StoneRock::default();
+        (saved.face, saved.milligrams, saved.removed, saved.wear) = (r.face, r.milligrams, r.removed.clone(), r.wear.clone());
+        saved
+    }).collect();
+    assert!(StoneDamage::restore(&mut other));
+    other.index_rocks();
+    assert!(same(&other.props, &w.props));
+    let hit = w.aim(site, Y, 46.);
+    let (a, b) = (w.strike(&hit), other.strike(&hit));
+    assert!(a.changed() && a.milligrams == b.milligrams && a.fragments == b.fragments);
+    assert!(same(&other.props, &w.props));
+    let (left, right) = (w.debris.chips.last().unwrap(), other.debris.chips.last().unwrap());
+    assert!(left.origin == right.origin && left.atoms == right.atoms && same(&left.shape, &right.shape));
+    w.check();
+    let count: usize = w.damage.rocks.iter().map(|r| r.removed.len()).sum();
+    println!("Stone passed {count} retained atom addresses in {} mineral fragments, including an anchored and a fixed boulder.", w.debris.chips.len());
+}
+
+/// A large sea-cliff rock spans more sites than fit in a signed chip ID.
+/// Crossing a tile boundary must still reach the same physical neighbour.
+fn wide_grid() {
+    use mineral::Grid;
+    let mut m = Mesh::default();
+    m.block(V3::ZERO, v3(3.3, 4.2, 3.2), 0x736960, STONE);
+    let mut rock = mineral::source(&m, m.v.len(), 0, 0, false, None).unwrap();
+    let blank = rock.grid.clone();
+    assert!(rock.grid.paged() && rock.count() > i32::MAX as i64);
+    let g = &mut rock.grid;
+    let mut known = BTreeSet::new();
+    for x in [0, 15, 16, g.nx - 1] { for y in [0, 15, 16, g.ny - 1] { for z in [0, 15, 16, g.nz - 1] {
+        let p = v3(x as f32, y as f32, z as f32);
+        let id = g.cell(p);
+        assert!(g.valid(id) && known.insert(id));
+        assert!(g.base(id) == p && g.at(g.center(id)) == id);
+        if x == 15 { assert!(g.neighbor(id, 1) == g.cell(p + X)); }
+        if z == 16 { assert!(g.neighbor(id, 4) == g.cell(p - Z)); }
+    } } }
+    let mut copy = blank.clone();
+    assert!(copy.restore(g.pages.clone()));
+    for &id in &known { assert!(copy.at(g.center(id)) == id); }
+    assert!(!blank.valid(0) && !copy.valid(-1) && !copy.valid(i32::MAX));
+    for pages in [vec![g.pages[0]; 2], vec![Grid::tile(g.nx + 16, 0, 0)], vec![1 << 63]] { assert!(!blank.clone().restore(pages)); }
+}
+
+fn main() {
+    wide_grid();
+    shape(false);
+    shape(true);
+    loading();
+    directions();
+    material();
+    replay();
+}

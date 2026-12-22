@@ -1,0 +1,226 @@
+pub use crate::world_generator::*;
+use crate::error::{fail, Res};
+use crate::world::*;
+
+pub struct SpawnResolver;
+impl SpawnResolver {
+    fn safe(w: &World, p: V2) -> bool {
+        if !WorldSpec::inside(p, 2.) { return false; }
+        let h = w.ground(p.x, p.y);
+        if h < w.terrain.as_ref().map_or(0., |g| g.level(p)) + 0.16 || w.water_depth(p) > 0.02 { return false; }
+        let level = |d: V2| (w.ground(p.x + d.x, p.y + d.y) - h).abs() <= 0.155;
+        [v2(0.31, 0.), v2(-0.31, 0.), v2(0., 0.31), v2(0., -0.31)].into_iter().all(level)
+            && distance(w.constrain(p, p, 0.), p) <= 0.01
+            && w.trunks.iter().all(|t| distance_squared(t.p, p) >= sq(0.63 + t.radius))
+            && w.stone_contact.height(w, p, h) <= h + 0.04
+    }
+    /// The best view over a three metre walk that starts at a point.
+    fn consider(w: &World, p: V2) -> Option<(f32, Eye)> {
+        if !Self::safe(w, p) { return None; }
+        let feet = up(p, w.ground(p.x, p.y));
+        let solids = [(&w.rock_index, &w.props), (&w.forest.index, &w.forest.standing)];
+        if solids.iter().any(|(index, mesh)| index.trace(mesh, feet, feet + Y * 1.95, &mut V3::ZERO)) { return None; }
+        let mut best: Option<(f32, Eye)> = None;
+        for k in 0..12 {
+            let e = Eye::new(feet + Y * 1.58, k as f32 * TAU / 12., -0.125);
+            let ahead = e.forward().xz();
+            let walk = (1..=12).all(|j| {
+                let (last, q) = (p + ahead * ((j - 1) as f32 * 0.25), p + ahead * (j as f32 * 0.25));
+                Self::safe(w, q) && distance(w.constrain(q, last, 0.), q) <= 0.01
+            });
+            if !walk { continue; }
+            let mut score = 0.;
+            for j in -1..=1 {
+                let view = Eye::new(e.p, e.yaw + j as f32 * 0.46, -0.035).forward();
+                let mut tip = e.p + view * 57.;
+                for (index, mesh) in solids { let mut hit = V3::ZERO; if index.trace(mesh, e.p, tip, &mut hit) { tip = hit; } }
+                let range = distance(tip, e.p);
+                let hill = (0..).map(|i| 3. + 2. * i as f32).take_while(|&d| d < range)
+                    .find(|&d| { let q = e.p + view * d; w.ground(q.x, q.z) > q.y });
+                score += hill.unwrap_or(range).sqrt() * if j != 0 { 1. } else { 1.5 };
+            }
+            if best.is_none_or(|b| score > b.0) { best = Some((score, e)); }
+        }
+        best
+    }
+    /// The tests are read-only. Spawn choice cannot create a clearing or
+    /// change any plant, deposit or neighbouring specimen.
+    pub fn find(w: &World) -> Res<Eye> {
+        for ring in 0..115 {
+            let mut best: Option<(f32, Eye)> = None;
+            let mut offer = |x: i32, z: i32| if let Some(c) = Self::consider(w, v2(x as f32, z as f32)) {
+                if best.is_none_or(|b| c.0 > b.0) { best = Some(c); }
+            };
+            for i in -ring..=ring {
+                offer(i, ring);
+                if ring > 0 { offer(i, -ring); }
+                if i > -ring && i < ring { offer(ring, i); offer(-ring, i); }
+            }
+            if let Some((_, eye)) = best { return Ok(eye); }
+        }
+        fail!("No walkable land found for this seed")
+    }
+}
+
+/// One candidate of a jittered grid over the valley. `dry` is its height
+/// above the water level.
+struct Site { r: RNG, p: V2, h: f32, dry: f32, key: i32 }
+/// Independent per-site streams make a plant's shape independent of
+/// streaming order and of the number of other plants that succeeded.
+fn scatter(g: &WorldGenerator, n: i32, kind: u32, mut visit: impl FnMut(Site) -> Res) -> Res {
+    for key in 0..n * n {
+        let mut r = RNG::new(hash32(g.stream(kind) ^ key as u32));
+        let jitter = v2(r.range(0.12, 0.88), r.range(0.12, 0.88));
+        let p = (v2((key % n) as f32, (key / n) as f32) + jitter) * (238. / n as f32) - 119.;
+        let h = g.height(p);
+        visit(Site { r, p, h, dry: h - g.level(p), key })?;
+    }
+    Ok(())
+}
+fn clear(w: &World, p: V2, margin: f32) -> bool { w.trunks.iter().all(|t| distance_squared(p, t.p) >= sq(margin + t.radius)) }
+
+/// Grow a complete generated world.
+pub fn valley(w: &mut World) -> Res {
+    let Some(terrain) = w.base.terrain.clone() else { fail!("The valley has no terrain") };
+    let g = &*terrain;
+    w.bed.open(terrain.clone());
+    w.meadow.expand();
+    w.housing.expanded = true;
+    w.storage.expanded = true;
+    w.sun = unit(v3(-0.61, 0.49 + 0.41 * g.rain, 0.42 - 0.26 * g.warmth));
+    // Extend the same field beyond the study area, so a ridge has the same
+    // profile from both directions. This outer band is visual scenery.
+    let row = |z: i32| -> Vec<V3> {
+        (-90..=90).map(|i| { let p = v2((i * 4) as f32, z as f32); up(p, g.height(p)) }).collect()
+    };
+    let mut near = row(-360);
+    for z in (-360..360).step_by(4) {
+        let far = row(z + 4);
+        for (i, x) in (-360..360).step_by(4).enumerate() {
+            if (-120..120).contains(&x) && (-120..120).contains(&z) { continue; }
+            let a = near[i];
+            w.land.quad(a, far[i], far[i + 1], near[i + 1], g.tint(a.xz(), a.y), HIGHLAND);
+        }
+        near = far;
+    }
+    scatter(g, 48, 2, |Site { mut r, p, h, dry, key }| {
+        let f = g.forest(p);
+        if dry < 0.31 || h > 32. || !r.chance(0.013 + smooth(0.51, 0.87, f) * 0.47) { return Ok(()); }
+        let tall = r.range(3.1, 8.6);
+        let radius = tall * 0.036;
+        let base = up(p, w.ground(p.x, p.y) - 0.034);
+        w.trunks.push(Support { p, radius, tree: w.forest.trees.len() as i32 });
+        w.forest.trees.push(Tree { base, height: tall, radius, ..Default::default() });
+        let m = &mut w.forest.trees.last_mut().unwrap().shape;
+        treeparts::record(m, specimen_id(g.seed ^ 0x9252be40a672b020, key as u32));
+        let broad = r.f() < 0.16 + 0.6 * g.warmth && h < 15.;
+        let grove = g.field(p * 0.038, 83);
+        let detail = if grove > 0.74 && f > 0.72 { 2 } else { 1 };
+        if broad {
+            let c = if g.warmth > 0.57 { mix_color(0xb6401d, 0xffce40, r.f()) } else { mix_color(0x50873b, 0xe1cf50, r.f()) };
+            maple(m, &mut r, base, tall, mix_color(c, 0xfad779, 0.28 * grove), detail);
+        } else {
+            let tint = mix_color(0x194844, 0x87a349, 0.33 * r.f() + 0.67 * grove);
+            pine(m, &mut r, base, tall, tint, detail);
+        }
+        Ok(())
+    })?;
+    scatter(g, 65, 3, |Site { mut r, p, h, .. }| {
+        if !r.chance(0.12 + 0.5 * smooth(0.53, 1., g.stratum(p, h))) { return Ok(()); }
+        let size = r.range(0.18, 0.8) * if h > 10. { 2.9 } else { 1. };
+        if !clear(w, p, size) { return Ok(()); }
+        let base = up(p, h - 0.28 * size);
+        let c = mix_color(0x6d7173, 0xf2d8ad, r.f());
+        for _ in 0..1 + r.pick(4) {
+            let a = size * r.range(0.54, 1.09);
+            let q = base + up(r.disk() * size * 0.68, 0.);
+            let first = w.props.v.len();
+            let radius = v3(a, a * r.range(0.55, 1.59), a * 0.84);
+            let tint = shade(c, r.range(0.83, 1.08));
+            w.props.stone(&mut r, q, radius, tint);
+            w.anchor(first, q.xz())?;
+        }
+        Ok(())
+    })?;
+    w.forest.rebuild(false);
+    w.index_rocks();
+    scatter(g, 59, 4, |Site { mut r, p, h, dry, key }| {
+        if dry < 0.045 || !clear(w, p, 0.41) || w.stone_contact.height(w, p, h) > h + 0.01 { return Ok(()); }
+        let (wet, f) = (g.moisture(p, h), g.forest(p));
+        let stratum = g.stratum(p, h);
+        let mineral = stratum > 0.65;
+        let q = r.f();
+        let item = if q < 0.29 && f > 0.50 { Item::Stick }
+            else if q < 0.58 && wet > 0.16 && f < 0.79 { Item::Fibre }
+            else if q > 0.79 && (mineral || dry < 1.5 || h > 8.) { Item::Stone }
+            else { return Ok(()) };
+        let mut node = Resource { p: up(p, h), seed: r.seed, ..Default::default() };
+        let ore = item == Item::Stone && mineral && r.chance(0.32);
+        if ore { node.tool = Item::Pick; }
+        let source = specimen_id(g.seed ^ 0xb385b1263000 ^ ((item as u64) << 48), key as u32);
+        let n = if item == Item::Fibre { 4 + r.pick(5) } else { 1 + r.pick(3) };
+        for i in 0..n {
+            let mut a = forage::grow(item, specimen_id(source, i as u32), i, ore, false);
+            if ore && stratum > 0.87 {
+                let rich = std::sync::Arc::make_mut(&mut a);
+                rich.matter.ore = (rich.milligrams() as f64 * (0.45 + 0.28 * r.f() as f64)).round() as i64;
+                for v in &mut rich.shape.v { v.albedo = mix_color(v.albedo, 0xb1562b, 0.59); }
+            }
+            node.objects.push(a);
+        }
+        w.survival.nodes.push(node);
+        Ok(())
+    })?;
+    // Scattered windfall, grown once with its own fork, taper and grain.
+    // It can be hauled intact, buoyed, cut or fastened like a felled section.
+    scatter(g, 23, 8, |Site { mut r, p, h, dry, key }| {
+        if dry < 0.15 || h > 22. || g.forest(p) < 0.58 || !r.chance(0.35) || !clear(w, p, 1.85) { return Ok(()); }
+        let a = forage::grow(Item::Log, specimen_id(g.seed ^ 0xda2a6721d857, key as u32), 0, false, false);
+        let dir = r.disk();
+        if length_squared(dir) < 0.01 { return Ok(()); }
+        let dir = normalize(dir);
+        let mut top = f32::NEG_INFINITY;
+        for j in -8..=8 {
+            let q = p + dir * (a.length * 0.0625 * j as f32);
+            if !WorldSpec::inside(q, 0.) { return Ok(()); }
+            let floor = w.ground(q.x, q.y);
+            top = max(top, floor);
+            if (floor - h).abs() > 0.14 || w.stone_contact.height(w, q, floor) > floor + 0.015 { return Ok(()); }
+        }
+        w.forest.wood.push(Downwood { id: a.id, grams: Downwood::weigh(&a.shape), shape: a.shape.clone(),
+            pose: shaping::along_ref(up(p, top + a.diameter * 0.5), up(dir, 0.), Y), record: Some(a), resting: true, ..Default::default() });
+        Ok(())
+    })?;
+    if !w.forest.wood.is_empty() { w.forest.rebuild(false); }
+    w.survival.remember();
+    Survival::restore_world(w);
+    scatter(g, 415, 6, |Site { mut r, p, h, dry, .. }| {
+        if dry < 0.125 || h > 23. { return Ok(()); }
+        let (patch, green) = (g.field(p * 0.32, 42), g.field(p * 0.052, 7));
+        if !r.chance(0.24 + 0.74 * patch) || w.stone_contact.height(w, p, h) > h + 0.01 { return Ok(()); }
+        let c = mix_color(if g.region == Region::Heath { 0x997535 } else { 0x478348 }, 0xdedd64, 0.37 * green + 0.46 * patch);
+        let size = r.range(0.092, 0.33) * (0.56 + patch);
+        let count = 3 + r.pick(4);
+        tuft(&mut w.meadow, &w.bed, &mut r, up(p, h), size, c, count);
+        Ok(())
+    })?;
+    scatter(g, 102, 7, |Site { mut r, p, h, dry, .. }| {
+        if dry < 0.22 || h > 17. || g.field(p * 0.14, 19) < 0.70 || w.stone_contact.height(w, p, h) > h { return Ok(()); }
+        let kind = r.pick(4);
+        let petals = [0xffa02b, 0xfff8ca, 0xd88ce7, 0xe55334][kind as usize];
+        for _ in 0..3 {
+            let q = p + r.disk() * 0.26;
+            let first = w.props.v.len();
+            let tall = r.range(0.19, 0.42);
+            wildflower(&mut w.props, &mut r, up(q, g.height(q)), tall, petals, kind % 3);
+            w.anchor(first, q)?;
+        }
+        Ok(())
+    })?;
+    Blossoms::grow(w);
+    w.update_cover();
+    w.water.create(g);
+    WaterSystem::barriers(w);
+    w.spawn = SpawnResolver::find(w)?;
+    Ok(())
+}
