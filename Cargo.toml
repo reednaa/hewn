@@ -1,0 +1,39 @@
+[package]
+name = "hewn"
+version = "0.12.1"
+edition = "2024"
+publish = false
+
+[lib]
+path = "Engine/lib.rs"
+
+[[bin]]
+name = "hewn"
+path = "Engine/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 1
+
+# Quick optimised builds while iterating. Results are bit-identical.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 2
+panic = "unwind"
+debug-assertions = true
+
+[profile.test]
+opt-level = 2
+
+[[bin]]
+name = "oracle_math"
+path = "Engine/bin/oracle_math.rs"
+
+[[bin]]
+name = "oracle_foundation"
+path = "Engine/bin/oracle_foundation.rs"

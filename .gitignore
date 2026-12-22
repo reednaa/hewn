@@ -32,3 +32,4 @@ Saves/
 /Trials/Kerf/*.png
 /Trials/Mill/*.png
 /Trials/Tarn/*.png
+target/
