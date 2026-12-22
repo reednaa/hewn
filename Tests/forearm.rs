@@ -1,6 +1,5 @@
 use hewn::archive;
 use hewn::practice::*;
-use hewn::world::*;
 use std::sync::Arc;
 
 fn ticks(w: &mut World, eye: Eye, n: i32) { for _ in 0..n { w.step(eye, 1. / 120.); } }

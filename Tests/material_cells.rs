@@ -1,6 +1,5 @@
 use hewn::edge_wear::*;
 use hewn::leaf_geometry::*;
-use hewn::matter::*;
 use cells::Kind;
 use shaping::{Frame, Method};
 use std::sync::Arc;

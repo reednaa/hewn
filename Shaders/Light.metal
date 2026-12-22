@@ -26,10 +26,12 @@ float3 scatteredLight(float3 dir,float z,uint2 pixel,constant U& u,depth2d<float
     float end=min(z,18.);
     if(end<1.)return 0.;
     float trans=0.;
+    // The light projection is affine, so march between projected end points.
+    float3 origin=lightPos(u.eye.xyz,u);
+    float3 stride=(lightPos(u.eye.xyz+dir*end,u)-origin)/14.;
+    float first=.5+ordered(pixel)*.92;
     for(int i=0;i<14;i++){
-        float t=(.5+ordered(pixel)*.92+float(i))/14.;
-        float3 p=u.eye.xyz+dir*t*end;
-        float3 q=lightPos(p,u);
+        float3 q=origin+stride*(first+float(i));
         float d=shadow.sample(nearestClamp,q.xy*float2(.5,-.5)+.5);
         trans+=step(q.z,d);
     }

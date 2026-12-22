@@ -1,24 +1,13 @@
 pub use crate::actions::*;
 pub use crate::backdrop::*;
-pub use crate::buildings::*;
-pub use crate::forest::*;
 pub use crate::headland::*;
 pub use crate::home::*;
-pub use crate::housing::*;
 pub use crate::impact_estimate::*;
 pub use crate::industry::*;
-pub use crate::landscape::*;
-pub use crate::mill::*;
 pub use crate::mower_mesh::*;
-pub use crate::plants::*;
-pub use crate::stone_contact::*;
-pub use crate::stone_damage::*;
-pub use crate::storage::*;
 pub use crate::surface_index::*;
-pub use crate::survival::*;
 pub use crate::tarn::*;
 pub use crate::tool_mesh::*;
-pub use crate::understory::*;
 pub use crate::valley::*;
 pub use crate::water::*;
 pub use crate::wildlife::*;
@@ -28,13 +17,13 @@ pub use crate::windfall::*;
 macro_rules! facade { ($($name:ident: $($file:ident)*;)*) => { $(pub mod $name { $(pub use crate::$file::$name::*;)* })* }; }
 facade! {
     work: connections;
-    anatomy: human human_art human_voxels;
+    anatomy: human human_voxels;
     wood: branch_failure;
     kerf: kerf;
     botany: leaf_geometry leaf_shear;
     forage: forage_site;
     gear: gear forearm_art;
-    shaping: shaping fracture_patch;
+    shaping: shaping;
     mineral: stone_damage;
 }
 use crate::error::{fail, Res};
@@ -511,7 +500,7 @@ impl World {
         match self.scene {
             1 => {
                 self.sun = unit(v3(-0.344, 0.85, 0.37));
-                mill_glen(self);
+                mill_glen(self)?;
                 if !self.study { riverbend(self); }
             }
             2 => {

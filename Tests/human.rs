@@ -2,7 +2,6 @@ use hewn::archive;
 use hewn::blood_art::blood_art;
 use hewn::practice::*;
 use hewn::walker::Walker;
-use hewn::world::*;
 use anatomy::*;
 use std::sync::Arc;
 

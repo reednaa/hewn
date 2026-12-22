@@ -712,10 +712,6 @@ pub mod kerf {
         if !detail::grid_matches(m, limb, g) { return BondFace::default(); }
         Section::new(&m.limbs[limb as usize], g).bond(lower_id)
     }
-    pub fn atom_volume(m: &Mesh, limb: i32, g: &WoodGrid, id: i32) -> f32 {
-        if !detail::grid_matches(m, limb, g) || id < 0 || id >= g.layer() * g.ny { return 0.; }
-        Section::new(&m.limbs[limb as usize], g).volume(id)
-    }
     pub fn volume(chip: &Mesh) -> f32 {
         chip.v.first().map_or(0., |v| (detail::six_volume(&chip.v, v.pos()).abs() / 6.) as f32)
     }

@@ -23,7 +23,7 @@ pub struct Storage {
 static BILL: LazyLock<Cost> = LazyLock::new(|| [(Item::Stick, 4), (Item::Fibre, 8), (Item::Cord, 2)].map(|(item, n)| Stack::new(item, n)).to_vec());
 
 fn surface(w: &World, p: V2) -> f32 { forage::floor(w, p, w.ground(p.x, p.y)) }
-fn visible(w: &World, from: V3, to: V3) -> bool { !w.survival.trace(from, to, &mut V3::ZERO) && forage::clear_sight(w, from, to) }
+fn visible(w: &World, from: V3, to: V3) -> bool { !w.survival.trace(from, to, &mut { V3::ZERO }) && forage::clear_sight(w, from, to) }
 fn stamp(w: &World) -> (i32, i32) { (w.bed.revision, w.housing.footprint_revision) }
 
 impl Storage {

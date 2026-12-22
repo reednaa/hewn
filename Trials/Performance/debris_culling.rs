@@ -2,9 +2,7 @@
 //! walk. This catches ordering errors even when overlapping fragments happen
 //! to have the same color. Run from the repository root on Apple Silicon.
 use hewn::debris_culling::*;
-use hewn::mesh::*;
 use hewn::metal::*;
-use hewn::visibility::*;
 use objc2::rc::autoreleasepool;
 use objc2_foundation::NSString;
 

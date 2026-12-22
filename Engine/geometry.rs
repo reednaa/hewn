@@ -65,7 +65,7 @@ impl Geometry {
         let source = &mesh.v[first..];
         let jobs = 8.min(1 + size_of_val(source) / (2 * 1024 * 1024));
         // SAFETY: no command reads past `first`, see above.
-        let target = unsafe { &mut self.vertices.as_ref().unwrap().slice_mut::<Vertex>(next)[first..] };
+        let target = unsafe { std::slice::from_raw_parts_mut(self.vertices.as_ref().unwrap().ptr::<Vertex>().add(first), next - first) };
         let target = Shared::new(target);
         Batches::parallel(jobs, |i| {
             let (start, end) = (source.len() * i / jobs, source.len() * (i + 1) / jobs);
@@ -87,6 +87,8 @@ impl Geometry {
     /// divides the triangles between both streams, see `Batches::group`.
     pub fn group(&mut self, anchored: Option<&mut Geometry>, device: &DeviceRef, mesh: &Mesh, classify: impl Fn(&Vertex) -> i32 + Sync) -> Res {
         let mut failure = None;
+        let mut spare = [Vec::new(), Vec::new()];
+        let mut spares = spare.each_mut().map(Some);
         let (mut second, mut anchors) = (None, None);
         if let Some(g) = anchored { second = Some((&mut g.vertices, &mut g.count)); anchors = Some(&mut g.batches); }
         let mut streams = [Some((&mut self.vertices, &mut self.count)), second];
@@ -95,7 +97,9 @@ impl Geometry {
             allocate(device, vertices, count, n).unwrap_or_else(|e| {
                 // Finish the sort in memory that is never drawn, then report.
                 failure = Some(e);
-                Box::leak(vec![Vertex::default(); n].into_boxed_slice())
+                let spare = spares[kind].take().unwrap();
+                spare.resize(n, Vertex::default());
+                spare
             })
         });
         failure.map_or(Ok(()), Err)

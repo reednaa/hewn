@@ -1,5 +1,4 @@
 pub use crate::foliage_contact::*;
-pub use crate::leaf_geometry::*;
 pub use crate::wood_debris::*;
 
 pub mod botany {

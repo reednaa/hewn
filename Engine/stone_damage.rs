@@ -1,4 +1,3 @@
-pub use crate::contact::*;
 pub use crate::kerf::*;
 pub use crate::material_work::*;
 pub use crate::wood_debris::*;
@@ -139,7 +138,8 @@ impl StoneDamage {
             // rounded some of the cell volumes differently.
             let sum = (r.released_nanograms + 500000) / 1000000;
             r.milligrams = saved.milligrams;
-            if (sum - r.milligrams).abs() > 1 + sum / 4096 || r.milligrams > r.original_milligrams { return false; }
+            let rounding = if r.removed.is_empty() { 0 } else { 1 + sum / 4096 };
+            if (sum - r.milligrams).abs() > rounding || r.milligrams > r.original_milligrams { return false; }
             if sum != r.milligrams { r.released_nanograms = r.milligrams * 1000000; }
             for h in &r.wear {
                 if !r.contains(h.atom) || !(h.joules > 0. && h.joules < 100.) || mineral::measure(&r, r.grid.base(h.atom)).atom.fill <= 0. { return false; }

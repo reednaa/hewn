@@ -243,7 +243,7 @@ fn drops_and_terrain(w: &mut World, mut s: Survival) {
             let f = forage::resting_frame(&s.nodes[id], a, V2::ZERO);
             let center = f.origin + f.x * a.curve;
             let mut hit = V3::ZERO;
-            assert!(s.trace(center + Y, center - Y, &mut hit) && !s.trace(hit, hit, &mut V3::ZERO));
+            assert!(s.trace(center + Y, center - Y, &mut hit) && !s.trace(hit, hit, &mut { V3::ZERO }));
         }
         pickup(&mut s, id as i32);
         assert!(is(&s.inv.find_id(a.id), a) && !s.active(id as i32) && milligrams(&s) == total);

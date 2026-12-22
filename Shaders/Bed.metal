@@ -28,10 +28,12 @@ kernel void bedCaps(device const float2 *sites [[buffer(0)]],
     poly[3]={float2(hi.x,lo.y),-1};
     int count=4;
     caps[id].count=0;
-    for(int y=max(0,j-3);y<=min(j+3,size.y-1);y++){
-        for(int x=max(0,i-3);x<=min(i+3,size.x-1);x++){
+    // Nearest ring first, in the order of Layout::make. The order decides the
+    // rounding of a corner, so both sides must visit the sites alike.
+    for(int ring=1;ring<=3;ring++)for(int y=max(0,j-ring);y<=min(j+ring,size.y-1);y++){
+        for(int x=i-ring;x<=i+ring;x+=abs(y-j)==ring?1:2*ring){
+            if(x<0||x>=size.x)continue;
             int neighbor=x+y*size.x;
-            if(neighbor==int(id))continue;
             float2 v=sites[neighbor]-site;
             float limit=.5f*dot2(v,v);
             // Most planes do not reach a polygon after the first cuts.

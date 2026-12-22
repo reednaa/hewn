@@ -2,7 +2,6 @@ use hewn::archive;
 use hewn::distant_ground::DistantGround;
 use hewn::field_run::*;
 use hewn::matter::LITRE;
-use hewn::soil_impact::*;
 
 fn area(m: &Mesh) -> f64 {
     m.v.chunks_exact(3).map(|t| {

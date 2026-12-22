@@ -22,7 +22,11 @@ impl Bounds {
 /// One side plane per NEON lane. The same four tests cover both the
 /// perspective camera and the orthographic, camera-independent sun map.
 #[derive(Clone, Copy, Debug)]
-pub struct Frustum { pub eye: V3, pub x: V4, pub y: V4, pub z: V4, pub abs_x: V4, pub abs_y: V4, pub abs_z: V4, pub offset: f32 }
+pub struct Frustum {
+    pub eye: V3, pub x: V4, pub y: V4, pub z: V4, pub abs_x: V4, pub abs_y: V4, pub abs_z: V4, pub offset: f32,
+    /// Nothing below this height is drawn.
+    pub floor: f32,
+}
 impl Frustum {
     /// The clip includes the largest possible temporal jitter, even at 64 px.
     pub const CLIP: V4 = V4::splat(1.02);
@@ -34,7 +38,7 @@ impl Frustum {
         let x = planes(forward.x, right.x, top.x);
         let y = planes(forward.y, right.y, top.y);
         let z = planes(forward.z, right.z, top.z);
-        Frustum { eye, x, y, z, abs_x: vabs(x), abs_y: vabs(y), abs_z: vabs(z), offset: extent }
+        Frustum { eye, x, y, z, abs_x: vabs(x), abs_y: vabs(y), abs_z: vabs(z), offset: extent, floor: f32::NEG_INFINITY }
     }
     /// bedPos in World.metal uses the same two projection axes. Never
     /// reject casters along the light direction, even behind the camera.
@@ -42,8 +46,10 @@ impl Frustum {
         Frustum::with(center, V3::ZERO, right, top, 1., Self::CLIP)
     }
     #[inline] pub fn sees(&self, b: &Bounds) -> bool {
+        const SWAY: f32 = 0.082;
+        if b.hi.y + SWAY < self.floor { return false; }
         let mid = (b.lo + b.hi) * 0.5 - self.eye;
-        let width = (b.hi - b.lo) * 0.5 + 0.082;
+        let width = (b.hi - b.lo) * 0.5 + SWAY;
         let distance = self.x * mid.x + self.y * mid.y + self.z * mid.z;
         let radius = self.abs_x * width.x + self.abs_y * width.y + self.abs_z * width.z;
         let (reach, limit) = (distance + radius, -self.offset);

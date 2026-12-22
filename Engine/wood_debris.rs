@@ -2,7 +2,6 @@ pub use crate::bed::*;
 pub use crate::branch_strain::BranchStrain;
 pub use crate::kerf::*;
 pub use crate::plant_sweep::*;
-pub use crate::shaping::*;
 pub use crate::stone_contact::*;
 pub use crate::vertex_runs::*;
 use crate::error::FastSet;

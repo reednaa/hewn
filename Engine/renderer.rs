@@ -1,5 +1,4 @@
 pub use crate::debris_culling::*;
-pub use crate::display::*;
 pub use crate::distant_ground::*;
 pub use crate::frame_upload::*;
 pub use crate::geometry::*;
@@ -12,7 +11,7 @@ use crate::metal::{Buffer, Commands, CommandsRef, Compute, DepthState, Device, D
     Texture, TextureRef, function, kernel, ns_string, shader_source, size};
 use crate::work_ranges::{Shared, work_ranges};
 use objc2::rc::Retained;
-use objc2::{AnyThread, Message};
+use objc2::AnyThread;
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace};
 use objc2_foundation::{NSDictionary, NSError, NSString};
 use objc2_metal::*;
@@ -851,7 +850,10 @@ impl Renderer {
         e.setDepthStencilState(Some(&self.less));
         e.setRenderPipelineState(if ms { self.ps.ms_surface.as_ref().expect("multisampled surface") } else { &self.ps.surface });
         let (right, top) = (u.right.xyz() * u.right.w, u.top.xyz() * u.top.w);
-        let view = if mirror { self.water.view(u.eye.xyz(), u.axis.xyz(), right, top) } else { Frustum::new(u.eye.xyz(), u.axis.xyz(), right, top) };
+        let view = if mirror {
+            // The vertex shader clips the mirrored scene at the water level.
+            Frustum { floor: u.hydro.y - 0.01, ..self.water.view(u.eye.xyz(), u.axis.xyz(), right, top) }
+        } else { Frustum::new(u.eye.xyz(), u.axis.xyz(), right, top) };
         self.scene_draw(&e, Pass::Opaque, ms, self.culling.then_some(&view), mirror);
         self.humans.draw(&e, ms, false);
         e.setRenderPipelineState(if ms { self.ps.ms_sky.as_ref().expect("multisampled sky") } else { &self.ps.sky });
@@ -949,7 +951,7 @@ impl Renderer {
         // Prepare inspection tiles before opening the destination encoder.
         let impaired = w.body.active && !w.body.inspect && w.body.vision() < 1.;
         let ui = ui.filter(|ui| !ui.hidden || impaired);
-        if let Some(ui) = ui { self.hud.paint(w, player, ui); }
+        if let Some(ui) = ui { self.hud.paint(w, player, ui)?; }
         let temporal = self.temporal();
         let cards = if ui.is_some() && !temporal { self.hud.prepare(&self.device, cmd)? } else { None };
         let f = &self.frame;
@@ -1016,6 +1018,7 @@ impl Renderer {
     }
     /// `read` into a buffer that a film can reuse.
     pub fn read_into(&self, t: &TextureRef, bytes: &mut Vec<u8>) {
+        assert!([MTLPixelFormat::BGRA8Unorm, MTLPixelFormat::BGRA8Unorm_sRGB].contains(&t.pixelFormat()), "only BGRA8 textures can be read");
         let (width, height) = (t.width(), t.height());
         bytes.resize(width * height * 4, 0);
         let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: size(width, height, 1) };

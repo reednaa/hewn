@@ -2,7 +2,6 @@ pub use crate::metal_bed::*;
 pub use crate::practice::*;
 pub use crate::recipe_files::*;
 pub use crate::renderer::*;
-pub use crate::walker::*;
 use crate::archive;
 use crate::error::{Error, Res, fail};
 use crate::metal::{MTLCommandBuffer, MTLDevice, QueueRef, finish};
@@ -11,7 +10,6 @@ use objc2::rc::autoreleasepool;
 use std::cell::RefCell;
 use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
-use std::mem::take;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 

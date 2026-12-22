@@ -19,7 +19,7 @@ impl SpawnResolver {
         if !Self::safe(w, p) { return None; }
         let feet = up(p, w.ground(p.x, p.y));
         let solids = [(&w.rock_index, &w.props), (&w.forest.index, &w.forest.standing)];
-        if solids.iter().any(|(index, mesh)| index.trace(mesh, feet, feet + Y * 1.95, &mut V3::ZERO)) { return None; }
+        if solids.iter().any(|(index, mesh)| index.trace(mesh, feet, feet + Y * 1.95, &mut { V3::ZERO })) { return None; }
         let mut best: Option<(f32, Eye)> = None;
         for k in 0..12 {
             let e = Eye::new(feet + Y * 1.58, k as f32 * TAU / 12., -0.125);

@@ -2,7 +2,7 @@ pub use crate::panel_art::*;
 use crate::error::Res;
 use crate::human::anatomy;
 use crate::plan_ui::plan_ui;
-use palette::{BARK, CORAL, CREAM, GOLD, GREY, LEAF, MINT, MUTED, NIGHT, SLATE, TEAL};
+use palette::{CORAL, CREAM, GOLD, GREY, LEAF, MINT, MUTED, NIGHT, SLATE, TEAL};
 use Face::{Body, Book, Mono};
 use PanelLayout as L;
 
@@ -401,7 +401,7 @@ impl HUD {
         }
     }
     /// The five quick slots and the prompt for whatever is in view.
-    fn belt(&mut self, w: &World, eye: Eye, ui: &Interface) {
+    fn belt(&mut self, w: &World, eye: Eye, _ui: &Interface) {
         let (a, inv) = (&w.actions, &w.survival.inv);
         let held = inv.find(a.held);
         for i in 0..5 {

@@ -25,7 +25,7 @@ fn main() {
             let mut mesh = Mesh::default();
             house_art::deck(&mut house_art::Assembly::new(&mut mesh), &p);
             let mut hit = HouseContact::default();
-            hit.add(&mesh, 0, 0, HousePart::Deck, 0);
+            hit.add(&mesh, 0, 0, HousePart::Deck);
             for side in [1, 3] {
                 for j in 0..=82 {
                     let q = p.world(0., j as f32 * 0.025, side);

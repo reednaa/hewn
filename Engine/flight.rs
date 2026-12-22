@@ -154,7 +154,7 @@ impl Thrown {
         let hand = eye.p + aim * 0.32 + eye.right() * 0.12 - eye.top() * 0.094;
         body.pose = shaping::along_ref(V3::ZERO, eye.top(), aim);
         body.pose.origin = hand - body.pose.direction(body.center);
-        if sweep_contact(w, eye.p, hand, &mut V3::ZERO) != Impact::Flight { return None; }
+        if sweep_contact(w, eye.p, hand, &mut { V3::ZERO }) != Impact::Flight { return None; }
         // Refuse to spawn a long or forked object across a solid.
         for &p in &body.skin.samples {
             let v = body.pose.point(p);

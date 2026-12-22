@@ -164,8 +164,8 @@ impl Flow {
             let (s, u) = (&qz[k.clone()], &qz[k.start - W..][..n]);
             for i in 0..n {
                 let o = (e[i].max(0.) - w[i].min(0.) + s[i].max(0.) - u[i].min(0.)) * scale;
-                let d = depth[i] as f32;
-                out[i] = if o > d { d / o * 0.999999 } else { 1. };
+                // The margin covers rounding, so a depth never turns negative.
+                out[i] = (depth[i] as f32 * 0.999999 / o.max(1.0e-30)).min(1.);
             }
         }
         for (base, r) in &rows {
@@ -261,6 +261,7 @@ impl WaterSystem {
         (self.volume() + self.outgoing - self.incoming - self.initial).abs() < 0.000001 * max(1., self.initial)
     }
     pub fn create(&mut self, g: &WorldGenerator) {
+        *self = WaterSystem::default();
         let count = Self::COUNT as usize;
         self.cells = vec![WaterCell::default(); count];
         self.boundary = vec![false; count];

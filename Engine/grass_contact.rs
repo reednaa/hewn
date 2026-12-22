@@ -4,7 +4,6 @@ use crate::archive::{check, fields, Archive};
 use crate::error::Res;
 use crate::forest::Downwood;
 use crate::meadow::Meadow;
-use crate::shaping::shaping;
 use crate::tree_parts::TreeRole;
 use crate::work_ranges::work_each;
 use crate::world::World;
@@ -42,7 +41,7 @@ impl Face {
 #[derive(Clone, Copy, Debug)]
 struct Cell { first: u32, low: f32, high: f32 }
 #[derive(Clone, Copy, Debug)]
-struct Touch { point: V3, normal: V3, velocity: V3, first: f32, leaf: bool, mass: f32 }
+struct Touch { point: V3, normal: V3, velocity: V3, leaf: bool, mass: f32 }
 
 /// Keep a small grid around the current body. The grid only rejects misses.
 /// Each contact is an intersection with material from a visible face.
@@ -157,7 +156,7 @@ impl Surface {
                         first = material;
                         found = Some(Touch { point: blend(p[k] + w[k] * side, p[k + 1] + w[k + 1] * side, t),
                             normal: if face.normal.y > 0. { -face.normal } else { face.normal },
-                            velocity: face.velocity, first, leaf: face.leaf, mass: face.mass });
+                            velocity: face.velocity, leaf: face.leaf, mass: face.mass });
                     }
                 }
             }

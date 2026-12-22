@@ -2,7 +2,7 @@
 pub use crate::session::*;
 use crate::artifact::*;
 use crate::error::{Error, Res, fail};
-use crate::metal::{Commands, MTLCommandBuffer, MTLDrawable, MTLTexture, finish};
+use crate::metal::{Commands, MTLCommandBuffer, MTLTexture, finish};
 use crate::panel_layout::PanelLayout;
 use crate::workbench::work;
 use objc2::rc::{Retained, autoreleasepool};

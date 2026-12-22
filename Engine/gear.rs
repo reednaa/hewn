@@ -1,5 +1,4 @@
 pub use crate::inventory::*;
-pub use crate::mesh::*;
 pub use crate::stroke::*;
 
 pub mod gear {

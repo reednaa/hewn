@@ -1,10 +1,8 @@
 //! Exercise the application view with local mouse events. The renderer writes
 //! the same scene to a texture for a walkthrough. No events leave this window.
 use hewn::app::*;
-use hewn::artifact::*;
 use hewn::error::{Error, Res};
 use hewn::metal::{MTLCommandBuffer, MTLCommandQueue, MTLTexture, Texture, finish};
-use hewn::packing::*;
 use hewn::panel_layout::{PanelLayout, Rect};
 use hewn::workbench::work;
 use objc2::msg_send;

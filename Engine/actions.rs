@@ -4,7 +4,6 @@ pub use crate::flight::*;
 pub use crate::forearm_art::*;
 pub use crate::hauling::*;
 pub use crate::housing::*;
-pub use crate::human_art::*;
 pub use crate::soil_impact::*;
 pub use crate::tool::*;
 use crate::world::{Forest, ForestHit, Downwood, Home, Storage, StoneStrike, World, anatomy, forage, gear, shaping, treeparts, work, workshop};
@@ -45,7 +44,7 @@ impl Default for HintTargets {
     fn default() -> HintTargets { HintTargets { body: Self::UNTESTED, resource: Self::UNTESTED, tree: Self::UNTESTED, sight: Default::default() } }
 }
 /// A wall or a stone between two points.
-fn blocked(w: &World, a: V3, b: V3) -> bool { w.housing.trace(a, b).is_some() || w.rock_index.trace(&w.props, a, b, &mut V3::ZERO) }
+fn blocked(w: &World, a: V3, b: V3) -> bool { w.housing.trace(a, b).is_some() || w.rock_index.trace(&w.props, a, b, &mut { V3::ZERO }) }
 
 impl Actions {
     pub const PERIOD: f32 = 0.53;
@@ -198,7 +197,7 @@ impl Actions {
         ok
     }
     /// No wall, stone or standing wood between two points.
-    pub fn clear(w: &World, a: V3, b: V3) -> bool { !blocked(w, a, b) && !w.forest.index.trace(&w.forest.standing, a, b, &mut V3::ZERO) }
+    pub fn clear(w: &World, a: V3, b: V3) -> bool { !blocked(w, a, b) && !w.forest.index.trace(&w.forest.standing, a, b, &mut { V3::ZERO }) }
     pub fn visible(w: &World, e: Eye, point: V3) -> bool { Self::clear(w, e.p, point + unit(e.p - point) * 0.04) }
     pub fn resource(w: &World, e: Eye) -> i32 {
         let id = w.survival.target(e, w.actions.held);
@@ -210,7 +209,7 @@ impl Actions {
     pub fn downed_at(w: &World, e: Eye, hit: &ForestHit) -> ForestHit {
         if hit.body < 0 { return ForestHit::default(); }
         let end = hit.location - e.forward() * 0.018;
-        if blocked(w, e.p, end) || w.storage.trace(e.p, end).is_some() || w.survival.trace(e.p, end, &mut V3::ZERO) { return ForestHit::default(); }
+        if blocked(w, e.p, end) || w.storage.trace(e.p, end).is_some() || w.survival.trace(e.p, end, &mut { V3::ZERO }) { return ForestHit::default(); }
         *hit
     }
     pub fn tree(w: &World, e: Eye) -> i32 { Self::tree_at(w, e, &w.forest.sight(e)) }

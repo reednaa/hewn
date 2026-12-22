@@ -2,11 +2,14 @@ pub use crate::world::*;
 use crate::error::{Error, FastMap, FastSet, Res};
 use crate::matter::{LITRE, SUBSTANCES};
 use crate::wood_grid::{WoodGrid, WOOD_PITCH};
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
 pub type Bytes = Vec<u8>;
 pub const MAX_SIZE: usize = 192 * 1024 * 1024;
+/// Implicit wood columns and layers in one file, at 8 bytes each.
+const MAX_COLUMNS: usize = 32 * 1024 * 1024;
 pub const GENERATED_MAGIC: i32 = 0x48575631;
 const FOREARM: i32 = 0x41524d31;
 const BODY: i32 = 0x424f4459;
@@ -90,6 +93,9 @@ pub struct Archive<'a> {
     library: FastMap<u64, Option<ArtifactRef>>,
     held: FastSet<u64>,
     parents: FastSet<u64>,
+    /// Depth and size of each object's graph of constituents.
+    extent: FastMap<u64, (i32, usize)>,
+    expanded: usize,
 }
 impl<'a> Archive<'a> {
     pub fn writer() -> Archive<'a> { Archive { version: 17, ..Default::default() } }
@@ -158,7 +164,9 @@ impl<'a> Archive<'a> {
             }
         }
         let mut active: Vec<i32> = if self.generated { b.active.iter().map(|&i| b.cells[i as usize].source as i32).collect() } else { b.active.clone() };
-        self.list(&mut active, limit as usize, |ar, source| { fields!(ar; *source); check((0..limit).contains(source)) })?;
+        // Activation grows a column, so refuse a repeated source before that.
+        let mut seen = FastSet::default();
+        self.list(&mut active, limit as usize, |ar, source| { fields!(ar; *source); check((0..limit).contains(source) && seen.insert(*source)) })?;
         if self.reading {
             if self.generated { for i in &mut active { *i = b.activate(*i); } }
             check(b.set_active(active))?;
@@ -265,6 +273,9 @@ impl<'a> Archive<'a> {
             return Ok(());
         }
         check(self.cursor + count as usize * 5 <= self.src.len())?;
+        // The implicit columns take far more memory than their record.
+        self.expanded += g.layer() as usize + 2 * g.ny as usize;
+        check(self.expanded <= MAX_COLUMNS)?;
         g.initialize(length, r0, r1, sides);
         g.mask(first, last);
         let mut previous = -1;
@@ -311,6 +322,7 @@ impl<'a> Archive<'a> {
             let mut name = std::mem::take(&mut a.name).into_bytes();
             self.list(&mut name, 96, |ar, c| { fields!(ar; *c); check(*c != 0) })?;
             a.name = String::from_utf8_lossy(&name).into_owned();
+            while a.name.len() > 96 { a.name.pop(); }
         }
         self.list(&mut a.ancestors, 256, |ar, parent| { fields!(ar; *parent); check(*parent != 0 && *parent != id) })?;
         fields!(self; a.mineral_origin);
@@ -328,7 +340,7 @@ impl<'a> Archive<'a> {
             check(h.initial_mg as i64 >= a.milligrams())?;
             self.geometry(&mut h.original)?;
             let rock = mineral::source(&h.original, h.original.v.len(), 0, a.seed as i32, h.legacy, Some(&a));
-            let Some(mut rock) = rock else { return check(false) };
+            let Some(rock) = rock else { return check(false) };
             check(rock.original.v.len() == h.original.v.len())?;
             let count = rock.count();
             let mut prev = -1;
@@ -350,6 +362,14 @@ impl<'a> Archive<'a> {
         let mut parts: Vec<_> = a.parts.drain(..).map(Some).collect();
         self.list(&mut parts, 256, |ar, input| ar.nested(input, depth + 1))?;
         a.parts = parts.into_iter().flatten().collect();
+        // Shared constituents make a short file describe a deep or wide graph.
+        let (mut deep, mut wide) = (1, 1usize);
+        for p in &a.parts {
+            let &(d, n) = self.extent.get(&p.id).unwrap_or(&(0, 0));
+            (deep, wide) = (deep.max(d + 1), wide.saturating_add(n));
+        }
+        check(deep <= 256 && wide <= 1_000_000)?;
+        self.extent.insert(id, (deep, wide));
         check(valid_artifact(&a))?;
         let mass = a.milligrams();
         check(a.shape.tree_id == 0 || mass == treeparts::milligrams(&a.shape))?;
@@ -1033,9 +1053,11 @@ pub fn resume(fresh: &mut World, eye: &mut Eye, time: &mut f32, bytes: &[u8]) ->
     Archive::reader(body).scene(fresh, eye, time)
 }
 pub fn load(path: &Path) -> Res<Bytes> {
-    let size = path.metadata().map_err(|_| Error::new("No save for this landscape"))?.len();
-    check(size > 0 && size <= MAX_SIZE as u64)?;
-    std::fs::read(path).map_err(|_| Error::new("Could not read save"))
+    let file = std::fs::File::open(path).map_err(|_| Error::new("No save for this landscape"))?;
+    let mut data = Bytes::new();
+    file.take(MAX_SIZE as u64 + 1).read_to_end(&mut data).map_err(|_| Error::new("Could not read save"))?;
+    check(!data.is_empty() && data.len() <= MAX_SIZE)?;
+    Ok(data)
 }
 /// Replace the file only once the new one is complete.
 pub fn store(path: &Path, data: &[u8]) -> Res {

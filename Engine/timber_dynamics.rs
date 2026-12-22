@@ -1,5 +1,3 @@
-pub use crate::branch_strain::*;
-pub use crate::shaping::*;
 pub use crate::stone_contact::*;
 pub use crate::timber_contact::*;
 use crate::voronoi::{self, Footprint};

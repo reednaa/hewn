@@ -1,7 +1,6 @@
 pub use crate::forage_site::*;
 pub use crate::inventory::*;
 pub use crate::resource_geometry::*;
-pub use crate::resource_mesh::*;
 use crate::world::{Bed, World, WorldSpec, forage, shaping, treeparts};
 use std::sync::{Arc, Weak};
 

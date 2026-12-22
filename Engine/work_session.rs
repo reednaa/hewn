@@ -2,7 +2,7 @@ pub use crate::world::*;
 pub mod work {
     use super::*;
     pub use crate::forging::work::*;
-    pub use crate::world::work::*;
+    
     use std::sync::Arc;
     use crate::housing_stock::with_bag;
     #[derive(Clone, Debug, Default)]

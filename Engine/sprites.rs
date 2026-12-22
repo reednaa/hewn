@@ -1,5 +1,4 @@
 pub use crate::inventory::*;
-pub use crate::math::*;
 
 /// Small, original pixel silhouettes. The same glyphs appear in the pack,
 /// recipe requirements and quick slots, including empty silhouettes.

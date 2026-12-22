@@ -157,7 +157,7 @@ fn saved() {
     let mut eye = w.spawn;
     assert!(w.forest.trees.iter().filter(|t| length(t.base.xz()) >= 80.).any(|t| {
         let at = t.base + Y * 0.41;
-        w.forest.index.trace(&w.forest.standing, at - X * 1.5, at + X * 1.5, &mut V3::ZERO)
+        w.forest.index.trace(&w.forest.standing, at - X * 1.5, at + X * 1.5, &mut { V3::ZERO })
     }));
     assert!(w.survival.inv.stock().is_empty() && w.survival.inv.hauled().is_none());
     assert!(w.water_depth(eye.p.xz()) == 0.);

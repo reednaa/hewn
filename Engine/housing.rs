@@ -111,7 +111,7 @@ fn unlock(w: &mut World, h: &House) { for &id in &h.footing { w.bed.cells[id as 
 fn first_door(p: &HousePlan) -> i32 { p.panels.iter().position(|&p| p == HousePart::Door).unwrap_or(0) as i32 }
 fn blocks_player(mesh: &Mesh, part: HousePart, at: V2, altitude: f32) -> bool {
     let mut candidate = HouseContact::default();
-    candidate.add(mesh, 0, 0, part, 0);
+    candidate.add(mesh, 0, 0, part);
     candidate.blocked(mesh, 0, at, altitude, BODY)
 }
 /// Rock or a standing trunk between two points.
@@ -479,7 +479,7 @@ impl Housing {
                 let side = match part { HousePart::Deck => 0, HousePart::Roof => h.plan.gable, _ => slot - 1 };
                 let start = solids.v.len();
                 house_art::draw(&mut Assembly::listed(solids, members, id, slot), &h.plan, part, side);
-                contact.add(solids, start, id, part, side);
+                contact.add(solids, start, id, part);
             }
         }
         for (i, j) in (0..).zip(&structure.nodes) {
@@ -490,7 +490,7 @@ impl Housing {
                 workshop::binding(solids, cord, &shaping::along(j.pin, Y), work::wrap_radius(base, j.article()), 0.068);
                 if let Some(m) = members.last_mut() { m.end = solids.v.len() as i32; }
             }
-            contact.add(solids, start, -1, HousePart::Deck, i);
+            contact.add(solids, start, -1, HousePart::Deck);
         }
         self.revision += 1;
     }

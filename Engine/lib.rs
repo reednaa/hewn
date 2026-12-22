@@ -78,7 +78,6 @@ pub mod metal;
 pub mod metal_bed;
 pub mod mill;
 pub mod mower_mesh;
-pub mod order;
 pub mod packing;
 pub mod page_manager;
 pub mod panel_art;

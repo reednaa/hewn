@@ -1,7 +1,6 @@
 use hewn::archive::{self, Bytes};
 use hewn::error::Error;
 use hewn::practice::*;
-use hewn::walker::*;
 use std::collections::BTreeSet;
 
 struct Game { slots: PlaySlots, w: Box<World>, eye: Eye, time: f32 }

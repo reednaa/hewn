@@ -121,11 +121,20 @@ impl Layout {
         poly.add(v2(a, d), -1);
         poly.add(v2(b, d), -1);
         poly.add(v2(b, c), -1);
-        for v in max(0, j - 3)..=min(Self::ROWS - 1, j + 3) {
-            for u in max(0, i - 3)..=min(Self::COLS - 1, i + 3) {
-                if u == i && v == j { continue; }
-                poly.trim(at(u, v) - site, Self::index(u, v));
+        // The nearest ring forms nearly every cap. Bed.metal visits the sites in
+        // the same order, which decides the rounding of a corner. After each ring,
+        // only a site less than twice as far as the furthest corner can still cut.
+        let mut limit = f32::INFINITY;
+        for ring in 1..=3i32 {
+            for v in max(0, j - ring)..=min(Self::ROWS - 1, j + ring) {
+                let step = if (v - j).abs() == ring { 1 } else { 2 * ring };
+                for u in (i - ring..=i + ring).step_by(step as usize) {
+                    if u < 0 || u >= Self::COLS { continue; }
+                    let towards = at(u, v) - site;
+                    if length_squared(towards) < limit { poly.trim(towards, Self::index(u, v)); }
+                }
             }
+            limit = 4.001 * poly.rim().iter().fold(0f32, |r, e| r.max(length_squared(e.p)));
         }
         for k in 0..poly.count { poly.points[k].p += site; }
         poly

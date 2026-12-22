@@ -113,7 +113,7 @@ impl PageManager {
             if !self.running[i].1.is_finished() { i += 1; continue; }
             let (id, work) = self.running.remove(i);
             match work.join() {
-                Ok(m) if Self::range(center, id) <= 2 => accept(id, &m)?,
+                Ok(m) if Self::range(center, id) <= 2 => if let Err(e) = accept(id, &m) { self.queued[id] = false; return Err(e); },
                 Ok(_) => self.queued[id] = false,
                 Err(panic) => std::panic::resume_unwind(panic),
             }

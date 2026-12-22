@@ -3,7 +3,6 @@ use hewn::contact::*;
 use hewn::shaping::*;
 use hewn::stone_contact::*;
 use hewn::vertex_runs::*;
-use hewn::wood_grid::*;
 use std::sync::Arc;
 
 /// The scalar search starts at the containing cell, then visits neighbours

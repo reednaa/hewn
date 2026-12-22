@@ -1,5 +1,4 @@
 use hewn::app::*;
-use hewn::artifact::*;
 use hewn::error::{Error, Res, fail};
 use hewn::metal::{MTLCommandBuffer, Texture, finish};
 use hewn::forage_shapes::forage::grow;

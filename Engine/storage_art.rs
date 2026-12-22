@@ -1,6 +1,5 @@
 pub use crate::assembly::*;
 pub use crate::pockets::*;
-use std::sync::Arc;
 
 /// Both the structure and cargo are material stock. A pack stowed here is a
 /// physical object and confers no extra carrying capacity on the player.

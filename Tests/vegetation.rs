@@ -1,7 +1,6 @@
 use hewn::archive;
 use hewn::leaf_shear::botany::{self, LeafShear};
 use hewn::practice::*;
-use hewn::walker::*;
 use hewn::world::shaping;
 
 fn area(m: &Mesh) -> f64 {

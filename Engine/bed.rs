@@ -27,11 +27,13 @@ impl<T> Arena<T> {
     }
     #[inline] pub fn len(&self) -> usize { self.size.load(Ordering::Acquire) }
     #[inline] pub fn is_empty(&self) -> bool { self.len() == 0 }
+    /// The bed grows one column at a time, under its `growth` lock.
     fn push(&self, value: T) -> usize {
-        let id = self.size.fetch_add(1, Ordering::AcqRel);
+        let id = self.size.load(Ordering::Relaxed);
         let k = id - self.dense.len();
         let sheet = self.sheets[k / Self::RUN].get_or_init(|| (0..Self::RUN).map(|_| OnceLock::new()).collect());
         if sheet[k % Self::RUN].set(value).is_err() { unreachable!() }
+        self.size.store(id + 1, Ordering::Release);
         id
     }
     #[inline] pub fn get(&self, id: usize) -> Option<&T> {
@@ -296,7 +298,11 @@ impl Bed {
         let n = Self::lanes();
         work_ranges(n, |k| task(k, size * k / n, size * (k + 1) / n));
     }
-    fn lanes() -> usize { std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(1).clamp(1, 6) }
+    fn lanes() -> usize {
+        // Bands are allocated, filled and joined with the same count.
+        static LANES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *LANES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(1).clamp(1, 6))
+    }
 
     pub fn create(&mut self, world: &Landscape, method: BedStyle, mut source: Option<&mut dyn TerrainCaps>) {
         self.style = method;

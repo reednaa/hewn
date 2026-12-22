@@ -4,7 +4,7 @@ pub use crate::housing_parts::*;
 struct Bounds { lo: V3, hi: V3 }
 impl Bounds { #[inline(always)] fn overlaps(&self, a: V3, b: V3) -> bool { !self.hi.lt(a).any() && !self.lo.gt(b).any() } }
 #[derive(Clone, Debug)]
-struct Part { house: i32, kind: HousePart, side: i32, first: usize, end: usize, offset: usize, bounds: Bounds }
+struct Part { house: i32, kind: HousePart, first: usize, end: usize, offset: usize, bounds: Bounds }
 
 /// A panel, floor or roof is already emitted as a contiguous range. Keep
 /// bounds for short runs of adjacent triangles within each range. A passing
@@ -67,12 +67,12 @@ impl HouseContact {
             .filter(move |(_, g)| g.overlaps(low, high)).flat_map(|(run, _)| run.chunks_exact(3))
     }
     pub fn clear(&mut self) { self.parts.clear(); self.groups.clear(); }
-    pub fn add(&mut self, mesh: &Mesh, first: usize, house: i32, kind: HousePart, side: i32) {
+    pub fn add(&mut self, mesh: &Mesh, first: usize, house: i32, kind: HousePart) {
         let end = mesh.v.len();
         if first == end { return; }
         let offset = self.groups.len();
         self.groups.resize(offset + (end - first).div_ceil(BATCH), Bounds::default());
-        let mut part = Part { house, kind, side, first, end, offset, bounds: Bounds::default() };
+        let mut part = Part { house, kind, first, end, offset, bounds: Bounds::default() };
         Self::measure(&mut self.groups, &mesh.v, &mut part);
         self.parts.push(part);
     }

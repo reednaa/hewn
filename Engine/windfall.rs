@@ -59,7 +59,7 @@ fn settle(w: &World, body: &mut Downwood, spray: &Spray, mid: V2, direction: V3)
         if (-0.081..=0.025).contains(&lowest) {
             if body.pose.point(s.a).y - base.y > 0.07 { return false; }
             let grip = body.pose.point(blend(stem.a, stem.b, 0.38));
-            return !w.rock_index.trace(&w.props, grip + Y * 1.61, grip, &mut V3::ZERO);
+            return !w.rock_index.trace(&w.props, grip + Y * 1.61, grip, &mut { V3::ZERO });
         }
         pitch -= clamp((lowest + 0.025) / max(0.42, lever), -0.26, 0.26);
     }

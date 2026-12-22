@@ -48,7 +48,7 @@ fn compare_restore(w: &World) {
     let x = original.trace(center + n, center - n).unwrap();
     let y = copy.trace(center + n, center - n).unwrap();
     assert!(distance(x, y) < 1.0e-5 && copy.trace(center, center).is_none());
-    assert!(sweep_contact(w, center + n, center - n, &mut V3::ZERO) == Impact::Basket);
+    assert!(sweep_contact(w, center + n, center - n, &mut { V3::ZERO }) == Impact::Basket);
 }
 
 fn progression(w: &mut World) {
