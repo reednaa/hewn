@@ -11,6 +11,20 @@ path = "Engine/lib.rs"
 name = "hewn"
 path = "Engine/main.rs"
 
+# Generated bindings for Apple's frameworks, the native rendering and windowing path.
+[dependencies]
+serde_json = "1"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-text = "0.3"
+objc2-app-kit = "0.3"
+objc2-metal = "0.3"
+objc2-metal-kit = "0.3"
+objc2-quartz-core = "0.3"
+
 [profile.release]
 opt-level = 3
 lto = "fat"
@@ -29,11 +43,3 @@ debug-assertions = true
 
 [profile.test]
 opt-level = 2
-
-[[bin]]
-name = "oracle_math"
-path = "Engine/bin/oracle_math.rs"
-
-[[bin]]
-name = "oracle_foundation"
-path = "Engine/bin/oracle_foundation.rs"

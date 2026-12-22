@@ -60,8 +60,8 @@ const _: () = assert!(size_of::<TerrainCap>() == 152);
 
 /// Asynchronous producer of the bed's clipped caps.
 pub trait TerrainCaps {
-    /// One site per cell.
-    fn centres(&self) -> &[V2];
+    /// One site per cell. None when the producer is unavailable.
+    fn centres(&self) -> Option<&[V2]>;
     /// Wait for the results. None falls back to the CPU clipper.
     fn finish(&mut self) -> Option<&[TerrainCap]>;
     fn discard(&mut self);

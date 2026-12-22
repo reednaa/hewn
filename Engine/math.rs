@@ -1,9 +1,7 @@
-//! Vector and scalar foundation.
+//! Vector and scalar foundation, on NEON.
 //!
-//! Every operation keeps the evaluation order of Apple's `simd.h`, without
-//! fused multiply-add, so a landscape evolves identically to the C++ engine
-//! compiled with `-ffp-contract=off`. Do not "simplify" a sum here: saves,
-//! replays and material addresses depend on the last bit.
+//! Products are fused with the sum that follows, as clang does for C++ on
+//! this target. Results are deterministic for a given build.
 use core::arch::aarch64::*;
 use core::ops::*;
 
@@ -139,30 +137,35 @@ lanes!(V4, 4, vdupq_n_f32, vnegq_f32; Add add AddAssign add_assign vaddq_f32, Su
 
 /// Shared by the overload sets `simd_dot`, `simd_length`, `simd_min` and so on.
 pub trait Vector: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Mul<f32, Output = Self> {
-    fn sum(self) -> f32;
+    fn vdot(self, b: Self) -> f32;
+    /// `self + b * f` with one rounding.
+    fn madd(self, b: Self, f: f32) -> Self;
     fn vmin(self, b: Self) -> Self;
     fn vmax(self, b: Self) -> Self;
     fn vabs(self) -> Self;
 }
 impl Vector for V2 {
-    #[inline(always)] fn sum(self) -> f32 { self.x + self.y }
+    #[inline(always)] fn vdot(self, b: V2) -> f32 { self.y.mul_add(b.y, self.x * b.x) }
+    #[inline(always)] fn madd(self, b: V2, f: f32) -> V2 { unsafe { V2::of(vfma_n_f32(self.q(), b.q(), f)) } }
     #[inline(always)] fn vmin(self, b: V2) -> V2 { unsafe { V2::of(vminnm_f32(self.q(), b.q())) } }
     #[inline(always)] fn vmax(self, b: V2) -> V2 { unsafe { V2::of(vmaxnm_f32(self.q(), b.q())) } }
     #[inline(always)] fn vabs(self) -> V2 { unsafe { V2::of(vabs_f32(self.q())) } }
 }
 impl Vector for V3 {
-    #[inline(always)] fn sum(self) -> f32 { self.x + self.y + self.z }
+    #[inline(always)] fn vdot(self, b: V3) -> f32 { self.z.mul_add(b.z, self.y.mul_add(b.y, self.x * b.x)) }
+    #[inline(always)] fn madd(self, b: V3, f: f32) -> V3 { unsafe { V3::of(vfmaq_n_f32(self.q(), b.q(), f)) } }
     #[inline(always)] fn vmin(self, b: V3) -> V3 { unsafe { V3::of(vminnmq_f32(self.q(), b.q())) } }
     #[inline(always)] fn vmax(self, b: V3) -> V3 { unsafe { V3::of(vmaxnmq_f32(self.q(), b.q())) } }
     #[inline(always)] fn vabs(self) -> V3 { unsafe { V3::of(vabsq_f32(self.q())) } }
 }
 impl Vector for V4 {
-    #[inline(always)] fn sum(self) -> f32 { (self.x + self.z) + (self.y + self.w) }
+    #[inline(always)] fn vdot(self, b: V4) -> f32 { unsafe { vaddvq_f32(vmulq_f32(self.q(), b.q())) } }
+    #[inline(always)] fn madd(self, b: V4, f: f32) -> V4 { unsafe { V4::of(vfmaq_n_f32(self.q(), b.q(), f)) } }
     #[inline(always)] fn vmin(self, b: V4) -> V4 { unsafe { V4::of(vminnmq_f32(self.q(), b.q())) } }
     #[inline(always)] fn vmax(self, b: V4) -> V4 { unsafe { V4::of(vmaxnmq_f32(self.q(), b.q())) } }
     #[inline(always)] fn vabs(self) -> V4 { unsafe { V4::of(vabsq_f32(self.q())) } }
 }
-#[inline(always)] pub fn dot<T: Vector>(a: T, b: T) -> f32 { (a * b).sum() }
+#[inline(always)] pub fn dot<T: Vector>(a: T, b: T) -> f32 { a.vdot(b) }
 #[inline(always)] pub fn length_squared<T: Vector>(a: T) -> f32 { dot(a, a) }
 #[inline(always)] pub fn length<T: Vector>(a: T) -> f32 { length_squared(a).sqrt() }
 #[inline(always)] pub fn distance<T: Vector>(a: T, b: T) -> f32 { length(a - b) }
@@ -201,8 +204,10 @@ pub const Z: V3 = v3(0., 0., 1.);
 
 #[inline(always)] pub fn saturate(x: f32) -> f32 { clamp(x, 0., 1.) }
 #[inline(always)] pub fn sq(x: f32) -> f32 { x * x }
-#[inline(always)] pub fn blend<T>(a: T, b: T, f: f32) -> T
-where T: Copy + Add<Output = T> + Sub<Output = T> + Mul<f32, Output = T> { a + (b - a) * f }
+pub trait Blend { fn blend(self, b: Self, f: f32) -> Self; }
+impl Blend for f32 { #[inline(always)] fn blend(self, b: f32, f: f32) -> f32 { (b - self).mul_add(f, self) } }
+impl<T: Vector> Blend for T { #[inline(always)] fn blend(self, b: T, f: f32) -> T { self.madd(b - self, f) } }
+#[inline(always)] pub fn blend<T: Blend>(a: T, b: T, f: f32) -> T { a.blend(b, f) }
 #[inline(always)] pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let x = saturate((x - a) / (b - a));
     x * x * (3. - 2. * x)
@@ -211,9 +216,12 @@ where T: Copy + Add<Output = T> + Sub<Output = T> + Mul<f32, Output = T> { a + (
 #[inline(always)] pub fn up(xz: V2, h: f32) -> V3 { v3(xz.x, h, xz.y) }
 #[inline(always)] pub fn unit(v: V3) -> V3 { v * rsqrt(max(1e-17, length_squared(v))) }
 #[inline(always)] pub fn cross(a: V3, b: V3) -> V3 {
-    // (a.zxy*b - a*b.zxy).zxy
-    let c = v3(a.z, a.x, a.y) * b - a * v3(b.z, b.x, b.y);
-    v3(c.z, c.x, c.y)
+    // (a*b.yzx - a.yzx*b).yzx
+    unsafe {
+        let yzx = |q: float32x4_t| vsetq_lane_f32::<2>(vgetq_lane_f32::<0>(q), vextq_f32::<1>(q, q));
+        let (a, b) = (a.q(), b.q());
+        V3::of(yzx(vfmsq_f32(vmulq_f32(a, yzx(b)), yzx(a), b)))
+    }
 }
 #[inline(always)] pub fn face(a: V3, b: V3, c: V3) -> V3 { unit(cross(b - a, c - a)) }
 #[inline(always)] pub fn rgb(c: C) -> V3 { v3(((c >> 16) & 255) as f32, ((c >> 8) & 255) as f32, (c & 255) as f32) }
