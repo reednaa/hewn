@@ -149,7 +149,8 @@ struct Human {
         V3 center=pose[Hips].origin-Y*.041f;
         center=blend(center,mark(),saturate(1.5f*(1-zoom)));
         V3 r=view.right(),f=cross(Y,r);
-        float lift=physics.falling?1.78f:.16f;
+        float lift=.16f;
+        if(physics.falling)lift+=1.62f*smooth(.69f,1.42f,view.p.y-pose[Hips].origin.y);
         e.p=center+((cosf(orbit)*f+sinf(orbit)*r)*2.76f+Y*lift)*zoom;
         e.fov=44;e.lookAt(center);
         return e;

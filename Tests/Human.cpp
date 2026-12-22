@@ -92,6 +92,35 @@ int main(){
     assert(b.fluid.inside>0&&b.fluid.outside()>0);
     conserved(b);
     hit("Heart");assert(b.pump()<.3f&&b.draw()==0&&b.pace()==0);
+    {
+        // Restore in mid-fall, with the lodged arrow and leaking chest.
+        assert(b.physics.falling);
+        auto saved=archive::capture(w,e,1);
+        auto copy=std::make_unique<World>();copy->build();
+        Eye eye;float elapsed=0;
+        archive::resume(*copy,eye,elapsed,saved);
+        assert(copy->body.physics.falling&&archive::capture(*copy,eye,elapsed)==saved);
+        for(int i=0;i<300;i++){
+            bow.step(w,1.f/120,e);
+            copy->actions.bow.step(*copy,1.f/120,eye);
+        }
+        assert(archive::capture(*copy,eye,4)==archive::capture(w,e,4));
+        auto hip=b.pose[Hips].origin;
+        float height=hip.y-w.ground(hip.x,hip.z);
+        assert(height>.04f&&height<.35f);
+        for(int i=0;i<Parts;i++){
+            int j=PlayerPhysics::parent[i];
+            if(j<0)continue;
+            auto socket=PlayerPhysics::attachment(i);
+            auto local=b.physics.segments[i].offset.point(socket);
+            assert(simd_distance(b.pose[i].point(socket),b.pose[j].point(local))<.025f);
+            if(i==LCalf||i==RCalf)assert(simd_dot(b.pose[i].x,b.pose[j].x)>.97f);
+        }
+        auto& shaft=bow.shafts.front();
+        assert(shaft.impact==Impact::Person);
+        assert(simd_distance(shaft.point,b.pose[shaft.part].point(shaft.anchor))<.00001f);
+        conserved(b);
+    }
     hit("Liver");assert(b.lost[Belly][Liver]>0&&b.leak(true)>b.leak(false));
     hit("Left kidney");assert(b.lost[Belly][LeftKidney]>0&&b.lost[Belly][RightKidney]==0);
     hit("Left eye");assert(b.sight(0)==0&&b.sight(1)==1&&b.grip(1)>.99f);
@@ -154,5 +183,5 @@ int main(){
     assert(miss.initial==0&&b.wounds.empty());
     auto stop=through(chest.point({.083f,.030f,0}),8);
     assert(stop.part==Chest&&b.lost[Chest][RightLung]==0&&b.lost[Chest][Bone]>0);
-    puts("  Impact physics, blood conservation, runoff, grip, gait, organs, recovery and replay passed.");
+    puts("  Impact physics, collapse, blood conservation, runoff, grip, gait, organs, recovery and replay passed.");
 }

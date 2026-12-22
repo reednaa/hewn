@@ -153,6 +153,23 @@ struct PlayerPhysics {
                 auto& a=segments[i].motion;auto& b=segments[j].motion;
                 auto& f=pose[i];auto& g=pose[j];
                 V3 p=f.point(attachment(i)),q=g.point(segments[i].offset.point(attachment(i)));
+                // Keep the two knee axes aligned. The calf can swing
+                // around the thigh's local X axis until the leg straightens.
+                if(i==LCalf||i==RCalf){
+                    auto constrain=[&](V3 axis,float speed){
+                        V3 ra=a.inverseInertia(f,axis),rb=b.inverseInertia(g,axis);
+                        float change=speed-simd_dot(a.omega-b.omega,axis);
+                        float torque=change/simd_dot(axis,ra+rb);
+                        a.omega+=ra*torque;b.omega-=rb*torque;
+                    };
+                    V3 error=cross(f.x,g.x);
+                    for(V3 axis:{g.y,g.z})constrain(axis,simd_dot(error,axis)*(.27f/dt));
+                    float angle=atan2f(simd_dot(f.y,g.z),simd_dot(f.y,g.y));
+                    float rate=simd_dot(a.omega-b.omega,g.x);
+                    float lo=-2.15f-angle,hi=.025f-angle;
+                    float allowed=std::clamp(rate,lo*(lo>0?.28f:1.f)/dt,hi*(hi<0?.28f:1.f)/dt);
+                    if(allowed!=rate)constrain(g.x,allowed);
+                }
                 auto& limit=stop[i];
                 float rate=limit.rate-simd_dot(limit.n,a.omega-b.omega);
                 if(rate>0){
@@ -172,7 +189,11 @@ struct PlayerPhysics {
     template<class W>
     void step(const W& w,Frames& pose,float dt,bool limp){
         if(segments.empty()||dt<=0)return;
-        if(limp||falling){fall(w,pose,dt);return;}
+        if(limp||falling){
+            // Resolve the joints after each 240 Hz world contact step.
+            for(int i=0;i<2;i++)fall(w,pose,dt*.5f);
+            return;
+        }
         auto goal=pose;
         for(int i=0;i<Parts;i++)pose[i]=shaping::combined(goal[i],segments[i].offset);
         // Drive the two copies of each joint toward the same displacement.
