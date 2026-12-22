@@ -1,16 +1,28 @@
 pub use crate::world::*;
 use crate::error::{Error, FastMap, FastSet, Res};
+use crate::matter::{LITRE, SUBSTANCES};
+use crate::wood_grid::{WoodGrid, WOOD_PITCH};
 use std::path::Path;
+use std::sync::Arc;
 
 pub type Bytes = Vec<u8>;
 pub const MAX_SIZE: usize = 192 * 1024 * 1024;
 pub const GENERATED_MAGIC: i32 = 0x48575631;
+const FOREARM: i32 = 0x41524d31;
+const BODY: i32 = 0x424f4459;
+const BLOOD: i32 = 0x424c4f44;
+const PUMP: i32 = 0x50554d50;
 #[track_caller]
 pub fn check(ok: bool) -> Res {
     if ok { return Ok(()); }
     Err(Error(format!("Damaged or incompatible save at {}", std::panic::Location::caller().line())))
 }
-pub fn world_seed(bytes: &[u8]) -> Option<u64> { todo!() }
+/// The seed of a save from a generated valley.
+pub fn world_seed(bytes: &[u8]) -> Option<u64> {
+    let head = bytes.first_chunk::<16>()?;
+    (head[..4] == GENERATED_MAGIC.to_le_bytes()).then(|| u64::from_le_bytes(head[8..].try_into().unwrap()))
+}
+
 /// A plain value in the save. Reading replaces it, writing appends it.
 pub trait Value { fn archive(&mut self, ar: &mut Archive) -> Res; }
 /// `fields!(ar; a.b, c, d)` archives each place in order.
@@ -18,8 +30,56 @@ pub trait Value { fn archive(&mut self, ar: &mut Archive) -> Res; }
 macro_rules! fields { ($ar:expr; $($place:expr),* $(,)?) => { $( $crate::archive::Value::archive(&mut $place, $ar)?; )* }; }
 pub use crate::fields;
 
+macro_rules! numbers { ($($t:ty: $valid:expr),*) => { $(
+    impl Value for $t {
+        #[inline] fn archive(&mut self, ar: &mut Archive) -> Res {
+            if !ar.reading { ar.out.extend_from_slice(&self.to_le_bytes()); return Ok(()); }
+            *self = <$t>::from_le_bytes(ar.take()?);
+            let valid: fn($t) -> bool = $valid;
+            check(valid(*self))
+        }
+    }
+)* }; }
+numbers!(u8: |_| true, u16: |_| true, i32: |_| true, u32: |_| true, i64: |_| true, u64: |_| true,
+    f32: |v| v.abs() < 1.0e8, f64: |v| v.abs() < 1.0e8);
+/// Archive a value through its number in the save.
+fn code<T: Copy>(ar: &mut Archive, value: &mut T, number: u8, parse: impl Fn(u8) -> Option<T>) -> Res {
+    let mut n = number;
+    fields!(ar; n);
+    let Some(v) = parse(n) else { return check(false) };
+    *value = v;
+    Ok(())
+}
+impl Value for bool { fn archive(&mut self, ar: &mut Archive) -> Res { let n = *self as u8; code(ar, self, n, |n| (n <= 1).then_some(n == 1)) } }
+impl Value for Item { fn archive(&mut self, ar: &mut Archive) -> Res { let n = *self as u8; code(ar, self, n, |n| Item::from_index(n as u32)) } }
+impl Value for V2 { fn archive(&mut self, ar: &mut Archive) -> Res { fields!(ar; self.x, self.y); Ok(()) } }
+impl Value for V3 { fn archive(&mut self, ar: &mut Archive) -> Res { fields!(ar; self.x, self.y, self.z); Ok(()) } }
+impl Value for Eye { fn archive(&mut self, ar: &mut Archive) -> Res { fields!(ar; self.p, self.yaw, self.pitch, self.fov); Ok(()) } }
+impl Value for shaping::Frame {
+    fn archive(&mut self, ar: &mut Archive) -> Res {
+        fields!(ar; self.origin, self.x, self.y, self.z);
+        check(length(self.origin) < 500. && unit_length(self.x, 0.002) && unit_length(self.y, 0.002) && distance(cross(self.x, self.y), self.z) < 0.003)
+    }
+}
+impl Value for Mix {
+    fn archive(&mut self, ar: &mut Archive) -> Res {
+        for amount in &mut self.amount { fields!(ar; *amount); check((0..1_000_000_000_000_000).contains(amount))?; }
+        let sites = ar.sites();
+        ar.list(&mut self.portions, 1000000, |ar, p| {
+            fields!(ar; p.start, p.count, p.source, p.kind);
+            check(p.source < sites as u32 && (p.kind as usize) < SUBSTANCES && p.count > 0 && p.start.checked_add(p.count).is_some())
+        })?;
+        check(self.accounted())
+    }
+}
+fn unit_length(v: V3, tolerance: f32) -> bool { (length(v) - 1.).abs() < tolerance }
+fn lens(eye: &Eye) -> bool { eye.fov > 15. && eye.fov < 145. }
+fn within(values: &[f32], high: f32) -> bool { values.iter().all(|&f| (0. ..=high).contains(&f)) }
+fn positive(values: &[f32]) -> bool { values.iter().all(|&f| f >= 0.) }
+
 /// One schema for both directions. `reading` selects the direction, so a
 /// field cannot be written and read in a different order.
+#[derive(Default)]
 pub struct Archive<'a> {
     pub src: &'a [u8],
     pub out: Bytes,
@@ -32,24 +92,959 @@ pub struct Archive<'a> {
     parents: FastSet<u64>,
 }
 impl<'a> Archive<'a> {
-    pub fn writer() -> Archive<'a> { todo!() }
-    pub fn reader(src: &'a [u8]) -> Archive<'a> { todo!() }
+    pub fn writer() -> Archive<'a> { Archive { version: 17, ..Default::default() } }
+    pub fn reader(src: &'a [u8]) -> Archive<'a> { Archive { src, reading: true, ..Self::writer() } }
+    #[inline] fn take<const N: usize>(&mut self) -> Res<[u8; N]> { Ok(self.bytes(N)?.try_into().unwrap()) }
+    #[inline] fn bytes(&mut self, n: usize) -> Res<&'a [u8]> {
+        let rest = &self.src[self.cursor..];
+        check(n <= rest.len())?;
+        self.cursor += n;
+        Ok(&rest[..n])
+    }
+    /// The next integer without consuming it.
+    fn peek(&self) -> Option<i32> { self.src[self.cursor..].first_chunk().map(|b| i32::from_le_bytes(*b)) }
+    /// Only the closing tag is left. Older files end before the later sections.
+    fn at_end(&self) -> bool { self.reading && self.cursor + 4 == self.src.len() }
+    /// Number of soil addresses in this kind of world.
+    fn sites(&self) -> i32 { if self.generated { WorldSpec::SITES as i32 } else { Bed::COUNT } }
     pub fn value<T: Value>(&mut self, v: &mut T) -> Res { v.archive(self) }
-    pub fn expect(&mut self, reference: i32) -> Res { todo!() }
-    pub fn list<T: Default>(&mut self, a: &mut Vec<T>, maximum: usize, fields: impl FnMut(&mut Archive<'a>, &mut T) -> Res) -> Res { todo!() }
-    pub fn pose(&mut self, p: &mut shaping::Frame) -> Res { todo!() }
-    pub fn geometry(&mut self, m: &mut Mesh) -> Res { todo!() }
+    #[track_caller]
+    pub fn expect(&mut self, reference: i32) -> Res {
+        let mut read = reference;
+        fields!(self; read);
+        check(reference == read)
+    }
+    fn count(&mut self, len: usize, maximum: usize) -> Res<usize> {
+        let mut count = len as u32;
+        fields!(self; count);
+        check(count as usize <= maximum)?;
+        Ok(count as usize)
+    }
+    pub fn list<T: Default>(&mut self, a: &mut Vec<T>, maximum: usize, mut fields: impl FnMut(&mut Archive<'a>, &mut T) -> Res) -> Res {
+        let count = self.count(a.len(), maximum)?;
+        if self.reading {
+            // Every row takes at least one byte. Refuse a corrupt count before allocating.
+            check(count <= self.src.len() - self.cursor)?;
+            a.resize_with(count, T::default);
+        }
+        a.iter_mut().try_for_each(|row| fields(self, row))
+    }
+    fn values<T: Default + Value>(&mut self, a: &mut Vec<T>, maximum: usize) -> Res { self.list(a, maximum, |ar, v| v.archive(ar)) }
+    pub fn pose(&mut self, p: &mut shaping::Frame) -> Res { p.archive(self) }
+
+    fn soil(&mut self, w: &mut World) -> Res {
+        let (b, tool) = (&mut w.bed, &mut w.tool);
+        let before = if self.reading && !self.generated { Some(b.inventory()) } else { None };
+        let limit = self.sites();
+        let changed: Vec<i32> = if self.reading { Vec::new() } else if self.generated { b.modified.iter().copied().collect() } else {
+            (0..Bed::COUNT).filter(|&i| { let c = &b.cells[i as usize]; c.initial != c.top + c.subsoil || c.loose.volume() != 0 }).collect()
+        };
+        let n = self.count(changed.len(), limit as usize)?;
+        let mut id = -1;
+        for i in 0..n {
+            let mut next = changed.get(i).copied().unwrap_or(0);
+            fields!(self; next);
+            check(next > id && next < limit)?;
+            id = next;
+            let slot = if self.generated { b.activate(id) } else { id };
+            let c = &mut b.cells[slot as usize];
+            let (mut top, mut subsoil) = (c.top, c.subsoil);
+            fields!(self; top, subsoil, c.loose);
+            if self.reading {
+                check(top >= 0 && top <= c.top && subsoil >= 0 && subsoil <= c.subsoil && c.loose.volume() < 500_000_000)?;
+                c.top = top;
+                c.subsoil = subsoil;
+                b.touch(slot);
+            }
+        }
+        let mut active: Vec<i32> = if self.generated { b.active.iter().map(|&i| b.cells[i as usize].source as i32).collect() } else { b.active.clone() };
+        self.list(&mut active, limit as usize, |ar, source| { fields!(ar; *source); check((0..limit).contains(source)) })?;
+        if self.reading {
+            if self.generated { for i in &mut active { *i = b.activate(*i); } }
+            check(b.set_active(active))?;
+        }
+        fields!(self; tool.load, tool.escaped, tool.strokes, tool.ticks, tool.random.seed, tool.target, tool.direction,
+            tool.remainder, tool.resistance, tool.progress, tool.tilt, tool.release, tool.primitive, tool.equipped);
+        check(tool.strokes >= 0 && (0..2000000000).contains(&tool.ticks) && tool.remainder.abs() < 0.03 && tool.load.volume() <= tool.capacity
+            && tool.progress >= -1. && tool.progress < 1.2 && within(&[tool.tilt], 1.))?;
+        self.list(&mut tool.parcels, 10000, |ar, p| {
+            fields!(ar; p.p, p.v, p.rotation, p.matter, p.radius, p.age, p.bounces, p.seed);
+            check(within(&[p.age], 6.) && p.radius >= 0. && p.radius < 1. && (0..=1).contains(&p.bounces) && p.matter.volume() < LITRE)
+        })?;
+        let carried = tool.inventory();
+        if self.reading {
+            b.update_meshes();
+            if let Some(before) = before { check((0..SUBSTANCES).all(|k| b.inventory().amount[k] + carried.amount[k] == before.amount[k]))?; }
+        }
+        check(b.conserved(&carried))
+    }
+    fn meadow(&mut self, w: &mut World) -> Res {
+        let m = &mut w.meadow;
+        self.expect(m.stems.len() as i32)?;
+        let before = self.reading.then(|| m.total());
+        fields!(self; m.clock, m.remainder, m.random.seed, m.cuts, m.mower.clearance, m.mower.equipped);
+        check((0..=1000000).contains(&m.cuts) && m.clock >= 0. && m.remainder.abs() < 0.02 && (0.04..=0.24).contains(&m.mower.clearance))?;
+        for cut in &mut m.retained { fields!(self; *cut); check(within(&[*cut], 1.))?; }
+        m.archive(self)?;
+        let stems = m.stems.len() as i32;
+        for (group, limit) in [(&mut m.airborne, 100000), (&mut m.outside, 1000000), (&mut m.settled, 1000000)] {
+            self.list(group, limit, |ar, c| {
+                fields!(ar; c.source, c.lo, c.hi, c.p, c.velocity, c.axis, c.spin, c.age);
+                c.archive(ar)?;
+                check((0..stems).contains(&c.source) && c.lo >= 0. && c.lo <= c.hi && c.hi <= 1.)
+            })?;
+        }
+        check(m.conserved())?;
+        if let Some(before) = before {
+            m.restored(&w.bed);
+            check(m.total() == before)?;
+        }
+        Ok(())
+    }
+    pub fn geometry(&mut self, m: &mut Mesh) -> Res {
+        let mut count = m.v.len() as u32;
+        fields!(self; m.tree_id, count);
+        check(count != 0 && count % 3 == 0 && count < 4000000)?;
+        let n = size_of::<Vertex>() * count as usize;
+        if self.reading {
+            m.v.clear();
+            m.v.extend(self.bytes(n)?.as_chunks::<24>().0.iter().map(|row| {
+                let word = |k: usize| u32::from_le_bytes(row[4 * k..4 * k + 4].try_into().unwrap());
+                Vertex { x: f32::from_bits(word(0)), y: f32::from_bits(word(1)), z: f32::from_bits(word(2)), albedo: word(3), normal: word(4), attrs: word(5) }
+            }));
+            // A NaN fails the comparison as well.
+            check(m.v.iter().all(|v| length_squared(v.pos()) < 4.0e6 && v.attrs & 255 <= LOOSE))?;
+        } else {
+            check(n + self.out.len() < MAX_SIZE)?;
+            self.out.extend_from_slice(crate::mesh::vertex_bytes(&m.v));
+        }
+        self.list(&mut m.limbs, (count as usize / 3).min(65536), |ar, l| {
+            let mut role = l.role as u32;
+            fields!(ar; l.a, l.b, l.r0, l.r1, l.u0, l.u1, l.attach, l.parent, l.uid, l.first, l.count,
+                l.sides, l.grams, l.extra_mg, l.faces, l.quads, l.net_volume, role);
+            check(l.grams <= 10000000)?;
+            let Some(role) = TreeRole::from_index(role) else { return check(false) };
+            l.role = role;
+            Ok(())
+        })?;
+        check(if m.tree_id != 0 { treeparts::valid(m) } else { m.limbs.is_empty() })?;
+        let mut uids = FastSet::default();
+        let limbs = &m.limbs;
+        self.list(&mut m.grids, limbs.len(), |ar, g| {
+            ar.grid(g)?;
+            check(uids.insert(g.uid) && limbs.iter().any(|l| l.uid == g.uid && l.role != TreeRole::Foliage))
+        })
+    }
+    /// Preserve the source taper and original addresses after a split.
+    /// Recreate the implicit columns before restoring the excised atoms and
+    /// individual broken bonds.
+    fn grid(&mut self, g: &mut WoodGrid) -> Res {
+        fields!(self; g.origin, g.x, g.y, g.z, g.pitch, g.nx, g.ny, g.nz, g.uid);
+        if self.version >= 13 { fields!(self; g.grain); }
+        check(g.nx > 0 && g.nx <= 1025 && g.nz == g.nx && g.ny > 0 && g.ny < 65536 && g.pitch == WOOD_PITCH)?;
+        check(unit_length(g.x, 0.003) && unit_length(g.y, 0.003) && distance(cross(g.x, g.y), g.z) < 0.003)?;
+        let cells = g.layer() as usize * g.ny as usize;
+        check(cells <= i32::MAX as usize)?;
+        let (mut length, mut r0, mut r1, mut sides) = (0f32, 0f32, 0f32, 0i32);
+        let (mut first, mut last) = (g.state.first, g.state.last);
+        let mut changes = Vec::new();
+        if !self.reading {
+            check(g.state.base.is_some() && g.state.size() == cells && g.bonds.size() == cells)?;
+            let t = g.state.profile();
+            (length, r0, r1, sides) = (t.length, t.r0, t.r1, t.sides);
+            g.changes(|id, bits| changes.push((id, bits)));
+        }
+        let mut count = changes.len() as u32;
+        fields!(self; length, r0, r1, sides, first, last, count);
+        check(length > 0. && length < 400. && r0 > 0. && r1 >= 0. && max(r0, r1) < 4. && (3..=16).contains(&sides))?;
+        check(0 <= first && first < last && last <= g.ny && count as usize <= cells)?;
+        check(g.ny == (length / g.pitch).ceil() as i32 && g.nx == 2 * (max(r0, r1) / g.pitch).ceil() as i32 + 1)?;
+        if !self.reading {
+            check(self.out.len() + changes.len() * 5 < MAX_SIZE)?;
+            for (id, bits) in &mut changes { fields!(self; *id, *bits); }
+            return Ok(());
+        }
+        check(self.cursor + count as usize * 5 <= self.src.len())?;
+        g.initialize(length, r0, r1, sides);
+        g.mask(first, last);
+        let mut previous = -1;
+        for _ in 0..count {
+            let (mut id, mut bits) = (0i32, 0u8);
+            fields!(self; id, bits);
+            check(id > previous && (id as usize) < cells && g.solid(id) && bits >= 1 && bits <= if self.version >= 13 { 17 } else { 16 })?;
+            previous = id;
+            if bits >= 16 { check(g.erase(id, bits == 16))?; } else {
+                for axis in (0..4).filter(|axis| bits & (1 << axis) != 0) { check(g.sever(id, axis))?; }
+            }
+        }
+        Ok(())
+    }
     /// A reference can occur many times in the history of a split. Exactly
-    /// one object definition is written for each identity. `None` is only
-    /// valid while reading.
-    pub fn specimen(&mut self, entry: &mut Option<ArtifactRef>) -> Res { todo!() }
-    pub fn stock(&mut self, items: &mut Stock, limit: usize) -> Res { todo!() }
-    pub fn scene(&mut self, w: &mut World, eye: &mut Eye, clock: &mut f32) -> Res { todo!() }
+    /// one object definition is written for each identity. Parent references
+    /// cannot also occur as independent objects in any live location. `None`
+    /// is only valid while reading.
+    pub fn specimen(&mut self, entry: &mut Option<ArtifactRef>) -> Res { self.nested(entry, 0) }
+    fn nested(&mut self, entry: &mut Option<ArtifactRef>, depth: i32) -> Res {
+        let mut id = entry.as_ref().map_or(0, |a| a.id);
+        fields!(self; id);
+        check(id != 0 && depth < 32)?;
+        if depth == 0 { check(self.held.insert(id))?; } else { self.parents.insert(id); }
+        if let Some(known) = self.library.get(&id) {
+            let Some(known) = known else { return check(false) };
+            if self.reading { *entry = Some(known.clone()); return Ok(()); }
+            return check(entry.as_ref().is_some_and(|a| Arc::ptr_eq(a, known)));
+        }
+        self.library.insert(id, None);
+        let mut a = if self.reading { Artifact::default() } else { (**entry.as_ref().unwrap()).clone() };
+        a.id = id;
+        fields!(self; a.item, a.grams, a.seed, a.length, a.diameter, a.flex, a.curve);
+        check(valid_item(a.item) && (0..=10000000).contains(&a.grams) && a.length >= 0. && a.length < 100. && a.diameter >= 0. && a.diameter < 50. && within(&[a.flex], 1.))?;
+        fields!(self; a.extra_mg);
+        if self.version >= 17 {
+            fields!(self; a.cell_seed, a.cell_origin, a.damage_normal);
+            check(length(a.cell_origin) < 500. && length(a.damage_normal) < 1.001)?;
+        }
+        if self.version >= 15 {
+            for amount in a.matter.fields_mut() { fields!(self; *amount); }
+            fields!(self; a.matter.temperature);
+            check(a.matter.valid(a.milligrams()))?;
+            let mut name = std::mem::take(&mut a.name).into_bytes();
+            self.list(&mut name, 96, |ar, c| { fields!(ar; *c); check(*c != 0) })?;
+            a.name = String::from_utf8_lossy(&name).into_owned();
+        }
+        self.list(&mut a.ancestors, 256, |ar, parent| { fields!(ar; *parent); check(*parent != 0 && *parent != id) })?;
+        fields!(self; a.mineral_origin);
+        self.list(&mut a.source_cells, 1000000, |ar, cell| { fields!(ar; *cell); check(*cell >= 0) })?;
+        self.parents.extend(&a.ancestors);
+        fields!(self; a.wear, a.damage_work, a.grip, a.anchor, a.offset, a.angles, a.joint_limit, a.joint_load);
+        check(positive(&[a.wear, a.damage_work, a.joint_limit, a.joint_load]))?;
+        let mut cracked = a.mineral_state.is_some();
+        fields!(self; cracked);
+        if cracked {
+            check(a.item == Item::Stone)?;
+            let mut h = a.mineral_state.take().map_or_else(MineralState::default, |h| (*h).clone());
+            fields!(self; h.initial_mg);
+            if self.version >= 17 { fields!(self; h.legacy); } else if self.reading { h.legacy = true; }
+            check(h.initial_mg as i64 >= a.milligrams())?;
+            self.geometry(&mut h.original)?;
+            let rock = mineral::source(&h.original, h.original.v.len(), 0, a.seed as i32, h.legacy, Some(&a));
+            let Some(mut rock) = rock else { return check(false) };
+            check(rock.original.v.len() == h.original.v.len())?;
+            let count = rock.count();
+            let mut prev = -1;
+            self.list(&mut h.removed, 100000, |ar, id| {
+                fields!(ar; *id);
+                check(*id > prev && (*id as i64) < count)?;
+                prev = *id;
+                Ok(())
+            })?;
+            let mut seen = FastSet::default();
+            let removed = &h.removed;
+            self.list(&mut h.cracks, 100000, |ar, c| {
+                fields!(ar; c.atom, c.joules);
+                check(c.atom >= 0 && (c.atom as i64) < count && c.joules > 0. && seen.insert(c.atom) && removed.binary_search(&c.atom).is_err())
+            })?;
+            a.mineral_state = Some(Arc::new(h));
+        }
+        self.geometry(&mut a.shape)?;
+        let mut parts: Vec<_> = a.parts.drain(..).map(Some).collect();
+        self.list(&mut parts, 256, |ar, input| ar.nested(input, depth + 1))?;
+        a.parts = parts.into_iter().flatten().collect();
+        check(valid_artifact(&a))?;
+        let mass = a.milligrams();
+        check(a.shape.tree_id == 0 || mass == treeparts::milligrams(&a.shape))?;
+        check(match a.parts.len() { 0 => true, 1 => a.parts[0].milligrams() >= mass, _ => stock_milligrams(&a.parts) == mass })?;
+        check(a.item != Item::Bow || workshop::profile(&a.parts).span > 0.)?;
+        check(a.item != Item::Spade || stock_count(&a.parts, Item::Stone) == 2)?;
+        if self.reading { *entry = Some(Arc::new(a)); }
+        self.library.insert(id, entry.clone());
+        Ok(())
+    }
+    pub fn stock(&mut self, items: &mut Stock, limit: usize) -> Res {
+        let count = self.count(items.len(), limit)?;
+        if !self.reading { return items.iter().try_for_each(|a| self.specimen(&mut Some(a.clone()))); }
+        items.clear();
+        for _ in 0..count {
+            let mut entry = None;
+            self.specimen(&mut entry)?;
+            items.extend(entry);
+        }
+        Ok(())
+    }
+    /// The displaced foliage of one tree.
+    fn leaves(&mut self, leaves: &mut FoliageContact, shape: &Mesh) -> Res {
+        if self.reading { check(leaves.fit(shape) && !leaves.points.is_empty())?; }
+        for p in &mut leaves.points {
+            fields!(self; p.shift, p.velocity);
+            check(length(p.shift) < 100. && length(p.velocity) < 500.)?;
+        }
+        Ok(())
+    }
+    fn woods(&mut self, w: &mut World) -> Res {
+        let f = &mut w.forest;
+        self.expect(f.trees.len() as i32)?;
+        let i = &mut f.landing;
+        fields!(self; f.cuts, f.chips.seed, i.stone_atoms, i.rock_impacts, i.displaced, i.peak_stone, i.peak_earth, i.point,
+            i.branch_breaks, i.branch_bonds, i.peak_strain, i.peak_bend, i.break_point);
+        check(i.stone_atoms >= 0 && i.rock_impacts >= 0 && i.displaced >= 0 && i.branch_breaks >= 0 && i.branch_bonds >= 0 && positive(&[i.peak_strain, i.peak_bend]))?;
+        for tree in &mut f.trees {
+            let cut = &mut tree.cut;
+            fields!(self; cut.removed, cut.direction, cut.pivot, cut.moving, cut.radius, cut.felled, cut.changed);
+            check(cut.removed >= 0 && cut.radius >= 0. && cut.radius < 10. && !(cut.moving != 0 && cut.felled))?;
+            check(cut.changed || (cut.removed == 0 && cut.moving == 0 && !cut.felled))?;
+            if cut.changed {
+                let expected = tree.shape.tree_id;
+                self.geometry(&mut tree.shape)?;
+                check(expected != 0 && tree.shape.tree_id == expected)?;
+            }
+            fields!(self; tree.stir);
+            check(tree.stir >= 0. && tree.stir < 1.)?;
+            if tree.stir > 0. { self.leaves(&mut tree.leaves, &tree.shape)?; }
+        }
+        let mut hinges = FastSet::default();
+        if self.reading { f.wood.clear(); }
+        let trees = &f.trees;
+        self.list(&mut f.wood, 8192, |ar, body| {
+            ar.downwood(body)?;
+            check(body.hinge >= -1 && body.hinge < trees.len() as i32)?;
+            if body.hinge < 0 { return Ok(()); }
+            let tree = &trees[body.hinge as usize];
+            check(tree.cut.moving == body.id && !body.resting && tree.shape.tree_id == body.shape.tree_id && hinges.insert(body.hinge))
+        })?;
+        check(f.trees.iter().enumerate().all(|(i, t)| t.falling() == hinges.contains(&(i as i32))))?;
+        let natural = f.debris.natural;
+        self.expect(natural as i32)?;
+        let mut index = 0;
+        self.list(&mut f.debris.chips, 500000, |ar, chip| {
+            index += 1;
+            ar.chip(chip, index <= natural)
+        })?;
+        check(f.debris.chips.len() >= natural)?;
+        if self.reading {
+            f.debris.rebuild();
+            f.bed_revision = w.bed.revision;
+            f.rebuild(true);
+        }
+        Ok(())
+    }
+    fn downwood(&mut self, body: &mut Downwood) -> Res {
+        let mut carried = body.record.is_some();
+        fields!(self; body.id, body.grams, body.hinge, body.resting, carried, body.pose);
+        if carried {
+            self.specimen(&mut body.record)?;
+            let record = body.record.as_ref().unwrap();
+            if self.reading { body.shape = record.shape.clone(); }
+            check(record.id == body.id && record.grams == body.grams)?;
+        } else {
+            check(body.id != 0 && self.held.insert(body.id))?;
+            self.geometry(&mut body.shape)?;
+        }
+        check(body.shape.tree_id != 0 && body.grams > 0 && Downwood::weigh(&body.shape) == body.grams)?;
+        let motion = &mut body.motion;
+        if self.reading && !body.resting { check(motion.fit(&body.shape, body.grams))?; }
+        fields!(self; motion.velocity, motion.omega, motion.quiet);
+        check(motion.quiet >= 0. && length(motion.velocity) < 500. && length(motion.omega) < 10000.)?;
+        let branches = &mut motion.branches;
+        let mut bent = !branches.bends.is_empty();
+        fields!(self; bent);
+        if bent {
+            if self.reading { check(branches.fit(&body.shape) && !branches.bends.is_empty())?; }
+            for b in &mut branches.bends {
+                fields!(self; b.angle, b.rate);
+                check(length(b.angle) < 4. && length(b.rate) < 10000.)?;
+            }
+            if self.reading { branches.refresh(); }
+        }
+        let mut flex = !body.leaves.points.is_empty();
+        fields!(self; flex, body.stir);
+        check(body.stir >= 0. && body.stir < 1. && (body.stir == 0. || flex))?;
+        if flex { self.leaves(&mut body.leaves, &body.shape)?; }
+        if body.hinge >= 0 {
+            let b = &mut body.bridge;
+            fields!(self; b.local, b.anchor, b.axis, b.angle);
+            self.list(&mut b.ties, 500000, |ar, t| {
+                fields!(ar; t.atom, t.lever, t.failure, t.force);
+                check(t.atom >= 0 && t.lever > 0. && t.failure > 0. && t.force > 0.)
+            })?;
+            check(b.ties.is_empty() || unit_length(b.axis, 0.002))?;
+        }
+        Ok(())
+    }
+    fn chip(&mut self, chip: &mut WoodChip, natural: bool) -> Res {
+        if natural {
+            // Existing leaves are regenerated from their seed and keep
+            // their exact original geometry. Only their motion can change.
+            check(chip.foliage && chip.origin != 0 && chip.uid != 0)?;
+            self.expect(chip.uid as i32)?;
+            fields!(self; chip.settled, chip.age, chip.pose);
+            if !chip.settled { fields!(self; chip.velocity, chip.omega); }
+            else if self.reading { chip.velocity = V3::ZERO; chip.omega = V3::ZERO; }
+            return check(chip.age >= 0.);
+        }
+        fields!(self; chip.origin, chip.uid, chip.milligrams, chip.velocity, chip.omega, chip.age, chip.settled, chip.foliage, chip.crushed, chip.mineral);
+        let matter = &mut chip.matter;
+        if self.version >= 17 && chip.mineral {
+            for amount in matter.fields_mut() { fields!(self; *amount); }
+            fields!(self; matter.temperature, chip.cell_seed, chip.cell_origin);
+            check(length(chip.cell_origin) < 500.)?;
+        } else if self.version == 15 || self.version == 16 {
+            let mut ore = matter.ore as i32;
+            fields!(self; ore);
+            matter.ore = ore as i64;
+        }
+        check(chip.origin != 0 && chip.milligrams > 0 && chip.age >= 0. && matter.valid(chip.milligrams as i64))?;
+        self.list(&mut chip.atoms, 1000000, |ar, id| { fields!(ar; *id); check(*id >= 0) })?;
+        check(!chip.atoms.is_empty())?;
+        fields!(self; chip.pose);
+        self.geometry(&mut chip.shape)
+    }
+    fn minerals(&mut self, w: &mut World) -> Res {
+        self.list(&mut w.stone_damage.rocks, 100000, |ar, rock| {
+            fields!(ar; rock.face, rock.milligrams);
+            if ar.version >= 17 { fields!(ar; rock.grid.legacy); } else if ar.reading { rock.grid.legacy = true; }
+            check(rock.face >= 0 && rock.face % 3 == 0 && rock.milligrams >= 0)?;
+            ar.values(&mut rock.grid.pages, mineral::Grid::MAX_PAGES as usize)?;
+            ar.list(&mut rock.removed, 16000000, |ar, id| { fields!(ar; *id); check(*id >= 0) })?;
+            ar.list(&mut rock.wear, 1000000, |ar, h| { fields!(ar; h.atom, h.joules); check(h.atom >= 0 && h.joules >= 0.) })
+        })?;
+        if self.reading {
+            check(StoneDamage::restore(w))?;
+            w.index_rocks();
+        }
+        Ok(())
+    }
+    /// Damaged cells of a body as ascending addresses.
+    fn wounds(&mut self, cells: &std::collections::BTreeMap<i32, f32>, limit: i32, mut damage: impl FnMut(i32, f32) -> Res) -> Res {
+        let n = self.count(cells.len(), limit as usize)?;
+        if !self.reading {
+            for (&id, &loss) in cells { let (mut id, mut loss) = (id, loss); fields!(self; id, loss); }
+            return Ok(());
+        }
+        let mut last = -1;
+        for _ in 0..n {
+            let (mut id, mut loss) = (0i32, 0f32);
+            fields!(self; id, loss);
+            check(id > last && loss > 0. && loss <= 1.)?;
+            damage(id, loss)?;
+            last = id;
+        }
+        Ok(())
+    }
+    fn forearm(&mut self, arm: &mut Forearm) -> Res {
+        self.expect(FOREARM)?;
+        if self.reading { arm.active = true; }
+        fields!(self; arm.lane, arm.blood, arm.reach, arm.view, arm.inspecting, arm.turn);
+        check((0..Forearm::LANE_COUNT).contains(&arm.lane) && within(&[arm.blood, arm.reach, arm.turn], 1.))?;
+        check(length(arm.view.p) < 500. && arm.view.pitch.abs() <= 1.58 && lens(&arm.view))?;
+        fields!(self; arm.pose);
+        let limit = Forearm::ROWS * Forearm::WIDTH * Forearm::WIDTH;
+        let cuts = std::mem::take(&mut arm.cuts);
+        self.wounds(&cuts, limit, |id, loss| {
+            check(id < limit)?;
+            let kind = Forearm::tissue(Forearm::site(id));
+            check(kind != Forearm::AIR)?;
+            arm.damage(id, kind, loss);
+            Ok(())
+        })?;
+        if !self.reading { arm.cuts = cuts; }
+        Ok(())
+    }
+    fn blood(&mut self, flow: &mut Blood, grid: &BloodGrid, parts: i32, reserve: f32, cavity: f32) -> Res {
+        self.expect(BLOOD)?;
+        self.expect(1)?;
+        let count = grid.cells.len();
+        if !self.reading { flow.init(grid, reserve, cavity); }
+        fields!(self; flow.out_due, flow.in_due, flow.beat, flow.prior, flow.serial);
+        check(flow.out_due >= 0. && flow.out_due < 50000. && flow.in_due >= 0. && flow.in_due < 1. && flow.beat >= 0. && flow.beat < 1.)?;
+        self.list(&mut flow.state, count, |ar, s| { fields!(ar; *s); check(*s <= Blood::TRAPPED) })?;
+        check(flow.state.len() == count)?;
+        if self.reading {
+            let tally = |kind| flow.state.iter().filter(|&&s| s == kind).count() as i32;
+            (flow.remaining, flow.inside) = (tally(Blood::WET), tally(Blood::TRAPPED));
+        }
+        let n = count as f32;
+        check((flow.remaining as f32 - reserve * n).abs() < 0.51 && (flow.inside as f32 - cavity * n).abs() < 0.51)?;
+        check((0..=count as i32).contains(&flow.prior) && flow.outside() >= 0)?;
+        self.list(&mut flow.drops, count, |ar, d| {
+            fields!(ar; d.part, d.p, d.v, d.mouth, d.normal, d.travel, d.age, d.jet, d.seed, d.film);
+            check((0..parts).contains(&d.part) && d.travel >= 0. && d.travel < 0.2 && d.age >= 0. && within(&[d.jet], 6.))?;
+            check(length(d.p) < 1000. && length(d.v) < 200. && length(d.mouth) < 0.5 && unit_length(d.normal, 0.005))
+        })?;
+        let mut total = flow.drops.len() as i32;
+        self.list(&mut flow.spots, count, |ar, s| {
+            fields!(ar; s.p, s.units);
+            check(length(s.p) < 1000. && s.units > 0 && s.units <= count as i32 - total)?;
+            total += s.units;
+            Ok(())
+        })?;
+        check(flow.outside() == total)
+    }
+    fn circulation(&mut self, body: &mut anatomy::Human) -> Res {
+        let (pump, blood) = (&mut body.circuit, &body.fluid);
+        pump.init(blood);
+        // The first BLOD format predates transport. Its wet packet list
+        // still gives a valid starting distribution for the circuit.
+        if self.reading && self.peek() != Some(PUMP) { return Ok(()); }
+        self.expect(PUMP)?;
+        self.expect(1)?;
+        fields!(self; pump.rate, pump.output, pump.return_flow, pump.beats);
+        check(pump.rate >= 0. && pump.rate < 5. && positive(&[pump.output, pump.return_flow]) && pump.beats >= 0)?;
+        let mut seen = vec![false; blood.state.len()];
+        let mut total = 0;
+        for c in &mut pump.channels {
+            fields!(self; c.pressure, c.displacement, c.leak, c.internal);
+            check(positive(&[c.pressure, c.displacement, c.leak, c.internal]) && c.displacement < 4096.)?;
+            self.list(&mut c.packets, (blood.remaining - total) as usize, |ar, id| {
+                fields!(ar; *id);
+                let k = *id as usize;
+                check(k < seen.len() && !seen[k] && blood.state[k] == Blood::WET)?;
+                seen[k] = true;
+                total += 1;
+                Ok(())
+            })?;
+        }
+        check(total == blood.remaining)?;
+        for e in &mut pump.edges {
+            fields!(self; e.remainder);
+            check(e.remainder >= 0. && e.remainder < 1.)?;
+        }
+        total = 0;
+        self.list(&mut pump.trapped, anatomy::PARTS, |ar, p| {
+            fields!(ar; p.part, p.at, p.units);
+            check((0..anatomy::PARTS as i32).contains(&p.part) && length(p.at) < 0.5 && p.units > 0 && p.units <= blood.inside - total)?;
+            total += p.units;
+            Ok(())
+        })?;
+        check(total == blood.inside)
+    }
+    fn physiology(&mut self, w: &mut World) -> Res {
+        if self.reading && self.peek() != Some(BLOOD) { return Ok(()); }
+        if w.arm.active {
+            let reserve = w.arm.blood;
+            self.blood(&mut w.arm.fluid, Forearm::grid(), 1, reserve, 0.)?;
+            if self.reading { w.arm.openings(); }
+            return Ok(());
+        }
+        let b = &mut w.body;
+        self.blood(&mut b.fluid, anatomy::circulation(), anatomy::PARTS as i32, b.blood, b.internal)?;
+        if self.reading { b.openings(); }
+        self.circulation(b)?;
+        let mut fitted = !b.physics.segments.is_empty();
+        fields!(self; b.vascular, fitted, b.physics.falling);
+        check(!b.physics.falling || fitted)?;
+        if self.reading && fitted { b.physics.fit(); }
+        let reach = if b.physics.falling { 1. } else { 0.051 };
+        for part in &mut b.physics.segments {
+            let m = &mut part.motion;
+            fields!(self; part.offset, m.velocity, m.omega, m.quiet);
+            check(length(part.offset.origin) < reach && length(m.omega) < 1000. && length(m.velocity) < 250.)?;
+        }
+        Ok(())
+    }
+    fn human(&mut self, body: &mut anatomy::Human) -> Res {
+        use crate::world::anatomy::{Human, AIR, PARTS, TARGET_COUNT, TISSUES};
+        self.expect(BODY)?;
+        self.expect(1)?;
+        body.active = true;
+        fields!(self; body.practice, body.inspect, body.inside, body.target, body.orbit, body.zoom, body.view, body.stride, body.moving,
+            body.crouch, body.reach, body.breath, body.blood, body.internal, body.effort, body.last_part, body.last_tissue, body.priority);
+        check((0..TARGET_COUNT).contains(&body.target) && (0.30..=1.4).contains(&body.zoom))?;
+        check((-1..PARTS as i32).contains(&body.last_part) && (AIR as i32..TISSUES as i32).contains(&body.last_tissue))?;
+        check((-1..=5).contains(&body.priority) && lens(&body.view) && body.blood + body.internal <= 1.001)?;
+        check(within(&[body.blood, body.internal, body.breath, body.reach, body.crouch, body.moving, body.effort], 1.))?;
+        for frame in &mut body.pose { fields!(self; *frame); }
+        if self.reading { body.previous = body.pose; }
+        let wounds = std::mem::take(&mut body.wounds);
+        self.wounds(&wounds, 4000000, |id, loss| {
+            let part = (id >> 24) as usize;
+            check(part < PARTS)?;
+            let tissue = anatomy::sections()[part].at(Human::site(id));
+            check(tissue != AIR)?;
+            body.damage(id, tissue, loss);
+            Ok(())
+        })?;
+        if !self.reading { body.wounds = wounds; }
+        Ok(())
+    }
+    fn shaft(&mut self, sh: &mut Shaft, body: &anatomy::Human, arm: &Forearm) -> Res {
+        let mut kind = sh.impact as u8;
+        fields!(self; sh.point, sh.velocity, kind, sh.time, sh.drag);
+        let mut object = (!self.reading).then(|| sh.object.clone());
+        self.specimen(&mut object)?;
+        sh.object = object.unwrap();
+        check(Archery::can_shoot(&sh.object) && sh.drag > 0. && sh.drag < 0.1 && within(&[sh.time], 8.1))?;
+        check(length(sh.point) < 1000. && length(sh.velocity) < 500.)?;
+        let last = if body.active { Impact::Person } else if arm.active { Impact::Arm } else { Impact::Basket };
+        let Some(impact) = Impact::from_index(kind as u32).filter(|&i| i as u8 <= last as u8) else { return check(false) };
+        sh.impact = impact;
+        let frame = match impact {
+            Impact::Person => {
+                fields!(self; sh.part, sh.anchor, sh.axis);
+                check((0..anatomy::PARTS as i32).contains(&sh.part) && !body.wounds.is_empty())?;
+                check(!vabs(sh.anchor).gt(anatomy::sections()[sh.part as usize].bounds + V3::splat(0.008)).any())?;
+                &body.pose[sh.part as usize]
+            }
+            Impact::Arm => {
+                fields!(self; sh.anchor, sh.axis);
+                check(arm.active && !arm.cuts.is_empty() && sh.anchor.y.abs() < 0.155 && length(sh.anchor.xz()) < 0.066)?;
+                &arm.pose
+            }
+            _ => return Ok(()),
+        };
+        check(unit_length(sh.axis, 0.002) && distance(sh.point, frame.point(sh.anchor)) < 0.0001 && distance(sh.velocity, frame.direction(sh.axis)) < 0.0001)
+    }
+    fn life(&mut self, w: &mut World) -> Res {
+        self.expect(ITEM_COUNT as i32)?;
+        let (a, s) = (&mut w.actions, &mut w.survival);
+        let mut cargo = s.inv.stock().clone();
+        self.stock(&mut cargo, 4096)?;
+        if self.reading { check(s.inv.stock().is_empty() && Inventory::fits(&cargo) && append_stock(&mut s.inv.carried, &cargo))?; }
+        let mut object = s.inv.hauled();
+        let mut hauling = object.is_some();
+        fields!(self; hauling);
+        if hauling {
+            self.specimen(&mut object)?;
+            let object = object.unwrap();
+            let h = &mut a.haul;
+            fields!(self; h.id, h.last, h.grip, h.pose);
+            check(h.id == object.id && h.grip.abs() < object.length)?;
+            if self.reading { check(s.inv.haul(object))?; }
+        }
+        if self.version >= 15 { fields!(self; a.quarter, a.estimates); check((0..4).contains(&a.quarter))?; }
+        fields!(self; a.held, a.bow.shots);
+        let how = a.motion as u8;
+        code(self, &mut a.motion, how, |n| Motion::from_index(n as u32))?;
+        fields!(self; a.grip);
+        check((slot_for(a.held) >= 0 || a.motion != Motion::Standard) && (!valid_item(a.held) || s.inv.has(a.held, 1)))?;
+        if w.tool.primitive {
+            let tool = s.inv.find(a.held);
+            check(tool.is_some() && (a.motion == Motion::Scoop || a.held == Item::Spade) && w.tool.equipped)?;
+            w.tool.fit(tool.as_ref());
+            check(w.tool.load.volume() <= w.tool.capacity)?;
+        }
+        let bow = &mut a.bow;
+        self.stock(&mut bow.outside, 4096)?;
+        check(bow.outside.iter().all(|obj| Archery::can_shoot(obj)) && (0..=1000000).contains(&bow.shots) && bow.outside.len() as i32 <= bow.shots)?;
+        self.list(&mut bow.shafts, 5000, |ar, sh| ar.shaft(sh, &w.body, &w.arm))?;
+        a.airborne.archive(self)?;
+        self.woods(w)?;
+        self.resources(&mut w.survival)?;
+        let mut plans = w.housing.plans();
+        self.list(&mut plans, 100, |ar, p| {
+            fields!(ar; p.center, p.level, p.angle, p.roof, p.gable);
+            for i in 0..4 {
+                fields!(ar; p.ground[i]);
+                let part = p.panels[i] as u8;
+                code(ar, &mut p.panels[i], part, |n| HousePart::from_index(n as u32).filter(|&p| p as u8 <= HousePart::Roof as u8))?;
+                fields!(ar; p.open[i]);
+            }
+            for group in &mut p.stock { ar.stock(group, 128)?; }
+            for mask in &mut p.lost { fields!(ar; *mask); }
+            Ok(())
+        })?;
+        w.housing.structure.archive(self)?;
+        if self.reading {
+            check(Housing::restore(w, &plans))?;
+            w.housing.restore_frame();
+        }
+        self.notebook(&mut w.notebook)?;
+        w.housing.archive(self)?;
+        self.list(&mut w.storage.baskets, 512, |ar, b| {
+            fields!(ar; b.p, b.yaw);
+            ar.stock(&mut b.frame, 128)?;
+            ar.stock(&mut b.contents, 4096)
+        })?;
+        self.unique()?;
+        if self.reading {
+            check(Storage::restore(w))?;
+            Survival::restore_world(w);
+            w.update_cover();
+        }
+        Ok(())
+    }
+    /// An input that was used up in the history of another object no longer exists.
+    fn unique(&self) -> Res { check(self.parents.is_disjoint(&self.held)) }
+    fn resources(&mut self, s: &mut Survival) -> Res {
+        let mut nodes = std::mem::take(&mut s.nodes);
+        let mut k = 0;
+        let reach = if self.generated { 500. } else { 200. };
+        let result = self.list(&mut nodes, 12000, |ar, r| {
+            fields!(ar; r.p, r.tool, r.seed, r.dropped, r.axis);
+            let mut implicit = false;
+            if ar.generated {
+                implicit = !ar.reading && s.untouched_node(k, r);
+                fields!(ar; implicit, r.posed);
+                if r.posed {
+                    check(r.dropped && !implicit)?;
+                    fields!(ar; r.settled);
+                }
+                if implicit {
+                    check(s.untouched_node(k, r))?;
+                    for obj in &r.objects { check(ar.held.insert(obj.id))?; }
+                }
+            }
+            k += 1;
+            if !implicit { ar.stock(&mut r.objects, 4096)?; }
+            check(r.objects.iter().all(|obj| obj.item == r.item()) && matches!(r.tool, Item::Count | Item::Pick))?;
+            check(length(r.p) < reach && length(r.axis) < 1.01)
+        });
+        s.nodes = nodes;
+        result
+    }
+    fn step(&mut self, s: &mut work::Step) -> Res {
+        let op = s.op as u8;
+        code(self, &mut s.op, op, |n| work::Op::from_index(n as u32))?;
+        for r in [&mut s.target, &mut s.tool] {
+            fields!(self; r.kind, r.length, r.diameter, r.tolerance, r.sharp, r.from);
+            if self.version >= 16 { fields!(self; r.substance); }
+        }
+        fields!(self; s.at, s.angles, s.grip, s.effort, s.goal, s.side, s.strands);
+        check(s.op != work::Op::Include)
+    }
+    fn notebook(&mut self, note: &mut work::Notebook) -> Res {
+        let job = &mut note.job;
+        let mut n = 0;
+        self.list(&mut job.steps, 1024, |ar, s| { ar.step(s)?; n += 1; check(s.valid(n - 1)) })?;
+        self.values(&mut job.done, job.steps.len())?;
+        fields!(self; job.target, job.tool, job.site, job.anchored);
+        self.list(&mut note.history, 512, |ar, r| {
+            ar.step(&mut r.step)?;
+            check(r.step.valid(1024))?;
+            fields!(ar; r.a, r.b, r.out);
+            ar.list(&mut r.supplies, 256, |ar, id| { fields!(ar; *id); check(*id != 0) })
+        })
+    }
+    /// Save transient motion that would otherwise visibly jump in a
+    /// restored view. Input latches (mouse buttons and keys) are released.
+    fn motion(&mut self, w: &mut World) -> Res {
+        if self.reading {
+            let mut fresh = Wildlife::default();
+            fresh.init(w);
+            w.wildlife = fresh;
+        }
+        let f = &mut w.wildlife;
+        fields!(self; f.time, f.remainder, f.r.seed);
+        check(f.time >= 0. && f.remainder.abs() < 0.02)?;
+        for b in &mut f.bugs {
+            fields!(self; b.p, b.v, b.heading, b.wait, b.fade, b.site);
+            check((-1..f.sites.len() as i32).contains(&b.site))?;
+        }
+        let a = &mut w.actions;
+        fields!(self; a.remainder, a.swing, a.hit, a.impact_phase, a.bow.recoil);
+        check(a.remainder.abs() < 0.02 && within(&[a.swing, a.bow.recoil, a.impact_phase], 1.))?;
+        if a.swing > 0. {
+            for e in [&mut a.previous_eye, &mut a.impact_eye] {
+                fields!(self; *e);
+                check(length(e.p) < 500. && e.pitch.abs() < 1.58 && lens(e))?;
+            }
+        }
+        if self.reading {
+            Actions::mount(w);
+            let bow = &mut w.actions.bow;
+            (bow.bed, bow.nodes, bow.trees) = (w.bed.revision, w.survival.revision, w.forest.revision);
+            (bow.structure, bow.baskets) = (w.housing.revision, w.storage.revision);
+        }
+        Ok(())
+    }
+    fn layout(&mut self, p: &mut Pockets, stock: &Stock, hauled: Option<&ArtifactRef>, basket: bool) -> Res {
+        self.values(&mut p.slots, 8192)?;
+        if self.reading {
+            let mut copy = p.clone();
+            copy.sync(stock, hauled);
+            check(copy.slots == p.slots)?;
+        }
+        if self.version < 15 { return Ok(()); }
+        let pack = &mut p.packing;
+        if !self.reading {
+            check(pack.reconcile(stock, basket))?;
+            for row in &mut pack.entries { fields!(self; row.id, row.at, row.turn); }
+            return Ok(());
+        }
+        *pack = PackingLayout::empty_for(stock, basket);
+        for _ in stock {
+            let (mut id, mut at, mut turn) = (0u64, 0i32, 0i32);
+            fields!(self; id, at, turn);
+            let Some(a) = stock.iter().find(|a| a.id == id) else { return check(false) };
+            check(pack.find(id).is_none() && (0..=3).contains(&turn))?;
+            check(if basket { at >= 0 } else { (at == PackingLayout::WORN) == (a.item == Item::Pack) })?;
+            let row = PackingEntry { id, at, turn, shape: PackingLayout::project(a, turn), kind: a.item };
+            check(pack.fits(&row))?;
+            pack.entries.push(row);
+        }
+        Ok(())
+    }
+    fn pockets(&mut self, w: &mut World) -> Res {
+        // Earlier v12 landscapes end immediately after motion.
+        if self.version < 15 && self.at_end() { return Ok(()); }
+        self.expect(0x534c4f54)?;
+        let inv = &mut w.survival.inv;
+        if !self.reading {
+            inv.arrange();
+            for b in &mut w.storage.baskets { b.pockets.sync(&b.contents, None); }
+        }
+        self.layout(&mut inv.pockets, &inv.carried, inv.external.as_ref(), false)?;
+        let mut seen = FastSet::default();
+        for id in &mut inv.shortcuts {
+            fields!(self; *id);
+            check(*id == 0 || (inv.carried.iter().any(|a| a.id == *id) && seen.insert(*id)))?;
+        }
+        w.storage.baskets.iter_mut().try_for_each(|b| self.layout(&mut b.pockets, &b.contents, None, true))
+    }
+    fn site(&mut self, s: &mut ProjectSite, limit: usize, accepts: fn(usize, &Artifact) -> bool) -> Res {
+        fields!(self; s.p, s.yaw);
+        check(length(s.p) < 1.0e6)?;
+        self.stock(&mut s.parts, limit)?;
+        check(s.parts.iter().enumerate().all(|(i, part)| accepts(i, part)))
+    }
+    fn projects(&mut self, shop: &mut Industry) -> Res {
+        if self.version < 16 { return Ok(()); }
+        self.expect(0x464f5247)?;
+        let (h, c) = (&mut shop.hearth, &mut shop.cart);
+        self.site(&mut h.site, Bloomery::BILL.len(), Bloomery::accepts)?;
+        self.site(&mut c.site, Cart::BILL.len(), Cart::accepts)?;
+        fields!(self; shop.cooling, h.fuel, h.exhaust, h.heat, h.air, h.soak, h.elapsed, h.lit, c.hitched, c.spin[0], c.spin[1]);
+        check(shop.cooling >= 0. && shop.cooling < 1. && (0..100000000).contains(&h.fuel) && (0..1000000000000).contains(&h.exhaust))?;
+        check((20. ..=1310.).contains(&h.heat) && within(&[h.air], 1.) && within(&[h.soak], 3.) && h.elapsed >= 0. && h.elapsed < 0.05)?;
+        self.stock(&mut h.charge, 128)?;
+        self.stock(&mut c.cargo, 64)?;
+        check(h.complete() || (!h.lit && h.fuel == 0 && h.charge.is_empty()))?;
+        check(c.complete() || (!c.hitched && c.cargo.is_empty()))?;
+        check(stock_milligrams(&c.cargo) <= 1000 * c.limit() as i64)?;
+        check(if h.reheating() { h.charge.len() == 1 } else { h.charge.iter().all(|obj| obj.matter.ore > 0) })?;
+        self.unique()
+    }
+    fn homesite(&mut self, home: &mut Home) -> Res {
+        // Only marked sites extend a landscape. Older files end after
+        // motion or pockets, and both still load with an unmarked site.
+        if self.at_end() || (!self.reading && !home.marked()) { return Ok(()); }
+        self.expect(0x484f4d45)?;
+        let p = &mut home.site;
+        fields!(self; p.center, p.angle, home.front, home.angle, home.speed, home.turns);
+        check((0..4).contains(&home.front) && if self.generated { WorldSpec::inside(p.center, 0.) } else { p.center.x.abs() <= 17.75 && (-1.45..=21.75).contains(&p.center.y) })?;
+        check(home.angle >= 0. && home.angle < TAU && home.speed >= 0. && home.speed < 100. && home.turns >= 0.)?;
+        self.stock(&mut home.spindle, 7)?;
+        self.stock(&mut home.feed, 8)?;
+        self.stock(&mut home.supplies, 128)?;
+        check(home.spindle.len() == 7 && home.feed.len() % 2 == 0)?;
+        check(home.spindle.iter().enumerate().all(|(k, a)| a.item == if k < 3 { Item::Stick } else { Item::Fibre } && Home::frame_piece(a)))?;
+        check(home.feed.iter().all(|a| a.item == Item::Fibre && Home::frame_piece(a)))?;
+        check(if home.feed.is_empty() { home.turns == 0. } else { home.turns < home.required() })?;
+        check(home.supplies.iter().all(|a| house_fits(HousePart::Deck, a)))?;
+        self.unique()
+    }
+    fn water(&mut self, w: &mut World) -> Res {
+        const N: usize = WaterSystem::N as usize;
+        let f = &mut w.water;
+        if self.reading { f.banks(&mut w.bed); }
+        self.expect(0x464c4f57)?;
+        fields!(self; f.remainder, f.initial, f.incoming, f.outgoing);
+        check(f.initial >= 0. && f.incoming >= 0. && f.outgoing >= 0. && f.remainder.abs() < WaterSystem::TICK + 0.000001)?;
+        for (i, c) in f.cells.iter_mut().enumerate() {
+            fields!(self; c.depth, c.qx, c.qz);
+            check(c.depth >= 0. && c.depth < 1000. && max(c.qx.abs(), c.qz.abs()) < 5000.)?;
+            check((i % N != N - 1 || c.qx == 0.) && (i < N * (N - 1) || c.qz == 0.))?;
+        }
+        if self.reading { f.refresh(); }
+        check(f.conserved())
+    }
+    pub fn scene(&mut self, w: &mut World, eye: &mut Eye, clock: &mut f32) -> Res {
+        self.generated = w.terrain.is_some();
+        if let Some(terrain) = &w.terrain {
+            self.expect(GENERATED_MAGIC)?;
+            self.expect(WorldSpec::REVISION as i32)?;
+            let mut seed = terrain.seed;
+            fields!(self; seed);
+            check(seed == terrain.seed)?;
+        }
+        self.expect(0x5357424d)?; // SWBM
+        let mut version = self.version;
+        fields!(self; version);
+        self.version = version;
+        check((12..=17).contains(&self.version))?;
+        for reference in [(WOOD_PITCH * 1.0e6).round() as i32, (mineral::PITCH * 1.0e6).round() as i32, w.scene, w.island, w.style as i32, w.study as i32] {
+            self.expect(reference)?;
+        }
+        fields!(self; *eye, *clock);
+        check(length(eye.p) < 500. && eye.pitch.abs() <= 1.58 && lens(eye) && *clock >= 0.)?;
+        if self.version >= 15 { fields!(self; w.arm.active); }
+        if self.version == 14 || w.arm.active { self.forearm(&mut w.arm)?; }
+        // Optional BODY record before the soil count. The tag is larger
+        // than either world's maximum possible number of modified sites.
+        if if self.reading { self.peek() == Some(BODY) } else { w.body.active } {
+            check(!w.arm.active)?;
+            self.human(&mut w.body)?;
+        }
+        if w.body.active || w.arm.active { self.physiology(w)?; }
+        self.soil(w)?;
+        if self.generated { self.water(w)?; }
+        self.minerals(w)?;
+        self.meadow(w)?;
+        self.life(w)?;
+        self.motion(w)?;
+        self.pockets(w)?;
+        self.projects(&mut w.industry)?;
+        self.homesite(&mut w.home)?;
+        if self.reading && self.version < 15 { migrate_packs(w, *eye)?; }
+        self.expect(0x53574245)?;
+        check(!self.reading || self.cursor == self.src.len())
+    }
 }
-pub fn checksum(bytes: &[u8]) -> u32 { todo!() }
-pub fn capture(w: &mut World, eye: Eye, time: f32) -> Res<Bytes> { todo!() }
+/// Old layouts had unlimited pages. Spill only objects which cannot
+/// physically fit, preserving their identities, order and material.
+fn migrate_packs(w: &mut World, eye: Eye) -> Res {
+    let (s, storage) = (&mut w.survival, &mut w.storage);
+    let restore = |p: &mut Pockets, stock: &mut Stock, basket: bool| -> Stock {
+        let mut pack = PackingLayout::empty_for(stock, basket);
+        let (keep, excess) = std::mem::take(stock).into_iter().partition(|a| pack.place(a, basket));
+        *stock = keep;
+        p.packing = pack;
+        excess
+    };
+    let bag = &mut s.inv;
+    let mut spilled = vec![(eye.p, restore(&mut bag.pockets, &mut bag.carried, false))];
+    bag.arrange();
+    for b in &mut storage.baskets {
+        spilled.push((b.p, restore(&mut b.pockets, &mut b.contents, true)));
+        b.pockets.sync(&b.contents, None);
+    }
+    for (at, excess) in spilled {
+        for a in excess { check(s.drop(at, a, V2::ZERO) >= 0)?; }
+    }
+    check(Storage::restore(w))?;
+    Survival::restore_world(w);
+    Ok(())
+}
+/// FNV-1a.
+pub fn checksum(bytes: &[u8]) -> u32 { bytes.iter().fold(2166136261, |v, &b| (v ^ b as u32).wrapping_mul(16777619)) }
+pub fn capture(w: &mut World, mut eye: Eye, mut time: f32) -> Res<Bytes> {
+    let mut store = Archive::writer();
+    store.scene(w, &mut eye, &mut time)?;
+    let mut sum = checksum(&store.out);
+    fields!(&mut store; sum);
+    check(store.out.len() <= MAX_SIZE)?;
+    Ok(store.out)
+}
 /// Always read into an independently generated world. A bad file cannot
 /// partially replace the live world, camera or renderer buffers.
-pub fn resume(fresh: &mut World, eye: &mut Eye, time: &mut f32, bytes: &[u8]) -> Res { todo!() }
-pub fn load(path: &Path) -> Res<Bytes> { todo!() }
-pub fn store(path: &Path, data: &[u8]) -> Res { todo!() }
+pub fn resume(fresh: &mut World, eye: &mut Eye, time: &mut f32, bytes: &[u8]) -> Res {
+    check(bytes.len() >= 8 && bytes.len() <= MAX_SIZE)?;
+    let (body, sum) = bytes.split_last_chunk().unwrap();
+    check(u32::from_le_bytes(*sum) == checksum(body))?;
+    Archive::reader(body).scene(fresh, eye, time)
+}
+pub fn load(path: &Path) -> Res<Bytes> {
+    let size = path.metadata().map_err(|_| Error::new("No save for this landscape"))?.len();
+    check(size > 0 && size <= MAX_SIZE as u64)?;
+    std::fs::read(path).map_err(|_| Error::new("Could not read save"))
+}
+/// Replace the file only once the new one is complete.
+pub fn store(path: &Path, data: &[u8]) -> Res {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".new");
+    let write = || {
+        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+        std::fs::write(&temp, data)?;
+        std::fs::rename(&temp, path)
+    };
+    write().map_err(|_| Error::new("Could not write save"))
+}

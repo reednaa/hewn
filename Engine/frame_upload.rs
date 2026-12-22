@@ -1,0 +1,146 @@
+pub use crate::world::*;
+use crate::error::{Error, Res};
+use crate::metal::{Buffer, Commands, DeviceRef, done};
+
+const PATCHES: usize = (Bed::ACROSS * Bed::DOWN) as usize;
+
+/// A frame owns its shared buffers until Metal has finished reading them.
+/// Each slot also remembers exactly which CPU state is already resident.
+/// Serial captures use one slot. Interactive play can overlap three frames.
+pub struct FrameUpload {
+    pub submitted: Option<Commands>,
+    pub people: Option<Buffer>,
+    pub moving: Option<Buffer>,
+    pub poses: Option<Buffer>,
+    pub supports: Option<Buffer>,
+    pub anchors: Option<Buffer>,
+    pub grass_revision: i32,
+    pub cuts: i32,
+    pub bed_revision: i32,
+    pub structure_revision: i32,
+    pub patches: [i32; PATCHES],
+    pub fractions: Vec<f32>,
+    pub bent: Vec<i32>,
+}
+impl Default for FrameUpload {
+    fn default() -> FrameUpload {
+        FrameUpload {
+            submitted: None, people: None, moving: None, poses: None, supports: None, anchors: None,
+            grass_revision: -1, cuts: -1, bed_revision: -1, structure_revision: -1,
+            patches: [0; PATCHES], fractions: Vec::new(), bent: Vec::new(),
+        }
+    }
+}
+
+// SAFETY of every write below: `FrameUploads::acquire` hands out a slot only
+// once its last command has completed, and nothing else writes the buffers.
+impl FrameUpload {
+    pub fn buffer(device: &DeviceRef, bytes: usize) -> Res<Buffer> {
+        Buffer::shared(device, bytes).ok_or_else(|| Error::new("Frame upload allocation failed"))
+    }
+    pub fn geometry(&mut self, device: &DeviceRef, mesh: &Mesh) -> Res {
+        let bytes = size_of_val(&mesh.v[..]);
+        if bytes == 0 { return Ok(()); }
+        let fits = self.moving.as_ref().is_some_and(|b| {
+            let size = b.size();
+            size >= bytes && !(size > 4 * 1024 * 1024 && size > 4 * bytes)
+        });
+        if !fits { self.moving = Some(Self::buffer(device, bytes + bytes / 4)?); }
+        unsafe { self.moving.as_ref().unwrap().write(0, &mesh.v); }
+        Ok(())
+    }
+
+    /// Slot indices follow the original material IDs. The GPU buffer stays
+    /// in spatial draw order. Revisit previous bends as well as current ones
+    /// so a recovering stem cannot retain a stale joint after leaving flex.
+    pub fn meadow(&mut self, device: &DeviceRef, m: &Meadow, slot: &[i32]) -> Res {
+        if slot.is_empty() || self.grass_revision == m.revision { return Ok(()); }
+        let first = self.poses.is_none();
+        if first { self.poses = Some(Self::buffer(device, slot.len() * size_of::<GrassPose>())?); }
+        let dst = unsafe { self.poses.as_ref().unwrap().slice_mut::<GrassPose>(slot.len()) };
+        let still = |retained: f32| GrassPose { retained, joints: [0; 3] };
+        if first {
+            self.fractions.clone_from(&m.retained);
+            for (&at, &f) in slot.iter().zip(&self.fractions) { dst[at as usize] = still(f); }
+        }
+        // Only sever() changes a growing blade's retained fraction and it
+        // increments cuts. Footfalls and recovery can skip this scan entirely.
+        if !first && self.cuts != m.cuts {
+            for (i, (old, new)) in self.fractions.chunks_mut(64).zip(m.retained.chunks(64)).enumerate() {
+                if old == new { continue; }
+                for (j, (a, &b)) in old.iter_mut().zip(new).enumerate() {
+                    if *a != b {
+                        *a = b;
+                        dst[slot[64 * i + j] as usize].retained = b;
+                    }
+                }
+            }
+        }
+        self.cuts = m.cuts;
+        for &id in &self.bent {
+            let id = id as usize;
+            if m.flex.slot[id] < 0 { dst[slot[id] as usize] = still(m.retained[id]); }
+        }
+        self.bent.clear();
+        for record in &m.flex.records {
+            let id = record.id as usize;
+            dst[slot[id] as usize] = GrassPose { retained: m.retained[id], ..record.pose };
+            self.bent.push(record.id);
+        }
+        self.grass_revision = m.revision;
+        Ok(())
+    }
+
+    pub fn ground(&mut self, device: &DeviceRef, w: &World) -> Res {
+        if self.bed_revision == w.bed.revision && self.structure_revision == w.structure_revision { return Ok(()); }
+        let (mask, bed) = (&w.support_mask, &w.bed.supports);
+        let count = if mask.is_empty() { bed.len() } else { mask.len() };
+        let bytes = count * size_of::<V2>();
+        let mut all = w.bed.terrain.is_some() || self.structure_revision != w.structure_revision;
+        if self.supports.as_ref().is_none_or(|b| b.size() < bytes) {
+            self.supports = Some(Self::buffer(device, 16.max(bytes + 4096))?);
+            all = true;
+        }
+        // SAFETY: no unfinished command reads this slot.
+        let out = unsafe { self.supports.as_ref().unwrap().slice_mut::<V2>(count) };
+        if all {
+            if mask.is_empty() { for (d, s) in out.iter_mut().zip(bed.iter()) { *d = *s; } } else { out.copy_from_slice(mask); }
+        }
+        for (k, (seen, patch)) in self.patches.iter_mut().zip(&w.bed.patches).enumerate() {
+            if std::mem::replace(seen, patch.revision) == patch.revision || all { continue; }
+            // The physical bed and the support buffer share row-major IDs.
+            let (across, cols, tile) = (Bed::ACROSS as usize, Bed::COLS as usize, Bed::TILE as usize);
+            let start = (k % across + k / across * cols) * tile;
+            for row in 0..tile {
+                for i in start + row * cols..start + row * cols + tile { out[i] = if mask.is_empty() { bed[i] } else { mask[i] }; }
+            }
+        }
+        if !w.anchor_cells.is_empty() {
+            let count = w.anchor_cells.len();
+            let size = count * size_of::<V2>();
+            if self.anchors.as_ref().is_none_or(|b| b.size() < size) { self.anchors = Some(Self::buffer(device, size)?); }
+            let out = unsafe { self.anchors.as_ref().unwrap().slice_mut::<V2>(count) };
+            for (k, p) in out.iter_mut().enumerate() { *p = w.anchor_support(k as u32 + 1); }
+        } else { self.anchors = None; }
+        self.structure_revision = w.structure_revision;
+        self.bed_revision = w.bed.revision;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct FrameUploads { pub slots: [FrameUpload; 3] }
+impl FrameUploads {
+    /// The index of a slot that no unfinished command reads.
+    pub fn acquire(&mut self, cmd: Option<&Commands>) -> usize {
+        let free = self.slots.iter().position(|s| s.submitted.as_ref().is_none_or(|c| done(c)));
+        let i = free.unwrap_or_else(|| {
+            // The queue may be deeper than the cache. Commands retain the old
+            // resources, so replacing one slot never waits or overwrites data.
+            self.slots[0] = FrameUpload::default();
+            0
+        });
+        self.slots[i].submitted = cmd.cloned();
+        i
+    }
+}

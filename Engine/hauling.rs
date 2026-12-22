@@ -15,7 +15,7 @@ pub trait HaulWorld: ForestWorld {
 /// section is being pulled. The immutable local mesh is also what a builder
 /// receives and what a later release places back in the scene.
 #[derive(Clone, Copy, Default, Debug)]
-pub struct Hauling { pub id: u64, pub pose: Frame, last: V2, grip: f32 }
+pub struct Hauling { pub id: u64, pub pose: Frame, pub last: V2, pub grip: f32 }
 impl Hauling {
     pub fn attach(&mut self, object: &Artifact, frame: &Frame, hand: V3) {
         let reach = 0.48 * object.length;

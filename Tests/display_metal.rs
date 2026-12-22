@@ -72,11 +72,11 @@ fn check() -> Res {
     let original = std::mem::replace(&mut game.ui.bench.guide_title, "Hand-fitted workshop hatchet with a very long name".into());
     game.ui.pointer = v2(510., 153.);
     hud.paint(&game.world, game.player, &game.ui);
-    assert!(hud.full_label() == game.ui.bench.guide_title);
+    assert!(hud.full_label == game.ui.bench.guide_title);
     game.ui.pointer = v2(-1., -1.);
     game.ui.bench.guide_title = original;
     hud.paint(&game.world, game.player, &game.ui);
-    assert!(hud.full_label().is_empty());
+    assert!(hud.full_label.is_empty());
     assert!(hud.lettering.get("Älg · 大きな枝", 0, 16., 0, 160.).start == unicode.start);
     // SAFETY: the GPU never writes the glyph buffer.
     let bytes = unsafe { hud.lettering.bytes.as_ref().unwrap().slice::<u8>((unicode.start + unicode.pitch * unicode.height) as usize) };

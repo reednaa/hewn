@@ -91,7 +91,7 @@ pub struct WaterSystem {
     pub cells: Vec<WaterCell>,
     outflow: Vec<f32>,
     /// Cells which are or were wet, in the order the front reached them.
-    route: Vec<i32>,
+    pub route: Vec<i32>,
     boundary: Vec<bool>,
     wet: Vec<u8>,
     rock: Barriers, all: Barriers,
@@ -256,7 +256,7 @@ impl WaterSystem {
                 let wet = clamp(max(hi, hb) - bottom, 0., g.top - bottom);
                 let load = (force(hi) - force(hb)).abs() + 500. * sq(q / depth) * wet * WIDTH;
                 let at = up(Self::position(i), 0.5 * (g.top + bottom));
-                j.hydraulic += load * (1. + distance(at, j.pin) / max(0.055, j.member.diameter));
+                j.hydraulic += load * (1. + distance(at, j.pin) / max(0.055, j.article().diameter));
                 loaded |= load > 0.;
             }
         }

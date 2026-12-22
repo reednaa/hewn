@@ -29,7 +29,8 @@ fn scalar_site(bed: &Bed, p: V2) -> i32 {
 }
 
 fn terrain() {
-    let mut bed = Bed { style: BedStyle::Joined, ..Default::default() };
+    let mut bed = Bed::default();
+    bed.style = BedStyle::Joined;
     bed.sites = (0..Bed::COUNT).map(|id| bed.centre(id % Bed::COLS, id / Bed::COLS)).collect();
     let check = |p: V2| assert!(bed.at(p) == scalar_site(&bed, p));
     let mut random = RNG::new(87);

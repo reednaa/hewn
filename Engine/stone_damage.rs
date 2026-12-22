@@ -576,7 +576,8 @@ pub mod mineral {
     /// Use the lower site's frame on both sides of each bond. The visible
     /// chip and the cavity therefore receive the same facets in reverse order.
     /// A mineral can have several disjoint contours on an oblique bisector.
-    fn panel(r: &StoneRock, base: V3, side: usize, out: &mut Vec<Triangle>) -> f32 {
+    /// `near` has at least the faces which touch the cell.
+    fn panel(r: &StoneRock, near: &[Surface], base: V3, side: usize, out: &mut Vec<Triangle>) -> f32 {
         let g = &r.grid;
         let (axis, upper) = (side / 2, side & 1 == 1);
         let base = if upper { base } else { g.step(base, side) };
@@ -595,7 +596,7 @@ pub mod mineral {
         let mut cuboid = shaping::Extents::default();
         for &p in rim { cuboid.add(p); }
         let (lo, hi) = (cuboid.lo - 0.0001, cuboid.hi + 0.0001);
-        if !r.faces.iter().any(|f| f.touches(lo, hi)) {
+        if !near.iter().any(|f| f.touches(lo, hi)) {
             if !enclosed(r, cuboid.mid()) { return 0.; }
             let mut area = 0.;
             for t in rim[1..].windows(2) {
@@ -709,17 +710,18 @@ pub mod mineral {
     fn measure_with<'a>(r: &StoneRock, base: V3, known: impl Fn(usize) -> Option<&'a Grain>) -> Grain {
         let g = &r.grid;
         let mut grain = Grain::default();
-        let (lo, hi) = (base - g.margin(), base + 1. + g.margin());
+        let (lo, hi) = (base - g.margin() - 0.001, base + 1.001 + g.margin());
         let center = g.site(base);
-        if !r.faces.iter().any(|f| f.touches(lo, hi)) && !enclosed(r, center) { return grain; }
+        let near: Vec<Surface> = r.faces.iter().filter(|f| f.touches(lo, hi)).copied().collect();
+        if near.is_empty() && !enclosed(r, center) { return grain; }
         let mut six_volume = 0f64;
-        exterior(r, base, |_, a, b, c| six_volume += dot(a - center, cross(b - a, c - a)) as f64);
+        if !near.is_empty() { exterior(r, base, |_, a, b, c| six_volume += dot(a - center, cross(b - a, c - a)) as f64); }
         for side in 0..SIDES {
             if side < g.sides() {
                 let area = if let Some(other) = known(side) {
                     grain.triangles.extend(other.side(side ^ 1).iter().map(|&[a, b, c]| [a, c, b]));
                     other.atom.links[side ^ 1]
-                } else { panel(r, base, side, &mut grain.triangles) };
+                } else { panel(r, &near, base, side, &mut grain.triangles) };
                 grain.atom.links[side] = area;
                 // The height of the tetrahedra is half the site separation.
                 if area > 0. { six_volume += (area * distance(center, g.site(g.step(base, side)))) as f64; }
@@ -754,7 +756,7 @@ pub mod mineral {
         let mut fresh = vec![];
         let triangles = match grain {
             Some(grain) => grain.side(side),
-            None => { panel(r, base, side, &mut fresh); &fresh[..] }
+            None => { panel(r, &r.faces, base, side, &mut fresh); &fresh[..] }
         };
         if triangles.is_empty() { return; }
         let g = &r.grid;
@@ -1119,7 +1121,7 @@ pub mod mineral {
         fn connected(&self, id: i32, side: usize) -> bool {
             (match self.grains.get(&id) {
                 Some(grain) => grain.atom.links[side],
-                None => panel(self.r, self.r.grid.base(id), side, &mut vec![]),
+                None => panel(self.r, &self.r.faces, self.r.grid.base(id), side, &mut vec![]),
             }) > CONTACT
         }
         /// Connected groups of released cells.

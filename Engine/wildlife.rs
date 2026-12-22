@@ -129,7 +129,7 @@ impl Wildlife {
     #[inline] fn col(x: f32) -> i32 { clamp(((x + 6.) * 4.) as i32, 0, Self::ACROSS - 1) }
     #[inline] fn row(z: f32) -> i32 { clamp((z * 4.) as i32, 0, Self::ALONG - 1) }
     #[inline] pub fn obstruction(&self, p: V2) -> f32 { self.cover[(Self::col(p.x) + Self::row(p.y) * Self::ACROSS) as usize] }
-    fn init(&mut self, w: &World) {
+    pub fn init(&mut self, w: &World) {
         // One candidate per patch, selected from anchored flower triangles.
         for t in w.props.v.chunks_exact(3) {
             let a = &t[0];

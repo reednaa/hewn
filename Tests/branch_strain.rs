@@ -1,4 +1,5 @@
 use hewn::forest::*;
+use shaping::Frame;
 use wood::bending;
 
 #[derive(Default)]

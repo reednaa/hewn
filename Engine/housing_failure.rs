@@ -3,7 +3,7 @@ pub use crate::housing_art::*;
 use crate::plant_sweep::SweepHit;
 use crate::world::{shaping, treeparts, wood, Downwood, FoliageTouch, Forest, WoodImpact};
 use house_art::Member;
-use shaping::Frame;
+use crate::world::shaping::Frame;
 use std::sync::Arc;
 
 /// Damage travels through the actual fitted members. Once released, a post
@@ -21,15 +21,15 @@ pub struct HouseFailure<'a> {
     moved_wood: bool, roof_fell: bool, frame_fell: bool,
     root: Mesh,
 }
-/// A side shoot can be removed without severing the shaft underneath.
-/// A plain stick's load-bearing path starts at its first branch and
-/// continues through its extensions. Sibling forks have their own path.
-fn on_shaft(shape: &Mesh, mut limb: i32) -> bool {
-    if shape.limbs[limb as usize].role == TreeRole::Trunk { return true; }
-    while limb > 0 && shape.limbs[limb as usize].role == TreeRole::Extension { limb = shape.limbs[limb as usize].parent; }
-    limb == 0
-}
 impl<'a> HouseFailure<'a> {
+    /// A side shoot can be removed without severing the shaft underneath.
+    /// A plain stick's load-bearing path starts at its first branch and
+    /// continues through its extensions. Sibling forks have their own path.
+    pub fn shaft(shape: &Mesh, mut limb: i32) -> bool {
+        if shape.limbs[limb as usize].role == TreeRole::Trunk { return true; }
+        while limb > 0 && shape.limbs[limb as usize].role == TreeRole::Extension { limb = shape.limbs[limb as usize].parent; }
+        limb == 0
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn new(drops: &'a mut HouseRelease, forest: &'a mut Forest, plan: &'a mut HousePlan, solids: &'a Mesh, members: &'a [Member],
                target: Member, hit: &'a WoodImpact, feedback: &'a mut String) -> HouseFailure<'a> {
@@ -207,7 +207,7 @@ impl<'a> HouseFailure<'a> {
         // The edge still does work at the point it touches. Only a share
         // of the transverse shock flexes this member. The other fitted
         // members react at their seats. Opposing frames share the roof.
-        if article.item == Item::Log && on_shaft(&after.shape, limb) {
+        if article.item == Item::Log && Self::shaft(&after.shape, limb) {
             let mut attached = stock_milligrams(&self.plan.stock[slot as usize]) as f32 * 1.0e-6;
             if slot > 0 && slot < 5 && self.plan.bears_roof(slot - 1) { attached += 0.5 * stock_milligrams(&self.plan.stock[5]) as f32 * 1.0e-6; }
             let kg = article.milligrams() as f32 * 1.0e-6;
@@ -215,7 +215,7 @@ impl<'a> HouseFailure<'a> {
         }
         let mut result = wood::fracture(&mut after.shape, &local, gravity, false);
         if result.limb < 0 || (!result.separated && result.removed.is_empty()) { return false; }
-        let primary = on_shaft(&after.shape, limb);
+        let primary = Self::shaft(&after.shape, limb);
         let uid = after.shape.limbs[limb as usize].uid;
         let mut distal = Mesh::default();
         let free = result.separated && wood::detach(&mut after.shape, &result, &mut distal);

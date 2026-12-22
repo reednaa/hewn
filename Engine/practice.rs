@@ -25,7 +25,44 @@ pub const PLAY_MODES: [PlayMode; 11] = [
     mode("The Draw Hand", "arm", "J / K   Shot height     R   Incoming arrow     Hold click   Test draw"),
     mode("The Living Body", "body", "J / K   Aim     R   Incoming arrow     M   Anatomy     Q   Change view"),
 ];
-pub fn practice_start(w: &mut World, mode: usize) -> Res<Eye> { todo!() }
+pub fn practice_start(w: &mut World, mode: usize) -> Res<Eye> {
+    let play = &PLAY_MODES[mode];
+    if play.arm() || play.human() {
+        let mut field = FieldRun::new(w);
+        field.first_tools()?;
+        field.equip(Item::Bow)?;
+        let mut eye = w.camera(0.);
+        eye.p.y = w.floor(eye.p.xz()) + 1.58;
+        if play.human() {
+            eye.pitch = 0.;
+            w.body.start(eye, true);
+        } else {
+            w.arm.active = true;
+            w.arm.view = eye;
+            w.arm.pose = Forearm::position(eye, V3::ZERO, 0., 0.);
+        }
+        w.actions.notice = 0.;
+        w.step(eye, 0.);
+        return Ok(eye);
+    }
+    if play.workshop() {
+        // Gather from the actual cove with the usual reach, aim and capacity checks.
+        FieldRun::new(w).start()?;
+        let eye = w.camera(0.);
+        w.step(eye, 0.);
+        return Ok(eye);
+    }
+    if play.powered_trial {
+        let eye = w.grass_camera(0.);
+        w.meadow.mower.equipped = true;
+        w.step(eye, 1. / 60.);
+        return Ok(eye);
+    }
+    let mut route = Exhibit::default();
+    let shot = play.shot.unwrap();
+    let eye = route.animate(w, shot, 0., 1. / 30.)?;
+    Ok(if ImpactStudy::has(shot) { route.impact.player } else { eye })
+}
 
 #[derive(Clone, Default)]
 pub struct PlayGroup { pub last_scene: i32, pub scenes: [archive::Bytes; 4] }
@@ -36,6 +73,18 @@ pub struct PlaySlots { pub groups: [PlayGroup; PLAY_MODES.len()], pub mode: usiz
 impl PlaySlots {
     /// `load(world, scene, saved bytes, practice mode to stage)` replaces the live world.
     pub fn select(&mut self, target: usize, scene: i32, world: &mut Box<World>, eye: Eye, time: f32,
-                  load: impl FnOnce(&mut Box<World>, i32, &archive::Bytes, usize) -> Res) -> Res { todo!() }
-    pub fn prefix(&self) -> String { match self.mode { 0 => "survival".into(), m => format!("practice-{}", PLAY_MODES[m].shot.unwrap()) } }
+                  load: impl FnOnce(&mut Box<World>, i32, &archive::Bytes, usize) -> Res) -> Res {
+        let from = if world.terrain.is_some() { 3 } else { world.scene };
+        if target == self.mode && scene == from { return Ok(()); }
+        let next = &self.groups[target].scenes[scene as usize];
+        let snapshot = archive::capture(world, eye, time)?;
+        load(world, scene, next, if scene == 0 && next.is_empty() { target } else { 0 })?;
+        self.groups[target].scenes[scene as usize] = Vec::new();
+        let old = &mut self.groups[self.mode];
+        old.last_scene = from;
+        old.scenes[from as usize] = snapshot;
+        self.mode = target;
+        Ok(())
+    }
+    pub fn prefix(&self) -> String { PLAY_MODES[self.mode].shot.map_or("survival".into(), |shot| format!("practice-{shot}")) }
 }

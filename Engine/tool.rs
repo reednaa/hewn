@@ -2,7 +2,7 @@ pub use crate::bed::*;
 pub use crate::shaping::*;
 
 /// Soil in flight from the blade.
-#[derive(Clone, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Parcel { pub p: V3, pub v: V3, pub rotation: V3, pub matter: Mix, pub radius: f32, pub age: f32, pub bounces: i32, pub seed: u32 }
 
 /// Pose of the working end of a spade.
