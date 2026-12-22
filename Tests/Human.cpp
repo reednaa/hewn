@@ -20,10 +20,39 @@ static void conserved(const Human& b){
     assert(outside==f.outside()&&outside+f.inside+f.prior+f.remaining==total);
     assert(fabsf(b.blood-float(f.remaining)/total)<1.e-6f);
 }
+static void puncture(){
+    // The renderer must remove the original surface at the channel.
+    Mesh skin;
+    V3 x=X*.07f,y=Y*.07f;
+    skin.quad(-x-y,x-y,x+y,y-x,0xffddbb,Plaster);
+    ContactIndex surface;
+    surface.build(skin);
+    V3 hit{};
+    assert(surface.trace(skin,Z*.01f,-Z*.01f,hit));
+    bloodArt::puncture(skin,0,{},Blood::Opening{Chest,{},Z,{},4,4});
+    surface.build(skin);
+    assert(!surface.trace(skin,Z*.01f,-Z*.01f,hit));
+    assert(surface.trace(skin,x*.5f+Z*.01f,x*.5f-Z*.01f,hit));
+
+    // Empty a small supply. Transit and resting drops cannot create
+    // additional blood even when another pulse reaches the same wound.
+    BloodGrid grid(.01f);
+    for(int i=0;i<10;i++)grid.cells.push_back({-Z*(.01f*i),Chest,true});
+    Blood flow;
+    float reserve=1;
+    flow.init(grid,reserve,0);
+    flow.open(Chest,{},Z,1);
+    flow.outDue=20;
+    flow.advance(grid,.01f,1,1,0,Chest,{},reserve);
+    assert(reserve==0&&flow.outside()==10&&flow.escaped()==0);
+    flow.advance(grid,.01f,1,1,0,Chest,{},reserve);
+    assert(flow.drops.size()==10&&flow.remaining==0);
+}
 static void frames(World& w,Eye e,int count){
     for(int i=0;i<count;i++)w.step(e,1./120.);
 }
 int main(){
+    puncture();
     auto world=std::make_unique<World>();
     auto& w=*world;
     w.build();
@@ -82,6 +111,12 @@ int main(){
         }
     }
     assert(local&&film&&detached&&!b.fluid.spots.empty());
+    assert(b.fluid.escaped()>0&&b.fluid.escaped()<=b.fluid.outside());
+    int supplied=0,drained=0;
+    for(size_t i=0;i<circulation().cells.size();i++)if(circulation().cells[i].part==RThigh){
+        if(b.fluid.state[i]==Blood::Wet)++supplied;else ++drained;
+    }
+    assert(supplied>0&&drained>0&&drained<b.fluid.outside());
     auto& first=b.fluid.spots.front().p;
     assert(fabsf(first.y-w.ground(first.x,first.z))<.001f);
     conserved(b);
@@ -103,19 +138,19 @@ int main(){
         for(int i=0;i<300;i++){
             bow.step(w,1.f/120,e);
             copy->actions.bow.step(*copy,1.f/120,eye);
+            for(int part=0;part<Parts;part++){
+                int parent=PlayerPhysics::parent[part];
+                if(parent<0)continue;
+                auto socket=PlayerPhysics::attachment(part);
+                auto local=b.physics.segments[part].offset.point(socket);
+                assert(simd_distance(b.pose[part].point(socket),b.pose[parent].point(local))<.025f);
+                if(part==LCalf||part==RCalf)assert(simd_dot(b.pose[part].x,b.pose[parent].x)>.97f);
+            }
         }
         assert(archive::capture(*copy,eye,4)==archive::capture(w,e,4));
         auto hip=b.pose[Hips].origin;
         float height=hip.y-w.ground(hip.x,hip.z);
         assert(height>.04f&&height<.35f);
-        for(int i=0;i<Parts;i++){
-            int j=PlayerPhysics::parent[i];
-            if(j<0)continue;
-            auto socket=PlayerPhysics::attachment(i);
-            auto local=b.physics.segments[i].offset.point(socket);
-            assert(simd_distance(b.pose[i].point(socket),b.pose[j].point(local))<.025f);
-            if(i==LCalf||i==RCalf)assert(simd_dot(b.pose[i].x,b.pose[j].x)>.97f);
-        }
         auto& shaft=bow.shafts.front();
         assert(shaft.impact==Impact::Person);
         assert(simd_distance(shaft.point,b.pose[shaft.part].point(shaft.anchor))<.00001f);

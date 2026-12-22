@@ -187,7 +187,10 @@ struct Session {
         if(!options.nativeWindow())
             renderer.configure(args.width,args.height,args.aa,args.display);
         bool flowing=options.shot=="bleeding"||options.shot=="flow";
-        if(flowing||options.shot=="collapse"||options.shot=="blood"||options.shot=="body"||options.shot=="anatomy"||options.shot=="bodyhit"||options.shot=="bodyview"){
+        bool collapse=options.shot=="collapse";
+        bool vascular=options.shot=="blood"||options.shot=="flow";
+        if(flowing||collapse||vascular||options.shot=="body"||options.shot=="anatomy"||
+           options.shot=="bodyhit"||options.shot=="bodyview"){
             if(options.study||options.scene!=0)throw std::runtime_error("Use the cove for body practice");
             for(int i=1;i<int(std::size(playModes));i++)if(playModes[i].human())slots.mode=i;
         }
@@ -198,14 +201,14 @@ struct Session {
         if(options.resume.empty())load(options.generated?3:options.scene,{},slots.mode);
         else load(options.scene,archive::load(options.resume));
         if(world.body.practice&&options.resume.empty()){
-            world.body.vascular=options.shot=="blood"||options.shot=="flow";
+            world.body.vascular=vascular;
             world.body.inside=options.shot=="anatomy"||world.body.vascular;
             if(flowing||world.body.vascular)world.body.target=19;
             if(options.shot=="bodyview"){world.body.inspect=false;player.pitch=-1.24f;}
-            if(options.shot=="bodyhit"||flowing||options.shot=="collapse"){
-                if(!flowing)world.body.target=options.shot=="collapse"?3:20;
+            if(options.shot=="bodyhit"||flowing||collapse){
+                if(!flowing)world.body.target=collapse?3:20;
                 if(!world.actions.bow.incoming(world))throw std::runtime_error("Could not stage a body shot");
-                int ticks=flowing?135:options.shot=="collapse"?315:0;
+                int ticks=flowing?135:collapse?315:0;
                 for(int i=0;i<ticks;i++)world.actions.bow.step(world,1.f/120,player);
             }
             for(int i=0;i<22;i++)world.step(player,1./120.);

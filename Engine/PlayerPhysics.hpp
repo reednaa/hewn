@@ -185,6 +185,20 @@ struct PlayerPhysics {
             }
         }
         for(int i=0;i<Parts;i++)segments[i].motion.step(w,pose[i],dt);
+        // An abrupt stop at the ground can separate sockets after the
+        // velocity solve. Close excess stretch around the common centre
+        // of mass without adding momentum or stiffening small motions.
+        for(int pass=0;pass<4;pass++)for(int k=0;k<Parts;k++){
+            int i=pass%2?k:Parts-1-k,j=parent[i];if(j<0)continue;
+            V3 p=pose[i].point(attachment(i));
+            V3 q=pose[j].point(segments[i].offset.point(attachment(i)));
+            float d=simd_distance(p,q);
+            if(d<=.006f)continue;
+            V3 correction=(q-p)*(1-.006f/d);
+            float share=float(grams[i])/(grams[i]+grams[j]);
+            pose[i].origin+=correction*(1-share);
+            pose[j].origin-=correction*share;
+        }
     }
     template<class W>
     void step(const W& w,Frames& pose,float dt,bool limp){

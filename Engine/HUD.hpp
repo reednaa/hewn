@@ -245,7 +245,7 @@ struct HUD : PanelArt {
         if(full){
             meter(44,y+156,"Vision",b.vision(),mint);
             label(44,334,"Escaped",16,cream);
-            label(261,334,std::to_string(b.fluid.ml(b.fluid.outside()))+" mL",15,coral,Mono,1);
+            label(261,334,std::to_string(b.fluid.ml(b.fluid.escaped()))+" mL",15,coral,Mono,1);
             label(44,359,"Internal loss",16,cream);
             label(261,359,std::to_string(b.fluid.ml(b.fluid.inside))+" mL",15,coral,Mono,1);
             label(44,393,b.lastPart<0?"No wounds":std::string(anatomy::names[b.lastPart])+"   /   "+

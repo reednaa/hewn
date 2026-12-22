@@ -57,6 +57,11 @@ struct Blood {
     bool dirty=false;
     uint32_t serial=0;
     int outside()const{return int(state.size())-inside-remaining-prior;}
+    int escaped()const{
+        int units=outside();
+        for(auto& d:drops)if(d.travel>0)--units;
+        return units;
+    }
     int ml(int units)const{return state.empty()?0:int(lroundf(5000.f*units/state.size()));}
     float pulse()const{return .36f+1.65f*sq(saturate(1.f-fabsf(beat-.16f)*4.f))+
                                  .51f*sq(saturate(1.f-fabsf(beat-.47f)*6.f));}
@@ -96,21 +101,26 @@ struct Blood {
     static float random(uint32_t seed){return float(hash32(seed)>>8)/16777216.f;}
     // Drain the nearby blood first. As local supply falls, other filled
     // branches supply the puncture via the shared circulating volume.
-    int drain(const BloodGrid& grid,int part,V3 source,State next){
+    int drain(const BloodGrid& grid,int part,V3 source,State next,float pressure=0){
         int n=int(state.size()),best=-1;
         float distance=INFINITY;
         for(int i=0;i<n;i++)if(state[i]==Wet&&grid.cells[i].part==part){
             float d=simd_distance_squared(source,grid.cells[i].p);
             if(d<distance){distance=d;best=i;}
         }
-        if(best<0){
-            best=int(hash32(serial)%n);
-            while(state[best]!=Wet)best=(best+1)%n;
+        // When the nearby bed is depleted, the pump can replace the
+        // outgoing cell with one from the shared supply during this tick.
+        // Remove exactly one cell, even when the branch stays full.
+        float refill=.96f*smooth(sq(.024f),sq(.065f),distance)*saturate(pressure*1.4f);
+        int debit=best;
+        if(best<0||random(serial+1495)<refill){
+            debit=int(hash32(serial)%n);
+            while(state[debit]!=Wet)debit=(debit+1)%n;
         }
-        state[best]=next;
+        state[debit]=next;
         --remaining;++serial;
         if(next==Trapped)++inside;
-        return best;
+        return best<0?debit:best;
     }
     void advance(const BloodGrid& grid,float dt,float pressure,float external,float cavity,
                  int cavityPart,V3 cavityAt,float& reserve){
@@ -132,7 +142,7 @@ struct Blood {
                 float which=total*random(serial+335);
                 auto* h=&holes.back();
                 for(auto& q:holes)if((which-=q.weight)<=0){h=&q;break;}
-                int i=drain(grid,h->part,h->feed,Released);
+                int i=drain(grid,h->part,h->feed,Released,drive);
                 auto cell=grid.cells[i];
                 V3 start=cell.part==h->part?cell.p:h->feed;
                 // The last segment of the pressure path is the wound tract.
