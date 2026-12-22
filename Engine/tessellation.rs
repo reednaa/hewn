@@ -18,7 +18,10 @@ impl Polygon {
     /// Clip against the perpendicular bisector of two sites. All calculations
     /// use coordinates relative to the site to retain precision along the rim.
     #[inline] pub fn trim(&mut self, towards: V2, neighbor: i32) {
-        let half = 0.5 * length_squared(towards);
+        // Bed.metal clips with the same unfused products. A CPU cap must meet
+        // its GPU neighbours exactly, so do not use the fused math::dot here.
+        let dot = |a: V2, b: V2| a.x * b.x + a.y * b.y;
+        let half = 0.5 * dot(towards, towards);
         // Most bisectors miss the current cap.
         if self.rim().iter().all(|e| dot(e.p, towards) <= half) { return; }
         let mut next = [EdgePoint { p: V2::ZERO, other: 0 }; Self::CAPACITY];
