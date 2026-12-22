@@ -12,17 +12,17 @@ constexpr const char* names[]={"Head","Neck","Chest","Abdomen","Pelvis","Left ar
     "Left shin","Right shin","Left foot","Right foot"};
 enum Tissue { Air,Skin,Fat,Muscle,Tendon,Vessel,Bone,Nerve,Spinal,Brain,LeftEye,RightEye,
               Throat,Heart,LeftLung,RightLung,Liver,Stomach,Spleen,LeftKidney,RightKidney,
-              Bowel,Bladder,Tissues };
+              Bowel,Bladder,Vein,Tissues };
 // Fracture work per site is a gameplay parameter, in joules.
 struct Material {const char* name; C color;float work;};
 constexpr Material materials[]={
     {"Air",0,0},{"Skin",0xd99168,.20f},{"Fat",0xf5c77e,.037f},{"Muscle",0xa94a44,.082f},
-    {"Tendon",0x88dcbd,.21f},{"Vessel",0xf63543,.046f},{"Bone",0xffedbd,1.16f},{"Nerve",0xffc631,.08f},
+    {"Tendon",0x88dcbd,.21f},{"Artery",0xf63543,.046f},{"Bone",0xffedbd,1.16f},{"Nerve",0xffc631,.08f},
     {"Spinal cord",0xffd354,.097f},{"Brain",0xe6968a,.058f},{"Left eye",0x71dad9,.032f},
     {"Right eye",0x71dad9,.032f},{"Airway",0x96caba,.089f},{"Heart",0xdf3039,.105f},
     {"Left lung",0xdc7777,.043f},{"Right lung",0xe38b80,.043f},{"Liver",0x8f3830,.075f},
     {"Stomach",0xf3ac83,.048f},{"Spleen",0x924561,.065f},{"Left kidney",0xc8434c,.074f},
-    {"Right kidney",0xc8434c,.074f},{"Intestine",0xd48664,.053f},{"Bladder",0xdbac68,.052f}
+    {"Right kidney",0xc8434c,.074f},{"Intestine",0xd48664,.053f},{"Bladder",0xdbac68,.052f},{"Vein",0x684bc9,.041f}
 };
 static_assert(std::size(materials)==Tissues);
 struct Ring {float y,x,z,back=0;};
@@ -32,6 +32,7 @@ struct Section {
     std::vector<Ring> rings;
     std::vector<Organ> organs;
     std::vector<Tract> paths;
+    std::vector<Tract> veins;
     V3 bounds{};
     void organ(Tissue type,V3 center,V3 radii){organs.push_back({type,center,radii});}
     void tube(Tissue type,V3 a,V3 b,float r){paths.push_back({type,a,b,r});}
@@ -70,6 +71,11 @@ struct Section {
             if(simd_distance_squared(p,t.a+u*d)<sq(t.radius))return t.type;
         }
         for(auto& o:organs)if(simd_length_squared((p-o.center)/o.radii)<1)return o.type;
+        for(auto& t:veins){
+            V3 d=t.b-t.a;
+            float u=saturate(simd_dot(p-t.a,d)/simd_length_squared(d));
+            if(simd_distance_squared(p,t.a+u*d)<sq(t.radius))return Vein;
+        }
         return depth<.008f?Fat:Muscle;
     }
 };
@@ -165,6 +171,25 @@ inline const auto& sections(){
             foot.rings={{-.046f,.045f,.124f},{-.009f,.052f,.132f},{.025f,.049f,.105f,.019f},{.062f,.038f,.050f,.067f}};
             for(int d=-2;d<=2;d++)foot.tube(Bone,{d*.006f,.008f,.073f},{d*.018f,-.019f,-.100f},.007f);
             foot.tube(Tendon,{0,.047f,.083f},{0,-.002f,.098f},.009f);
+        }
+        // Vein centre lines run from the periphery back to the heart.
+        // Radii are continuous in local space, independent of the voxel pitch.
+        auto vein=[&](int part,V3 a,V3 b,float r){s[part].veins.push_back({Vein,a,b,r});};
+        vein(Chest,V3{.020f,-.136f,.017f},V3{.018f,.088f,.022f},.009f);
+        vein(Belly,V3{.020f,-.113f,.017f},V3{.020f,.114f,.017f},.008f);
+        for(int i=0;i<2;i++){
+            float side=i?1.f:-1.f;
+            vein(Head,V3{.048f*side,.060f,.005f},V3{.023f*side,-.077f,.012f},.0025f);
+            vein(Neck,V3{.038f*side,.066f,.008f},V3{.042f*side,-.068f,.012f},.005f);
+            vein(Chest,V3{.161f*side,.080f,.005f},V3{.018f,.070f,.022f},.0055f);
+            vein(Hips,V3{.066f*side,-.079f,.004f},V3{.020f,.095f,.017f},.006f);
+            vein(LArm+i,V3{.013f*side,-.142f,-.032f},V3{.022f*side,.145f,-.044f},.0026f);
+            vein(LFore+i,V3{.015f*side,-.129f,-.022f},V3{.020f*side,.102f,-.042f},.002f);
+            vein(LFore+i,V3{-.018f*side,-.115f,.018f},V3{.020f*side,.102f,-.042f},.002f);
+            vein(LHand+i,V3{.014f*side,-.036f,.011f},V3{.013f*side,.045f,.014f},.002f);
+            vein(LThigh+i,V3{-.039f*side,-.197f,.009f},V3{-.056f*side,.199f,.006f},.0057f);
+            vein(LCalf+i,V3{-.022f*side,-.180f,.024f},V3{-.038f*side,.185f,.021f},.0037f);
+            vein(LFoot+i,V3{.023f*side,-.004f,-.094f},V3{-.016f*side,.036f,.071f},.0021f);
         }
         for(auto& p:s){
             for(auto r:p.rings)p.bounds=simd_max(p.bounds,V3{r.x,fabsf(r.y),r.z+fabsf(r.back)});

@@ -243,32 +243,33 @@ struct Figure {
             }
         }
     }
-    void draw(bool striking,bool bow){
+    // Static templates use the local axes. Metal supplies the moving pose.
+    void exterior(int part,bool grasp){
+        auto& shape=sections()[part];
+        C color=part<=Neck?skin:part<=RArm?cloth:part<=RHand?skin:part<=RCalf?0x42414a:boot;
+        auto last=shape.rings.front();
+        strip({last.y,0,0,last.back},last,color,16);
+        for(size_t j=1;j<shape.rings.size();j++){
+            auto next=shape.rings[j];strip(last,next,color,16);last=next;
+        }
+        strip(last,{last.y,0,0,last.back},color,16);
+        if(part==Head)head();else clothes(part,grasp);
+        for(auto& h:body.fluid.holes)if(h.part==part)bloodArt::puncture(mesh,0,f,h);
+    }
+    void moving(){
         bool cutaway=body.inspect&&body.inside;
         auto frame=[&](int i)->const auto&{return body.pose[i];};
-        for(int part=0;part<Parts;part++){
-            if(!body.inspect&&(part==Head||part==Neck||(striking&&part>=LArm&&part<=RHand)))continue;
-            f=body.pose[part];
-            auto& shape=sections()[part];
-            if(cutaway){if(!body.vascular)anatomyView(part,shape);continue;}
-            size_t first=mesh.v.size();
-            C color=part<=Neck?skin:part<=RArm?cloth:part<=RHand?skin:part<=RCalf?0x42414a:boot;
-            auto last=shape.rings.front();
-            strip({last.y,0,0,last.back},last,color,16);
-            for(size_t j=1;j<shape.rings.size();j++){
-                auto next=shape.rings[j];strip(last,next,color,16);last=next;
-            }
-            strip(last,{last.y,0,0,last.back},color,16);
-            if(part==Head)head();else clothes(part,bow&&(!body.inspect||body.reach>.5f));
-            for(auto& h:body.fluid.holes)if(h.part==part)bloodArt::puncture(mesh,first,f,h);
-        }
         if(cutaway){
             if(!body.vascular)for(auto [id,loss]:body.wounds){
-                f=body.pose[id>>24];
+                f=frame(id>>24);
                 auto p=Human::site(id);
                 rod(p-Y*.002f,p+Y*.002f,.003f,.003f,0x79212a,5);
             }
-            bloodArt::inside(mesh,body.fluid,circulation(),frame,body.vascular);
+            for(auto& pool:body.circuit.trapped){
+                f=frame(pool.part);
+                float r=.0054f*cbrtf(pool.units);
+                oval(pool.at,{r,r*.7f,r},0x680d26);
+            }
         }
         bloodArt::outside(mesh,body.fluid,frame,cutaway);
     }

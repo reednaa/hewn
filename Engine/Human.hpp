@@ -1,6 +1,6 @@
 #pragma once
 #include "PlayerPhysics.hpp"
-#include "BodyBlood.hpp"
+#include "Circulation.hpp"
 
 namespace sw::anatomy {
 
@@ -21,7 +21,8 @@ constexpr Target targets[]={
     {"Left foot",LFoot,{0,-.011f,0}},{"Right foot",RFoot,{0,-.011f,0}},
     {"Spine",Belly,{0,.013f,.064f},true},{"Neck",Neck,{.033f,-.003f,0}},
     {"Left eye",Head,{-.032f,0,-.078f}},{"Right eye",Head,{.032f,0,-.078f}},
-    {"Skull",Head,{.026f,.045f,0}},{"Airway",Neck,{0,-.003f,-.030f}}
+    {"Skull",Head,{.026f,.045f,0}},{"Airway",Neck,{0,-.003f,-.030f}},
+    {"Forearm vein",LFore,{-.018f,.012f,-.034f}}
 };
 constexpr int targetCount=std::size(targets);
 using Pose=std::array<shaping::Frame,Parts>;
@@ -31,6 +32,7 @@ struct Human {
     float orbit=.22f,zoom=1;
     bool vascular=false;
     Blood fluid;
+    Circulation circuit;
     PlayerPhysics physics;
     Eye view{};
     Pose pose{},previous{};
@@ -82,13 +84,17 @@ struct Human {
     }
     float draw()const{return std::min(grip(0),grip(1))*(.35f+.65f*breath);}
     float vision()const{return .5f*(sight(0)+sight(1))*alert();}
-    float leak(bool cavity)const{
+    float leak(bool cavity,Tissue only=Air,int part=-1)const{
         double rate=0;
-        for(int i=0;i<Parts;i++){
+        int first=part<0?0:part,end=part<0?Parts:part+1;
+        for(int i=first;i<end;i++){
             auto& d=lost[i];
-            if(!cavity)rate+=d[Skin]*.00029+d[Muscle]*.000065;
-            if(cavity==(i==Chest||i==Belly||i==Hips))rate+=d[Vessel]*.0018;
-            if(cavity){
+            if(!cavity&&only!=Vessel&&only!=Vein)rate+=d[Skin]*.00029+d[Muscle]*.000065;
+            if(cavity==(i==Chest||i==Belly||i==Hips)){
+                if(only==Air||only==Vessel)rate+=d[Vessel]*.0018;
+                if(only==Air||only==Vein)rate+=d[Vein]*.0012;
+            }
+            if(cavity&&only!=Vessel&&only!=Vein){
                 rate+=d[Liver]*.00015+d[Spleen]*.00017+d[Heart]*.0004;
                 rate+=(d[LeftKidney]+d[RightKidney])*.00010+(d[LeftLung]+d[RightLung])*.00004;
                 rate+=(d[Stomach]+d[Bowel]+d[Bladder])*.000023;
@@ -96,8 +102,6 @@ struct Human {
         }
         return float(rate);
     }
-    int cavityPart=Chest;
-    V3 cavityAt{};
     void openings(){
         fluid.holes.clear();
         for(auto [id,loss]:wounds){
@@ -105,14 +109,11 @@ struct Human {
             V3 p=site(id);
             if(sections()[k].at(p)==Skin)fluid.open(k,p,skinNormal(k,p),loss);
         }
-        float best=0;
         for(auto [id,loss]:wounds){
             int k=id>>24;
             V3 p=site(id);auto kind=sections()[k].at(p);
             if(kind>=Heart||kind==Vessel){
-                fluid.connect(k,p,loss*(kind==Vessel?7.f:.24f));
-                float weight=loss*lost[k][kind];
-                if(weight>best){cavityPart=k;cavityAt=p;best=weight;}
+                fluid.connect(k,p,loss*(kind==Vessel||kind==Vein?7.f:.24f));
             }
         }
         fluid.dirty=false;
@@ -122,8 +123,17 @@ struct Human {
         if(active){
             auto& grid=circulation();
             fluid.init(grid,blood,internal);
-            float spill=leak(false)+.32f*leak(true);
-            fluid.advance(grid,dt,.20f+.80f*pump(),spill,.68f*leak(true),cavityPart,cavityAt,blood);
+            circuit.pump(fluid,dt,pump(),effort,lost);
+            if(!wounds.empty())for(int i=0;i<Parts;i++){
+                auto flow=[&](Circulation::Lane lane,Tissue type){
+                    float cavity=leak(true,type,i);
+                    circuit.spill(fluid,i,lane,leak(false,type,i)+.32f*cavity,.68f*cavity,dt);
+                };
+                flow(Circulation::Arterial,Vessel);
+                flow(Circulation::Venous,Vein);
+                flow(Circulation::Capillary,Muscle);
+            }
+            blood=float(fluid.remaining)/grid.cells.size();
             internal=float(fluid.inside)/grid.cells.size();
         }
         float oxygen=lungs()*pump()*blood;
@@ -201,6 +211,7 @@ struct Human {
     void start(Eye eye,bool trial){
         active=true;practice=inspect=trial;
         fluid.init(circulation(),blood,internal);
+        circuit.init(fluid);
         place(eye);previous=pose;
     }
     struct Passage {
@@ -310,14 +321,14 @@ struct Human {
                     pass.initial=pass.energy=enter(t);
                     if(pass.energy<=0)return pass;
                 }
-                int rank=tissue>=Spinal?5:tissue==Nerve||tissue==Tendon||tissue==Vessel?4:
+                int rank=tissue>=Spinal&&tissue!=Vein?5:tissue==Vein||tissue==Nerve||tissue==Tendon||tissue==Vessel?4:
                          tissue==Bone?3:tissue==Muscle?2:1;
                 if(rank>priority){priority=rank;lastPart=span.part;lastTissue=tissue;}
                 float work=materials[tissue].work,cost=work*(1-paid);
                 float used=std::min(cost,pass.energy);
                 pass.spent[span.part]+=used;
                 pass.center[span.part]+=used*at;
-                if(tissue==Skin)fluid.outDue+=1.35f*used/work;
+                if(tissue==Skin)circuit.channels[Circulation::node(span.part,Circulation::Capillary)].leak+=1.35f*used/work;
                 if(cost>=pass.energy){
                     damage(id,tissue,std::min(1.f,paid+pass.energy/work));
                     pass.energy=0;pass.part=span.part;pass.anchor=at;

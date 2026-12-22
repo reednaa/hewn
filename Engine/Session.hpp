@@ -188,8 +188,8 @@ struct Session {
             renderer.configure(args.width,args.height,args.aa,args.display);
         bool flowing=options.shot=="bleeding"||options.shot=="flow";
         bool collapse=options.shot=="collapse";
-        bool vascular=options.shot=="blood"||options.shot=="flow";
-        if(flowing||collapse||vascular||options.shot=="body"||options.shot=="anatomy"||
+        bool vascular=options.shot=="blood"||options.shot=="flow"||options.shot=="veins";
+        if(flowing||collapse||vascular||options.shot=="crowd"||options.shot=="body"||options.shot=="anatomy"||
            options.shot=="bodyhit"||options.shot=="bodyview"){
             if(options.study||options.scene!=0)throw std::runtime_error("Use the cove for body practice");
             for(int i=1;i<int(std::size(playModes));i++)if(playModes[i].human())slots.mode=i;
@@ -204,6 +204,25 @@ struct Session {
             world.body.vascular=vascular;
             world.body.inside=options.shot=="anatomy"||world.body.vascular;
             if(flowing||world.body.vascular)world.body.target=19;
+            if(options.shot=="veins"){
+                world.body.target=anatomy::targetCount-1;
+                world.body.zoom=.32f;
+            }
+            if(options.shot=="crowd"){
+                // A rendering trial. These poses share undamaged sections
+                // with the player and have no NPC controller or inventory.
+                world.body.orbit=0;
+                for(int row=0;row<5;row++)for(int col=-2;col<=2;col++){
+                    if(!row&&!col)continue;
+                    Eye e=player;
+                    e.p+=player.right()*(col*.92f+.4f*(row%2))-player.forward()*(1.3f*row);
+                    e.p.y=world.floor(e.p.xz)+1.58f;
+                    e.yaw+=.33f*sinf(3.1f*row+1.3f*col);
+                    auto& person=world.figures.emplace_back();
+                    person.active=true;person.inspect=true;
+                    person.stride=.81f*col+row;person.moving=.5f;person.place(e);
+                }
+            }
             if(options.shot=="bodyview"){world.body.inspect=false;player.pitch=-1.24f;}
             if(options.shot=="bodyhit"||flowing||collapse){
                 if(!flowing)world.body.target=collapse?3:20;

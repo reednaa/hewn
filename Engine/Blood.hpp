@@ -122,6 +122,11 @@ struct Blood {
         if(next==Trapped)++inside;
         return best<0?debit:best;
     }
+    void eject(const Opening& h,V3 start,float jet){
+        float travel=std::clamp(simd_distance(start,h.p)/1.55f,.009f,.14f);
+        drops.push_back({h.part,start,(h.p-start)/travel,h.p,h.n,travel,0,jet,serial});
+    }
+    // Isolated test volumes, including the standalone arm, have no heart.
     void advance(const BloodGrid& grid,float dt,float pressure,float external,float cavity,
                  int cavityPart,V3 cavityAt,float& reserve){
         beat=fmodf(beat+dt*1.36f*pressure,1.f);
@@ -147,8 +152,7 @@ struct Blood {
                 V3 start=cell.part==h->part?cell.p:h->feed;
                 // The last segment of the pressure path is the wound tract.
                 float jet=(.38f+.8f*saturate(external*30))*drive*(.46f+pulse());
-                float travel=std::clamp(simd_distance(start,h->p)/1.55f,.009f,.14f);
-                drops.push_back({h->part,start,(h->p-start)/travel,h->p,h->n,travel,0,jet,serial});
+                eject(*h,start,jet);
             }
         }
         if(!remaining)inDue=outDue=0;

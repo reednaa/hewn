@@ -6,6 +6,7 @@
 #include "Visibility.hpp"
 #include "Reflection.hpp"
 #include "FrameUpload.hpp"
+#include "HumanDraw.hpp"
 #include "DebrisCulling.hpp"
 #include "DistantGround.hpp"
 #include "HUD.hpp"
@@ -151,6 +152,7 @@ struct TreeBuffers {
     }
 };
 struct Renderer {
+    HumanDraw humans;
     ValleyDraw valleyDraw;
     id<MTLRenderPipelineState> channelPS=nil;
     id<MTLBuffer> heights=nil,wetCells=nil;
@@ -531,7 +533,7 @@ struct Renderer {
         if(!shadersPath)shadersPath=@"Shaders";
         NSString *code=[NSString stringWithContentsOfFile:[shadersPath stringByAppendingPathComponent:@"World.metal"] encoding:NSUTF8StringEncoding error:&err];
         if(!code)throw std::runtime_error(err.localizedDescription.UTF8String);
-        for(NSString *part in @[@"Pigment.metal",@"Light.metal",@"Weather.metal",@"Meadow.metal",@"Debris.metal",@"Resolve.metal",@"Ink.metal"]){
+        for(NSString *part in @[@"Pigment.metal",@"Light.metal",@"Weather.metal",@"Meadow.metal",@"Debris.metal",@"Resolve.metal",@"Ink.metal",@"Human.metal"]){
             NSString *source=[NSString stringWithContentsOfFile:[shadersPath stringByAppendingPathComponent:part] encoding:NSUTF8StringEncoding error:&err];
             if(!source)throw std::runtime_error(err.localizedDescription.UTF8String);
             NSString *line=[NSString stringWithFormat:@"#include \"%@\"",part];
@@ -551,6 +553,8 @@ struct Renderer {
         if(!bladeIndices)throw std::runtime_error("Meadow index allocation failed");
         skyPS=pipeline(@"full",@"sky");
         surfacePS=pipeline(@"geometry",@"surface");
+        humans.surface=pipeline(@"humanBounds",@"humanPixel");
+        humans.depth=pipeline(@"humanShadow",nil,MTLPixelFormatInvalid);
         channelPS=pipeline(@"waterLevel",nil,MTLPixelFormatInvalid);
         shadowPS=pipeline(@"lightSpace",nil,MTLPixelFormatInvalid);
         localPS=pipeline(@"nearSpace",nil,MTLPixelFormatInvalid);
@@ -586,6 +590,7 @@ struct Renderer {
             if(![device supportsTextureSampleCount:4])throw std::runtime_error("4x MSAA unavailable");
             if(waterPS&&!msTerrainDepth)msTerrainDepth=pipeline(@"geometry",nil,MTLPixelFormatInvalid,true,4);
             if(!msSky)msSky=pipeline(@"full",@"sky",hdr,true,4);
+            if(!humans.msSurface)humans.msSurface=pipeline(@"humanBounds",@"humanPixel",hdr,true,4);
             if(!msSurface)msSurface=pipeline(@"geometry",@"surface",hdr,true,4);
             if(!msMeadow)msMeadow=pipeline(@"meadow",@"surface",hdr,true,4);
             next.msColor=transient(w,h,hdr,true);
@@ -731,6 +736,7 @@ struct Renderer {
         V3 right=u.right.xyz*u.right.w,top=u.top.xyz*u.top.w;
         auto view=mirror?water.view(u.eye.xyz,u.axis.xyz,right,top):Frustum(u.eye.xyz,u.axis.xyz,right,top);
         sceneDraw(e,Pass::Opaque,ms,culling?&view:nullptr,mirror);
+        humans.draw(e,ms);
         [e setRenderPipelineState:ms?msSky:skyPS];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [e endEncoding];
@@ -747,6 +753,9 @@ struct Renderer {
         moving.vertices=upload.moving;
         moving.count=int(w.moving.v.size());
         auto u=uniforms(w,eye,time);
+        Frustum personView(eye.p,u.axis.xyz,u.right.xyz*u.right.w,u.top.xyz*u.top.w);
+        humans.prepare(device,w,upload,culling?&personView:nullptr);
+        if(humans.count)u.observer.w=1;
         if(temporal()){
             if(sequence&&(simd_distance(eye.p,previous.eye.xyz)>1.f||simd_dot(eye.forward(),previous.axis.xyz)<.92f||
                 previous.paint.x!=u.paint.x||previous.paint.y!=u.paint.y))sequence=0;
@@ -792,7 +801,7 @@ struct Renderer {
             debris.prepare(cmd,fragments.vertices,fragments.count,fragments.revision,camera,mirror);
             active.prepare(cmd,moving.vertices,moving.count,0,camera,mirror,&near);
         }
-        if(moving.count){
+        if(moving.count||humans.count){
             auto rp=[MTLRenderPassDescriptor renderPassDescriptor];
             rp.depthAttachment.texture=localShadow;
             rp.depthAttachment.loadAction=MTLLoadActionClear;
@@ -806,6 +815,7 @@ struct Renderer {
             [e setDepthBias:0.00003f slopeScale:1.34f clamp:.0015f];
             if(active.groups)active.draw(e,moving.vertices,2);
             else moving.draw(e);
+            humans.draw(e,false,true);
             [e endEncoding];
         }
         if(!inspect&&water.visible()&&(!w.terrain||wetCount))drawScene(cmd,u,true);

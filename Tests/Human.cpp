@@ -15,6 +15,13 @@ static void conserved(const Human& b){
     assert(int(f.state.size())==total);
     assert(std::count(f.state.begin(),f.state.end(),Blood::Wet)==f.remaining);
     assert(std::count(f.state.begin(),f.state.end(),Blood::Trapped)==f.inside);
+    std::vector<bool> seen(total);
+    int carried=0;
+    for(auto& channel:b.circuit.channels)for(auto id:channel.packets){
+        assert(id<total&&!seen[id]&&f.state[id]==Blood::Wet);
+        seen[id]=true;++carried;
+    }
+    assert(carried==f.remaining);
     int outside=int(f.drops.size());
     for(auto& spot:f.spots){assert(spot.units>0);outside+=spot.units;}
     assert(outside==f.outside()&&outside+f.inside+f.prior+f.remaining==total);
@@ -94,6 +101,27 @@ int main(){
             assert(b.lost[targets[i].part][t]>0);
         for(auto [id,loss]:b.wounds)assert(loss>0&&loss<=1&&sections()[id>>24].at(Human::site(id))!=Air);
     }
+    reset();
+    auto& pump=b.circuit;
+    auto& left=pump.channels[Circulation::Left];
+    auto& aorta=pump.channels[Circulation::node(Chest,Circulation::Arterial)];
+    auto& returning=pump.channels[Circulation::node(Chest,Circulation::Venous)];
+    auto firstPacket=left.packets.front();
+    for(int i=0;i<15;i++)b.advance(1.f/120,false);
+    assert(std::find(aorta.packets.begin(),aorta.packets.end(),firstPacket)!=aorta.packets.end());
+    assert(left.fill()<1&&aorta.pressure>aorta.rest);
+    for(int i=0;i<1050;i++)b.advance(1.f/120,false);
+    assert(pump.beats>10&&pump.returnFlow>2&&pump.output>2&&returning.displacement>0);
+    assert(b.blood==1&&b.fluid.outside()==0);
+    conserved(b);
+    auto rest=pump.rate;
+    b.effort=1;b.advance(1.f/120,false);assert(pump.rate>rest);
+    b.lost[Chest][Heart]=100;
+    for(int i=0;i<1200;i++)b.advance(1.f/120,false);
+    assert(pump.rate==0&&pump.output<.01f&&aorta.pressure<.6f);
+    conserved(b);
+    hit("Forearm vein");
+    assert(b.lost[LFore][Vein]>0);
     hit("Right thigh");
     assert(b.fluid.holes.size()==2&&b.fluid.inside==0);
     assert(simd_dot(b.fluid.holes[0].n,b.fluid.holes[1].n)<0);

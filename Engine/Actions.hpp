@@ -729,7 +729,7 @@ struct Actions {
         auto& mesh=w.moving;
         bow.render(mesh);
         if(w.arm.active&&!striking())gear::forearm(mesh,w.arm);
-        if(w.body.active)anatomy::Figure{mesh,w.body}.draw(striking(),drawingTool());
+        if(w.body.active)anatomy::Figure{mesh,w.body}.moving();
         airborne.draw(mesh);
         float time=w.meadow.clock;
         const auto& inv=w.survival.inv;

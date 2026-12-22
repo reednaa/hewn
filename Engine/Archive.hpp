@@ -525,6 +525,45 @@ struct Archive {
         });
         check(flow.outside()==total);
     }
+    void circulation(anatomy::Human& body){
+        auto& pump=body.circuit;
+        auto& blood=body.fluid;
+        pump.init(blood);
+        // The first BLOD format predates transport. Its wet packet list
+        // still gives a valid starting distribution for the circuit.
+        constexpr int tag=0x50554d50;
+        if constexpr(reading){
+            int next=0;
+            if(cursor+sizeof(int)<=src.size())std::memcpy(&next,src.data()+cursor,sizeof(int));
+            if(next!=tag)return;
+        }
+        expect(tag);expect(1);
+        (*this)(pump.rate,pump.output,pump.returnFlow,pump.beats);
+        check(pump.rate>=0&&pump.rate<5&&pump.output>=0&&pump.returnFlow>=0&&pump.beats>=0);
+        std::vector<uint8_t> seen(blood.state.size());
+        int total=0;
+        for(auto& c:pump.channels){
+            (*this)(c.pressure,c.displacement,c.leak,c.internal);
+            check(c.pressure>=0&&c.displacement>=0&&c.displacement<4096&&c.leak>=0&&c.internal>=0);
+            list(c.packets,blood.remaining-total,[&](uint16_t& id){
+                scalar(id);
+                check(id<seen.size()&&!seen[id]&&blood.state[id]==Blood::Wet);
+                seen[id]=1;++total;
+            });
+        }
+        check(total==blood.remaining);
+        for(auto& e:pump.edges){
+            scalar(e.remainder);
+            check(e.remainder>=0&&e.remainder<1);
+        }
+        total=0;
+        list(pump.trapped,anatomy::Parts,[&](auto& p){
+            (*this)(p.part,p.at,p.units);
+            check(p.part>=0&&p.part<anatomy::Parts&&simd_length(p.at)<.5f&&p.units>0&&p.units<=blood.inside);
+            total+=p.units;
+        });
+        check(total==blood.inside);
+    }
     void physiology(World& w){
         int tag=0;
         if constexpr(reading){
@@ -538,6 +577,7 @@ struct Archive {
             auto& b=w.body;
             blood(b.fluid,anatomy::circulation(),anatomy::Parts,b.blood,b.internal);
             if constexpr(reading)b.openings();
+            circulation(b);
             bool fitted=!b.physics.segments.empty();
             (*this)(b.vascular,fitted,b.physics.falling);
             check(!b.physics.falling||fitted);

@@ -10,6 +10,7 @@ namespace sw {
 // Serial captures use one slot. Interactive play can overlap three frames.
 struct FrameUpload {
     id<MTLCommandBuffer> submitted=nil;
+    id<MTLBuffer> people=nil;
     id<MTLBuffer> moving=nil,poses=nil,supports=nil,anchors=nil;
     int grassRevision=-1,cuts=-1,bedRevision=-1,structureRevision=-1;
     std::array<int,Bed::across*Bed::down> patches{};

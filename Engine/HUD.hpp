@@ -232,7 +232,7 @@ struct HUD : PanelArt {
         };
         offset=top;
         bevel({24,30,258,full?388.f:220.f},7,night,.94f);
-        label(44,62,full?(b.inside&&b.vascular?"Blood volume":"The living body"):b.status(),23,cream,Book);
+        label(44,62,full?(b.inside&&b.vascular?"Circulation":"The living body"):b.status(),23,cream,Book);
         if(full){
             label(44,89,b.status(),16,b.wounds.empty()?mint:coral);
             line(44,105,217,1,slate);
@@ -292,6 +292,20 @@ struct HUD : PanelArt {
             label(19,full?329:133,"R   Fire arrow",17,gold);
             label(241,full?329:133,std::to_string(w.survival.inv.count(Item::Arrow))+" left",16,cream,Mono,1);
         }else label(19,329,"Move mouse to rotate",16,mint);
+        if(full&&b.inside&&b.vascular){
+            auto decimal=[](float value){
+                int v=int(lroundf(value*10));
+                return std::to_string(v/10)+"."+std::to_string(v%10)+" L/min";
+            };
+            bevel({0,366,261,131},7,night,.94f);
+            label(19,394,"Heartbeat",16,cream);
+            label(241,394,std::to_string(int(lroundf(b.circuit.rate*60)))+" bpm",15,gold,Mono,1);
+            label(19,425,"Arterial flow",16,coral);
+            label(241,425,decimal(b.circuit.output),15,cream,Mono,1);
+            label(19,454,"Venous return",16,0xb1afff);
+            label(241,454,decimal(b.circuit.returnFlow),15,cream,Mono,1);
+            label(19,480,"2 mm voxels",14,muted);
+        }
         offset={};
         if(full){
             auto e=b.camera();V3 d=b.mark()-e.p;

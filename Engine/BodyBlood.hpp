@@ -3,8 +3,9 @@
 
 namespace sw::anatomy {
 
-// Voxelize the supply vessels and their smaller branches in local space.
-// The same cell list drives the cutaway and the volume available to leak.
+// Keep the original packet IDs for saves and the initial regional volumes.
+// HumanVoxels renders at the tissue pitch. After initialization, the circuit
+// tracks each packet's current location independently of this seed layout.
 inline const BloodGrid& circulation(){
     static const BloodGrid layout=[]{
         BloodGrid g(.011f);

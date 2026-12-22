@@ -35,11 +35,11 @@ steps to leave a trail. Compare the two loss counters with a fresh lung shot.
 
 | Control | What happens |
 | --- | --- |
-| **J / K** | Cycle 32 points on the body. The gold ring and the cross-section follow the chosen point. Left and right refer to the player. |
+| **J / K** | Cycle 33 points on the body, including a forearm vein. The gold ring and the cross-section follow the chosen point. Left and right refer to the player. |
 | **R** | Launch one of your arrows from the indicated side. The shot is aimed when fired. Moving can make it miss. |
 | **Esc**, then **Shift+click** | Shoot through the point you click from the current viewing angle. Try a gap between an arm and the ribs. Click without Shift to capture the mouse again. |
 | **M** | Show the skeleton, organs and major vessels. Press again to return to clothing. |
-| **Shift+M** | Show every blood voxel. Press again to return to clothing. The simulation keeps running as you switch views. |
+| **Shift+M** | Show circulation through the arteries, tissue beds and veins. Press again to return to clothing. The simulation keeps running as you switch views. |
 | **Q** | Switch between orbiting the body and first-person play. With the mouse captured, move it horizontally in inspection to rotate. Scroll to zoom toward the selected site. |
 | **E** | Recover a lodged arrow in inspection. Tissue damage remains. |
 | Hold left click | Try drawing the bow. Release to shoot or right-click to lower it. |
@@ -66,13 +66,20 @@ show damage near that plane. Wounds elsewhere stay with their original region.
 
 ### Following one shot
 
-![Blood voxels in the player, with a stream emerging from the right thigh](Trials/Body/Blood.png)
+![Arterial flow and venous return with the right thigh selected](Trials/Body/Blood.png)
 
-[The circulation](Engine/BodyBlood.hpp) starts with 7,507 equal-volume cells
-on an 11 mm grid across all 17 regions. The pulse, pump strength and remaining
-supply control the [flow](Engine/Blood.hpp). Blood drains from nearby cells
-first. The pump can refill a branch by drawing from the shared supply.
-The game uses a five-litre scale for the readout.
+[The circulation](Engine/Circulation.hpp) moves 7,507 equal-volume packets
+through two pumping chambers, the lungs and 17 regions of the body. Pressure
+differences drive flow. A wound drains the local supply, and vessel damage
+restricts onward flow. The game uses a five-litre scale for the readout.
+Red indicates arterial flow and violet indicates venous return. The bands
+move with the volume transported. **Shift+M** shows rates for both sides.
+
+[The renderer](Engine/HumanVoxels.hpp) samples the body and vessels at 2 mm.
+The packet count determines fluid volume independently of the render grid.
+[Metal](Shaders/Human.metal) skips empty blocks and stops at the first visible
+cell. People with matching body sections share those blocks. Movement updates
+the pose of each section. Wounds change only the affected sections.
 
 [The renderer](Engine/BloodArt.hpp) cuts the skin and clothing where the
 arrow breaks the outer layer. Blood in the wound travels with the moving
@@ -82,7 +89,7 @@ where they strike the world. **Escaped** counts only cells that have reached
 the exterior. **Internal loss** counts blood trapped inside the body. Both
 come out of the same reserve.
 
-![Blood runs down the leg and collects on the path after the same shot](Trials/Body/Flow.png)
+![Blood runs down the leg and collects on the path after a thigh shot](Trials/Body/Flow.png)
 
 [Player physics](Engine/PlayerPhysics.hpp) transfers the arrow's lost momentum
 to the regions it crossed. An off-centre hit turns the struck section. The
@@ -94,7 +101,7 @@ arrows, punctures and the blood inside the player follow the same frames.
 
 ![The player after a fall, with the shaft still attached to the chest](Trials/Body/Collapse.png)
 
-This is a gameplay model. Circulation uses a shared pressure estimate,
+This is a gameplay model. Circulation uses regional pressure estimates,
 limb contact uses simplified shapes and the joints have approximate limits.
 Individual bone fragments, treatment, healing and NPC opponents remain
 future work.
@@ -104,7 +111,9 @@ For reproducible Metal captures use `./build/hewn --shot anatomy --size 1440x900
 --aa msaa --hud --png build/Anatomy.png`. Other captures use `body`, `bodyhit`
 and `bodyview` for the clothed figure, knee shot and first-person view. Use
 `blood` for the intact supply, `flow` and `bleeding` for the two views of the
-same thigh shot, and `collapse` for the landing.
+same thigh shot, and `collapse` for the landing. Use `veins` for a close view of
+the forearm or `crowd` to draw 25 people. The extra 24 are poses for the
+rendering trial and have no NPC behaviour.
 
 ## References to start with
 

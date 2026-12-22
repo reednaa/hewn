@@ -48,6 +48,7 @@ struct World : Landscape {
     Storage storage;
     Forearm arm;
     anatomy::Human body;
+    std::vector<anatomy::Human> figures; // Additional poses in the crowd trial.
     Actions actions;
     work::Notebook notebook;
     int structureRevision=0;

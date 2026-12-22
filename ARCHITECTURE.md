@@ -15,7 +15,7 @@ Long unbroken lengths of wood have an implicit grain profile. A cross section ga
 | Trunk, limbs, shoots | `TreeParts.hpp`, `WoodGrid.hpp` | Keep tree identity, limb lineage, original grain coordinates, geometry and damaged bonds across cuts. |
 | Rock and worked stone | `StoneDamage.hpp`, `EdgeWear.hpp` | A scar retains the source, removed addresses and residual work. A remounted edge retains its loss of reach and sharpness. |
 | Player | `Human.hpp`, `PlayerPhysics.hpp` | Store damage in moving section frames. Transfer the momentum lost in tissue to the corresponding rigid bodies. Keep the same frames for collision, rendering and lodged arrows. |
-| Blood | `BodyBlood.hpp`, `Blood.hpp` | Each cell belongs to the circulating supply, internal loss, a moving drop or a settled deposit. The [body tests](Tests/Human.cpp) check the totals and replay across saves. |
+| Blood | `Circulation.hpp`, `Blood.hpp` | Each packet belongs to the circulating supply, internal loss, a moving drop or a settled deposit. The [body tests](Tests/Human.cpp) check the totals and replay across saves. |
 | Released material | `WoodDebris.hpp`, `Forest.hpp` | Account for the stump, every free body, chips and torn foliage. Preserve source and mass during flight and rest. |
 | Soil | `Matter.hpp`, `Bed.hpp` | Store source intervals through excavation, deposition and settling. Match bed, tool, airborne and boundary totals. |
 | Grass and flowers | `GrassPose.hpp`, `Meadow.hpp`, `Blossoms.hpp` | Root, bent pose, cut intervals and the flower head stay associated with the same stem through cutting, landing and further strikes. |

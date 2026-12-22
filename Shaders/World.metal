@@ -214,8 +214,7 @@ float3 haze(float3 color,float3 v,float d,constant U& u){
     return mix(color,mist,fog);
 }
 #include "Pigment.metal"
-fragment float4 surface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
-                        depth2d<float> fine [[texture(6)]]){
+float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> local,depth2d<float> fine){
     float3 v=i.p-u.eye.xyz;
     float d=length(v);
     v/=d;
@@ -310,6 +309,11 @@ fragment float4 surface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<
     color=haze(color,v,d,u);
     return float4(color,1);
 }
+fragment float4 surface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
+                        depth2d<float> fine [[texture(6)]]){
+    return shadeSurface(i,u,shadow,local,fine);
+}
+#include "Human.metal"
 float3 water(float3 scene,float3 p,float3 ray,float thickness,float2 uv,constant U& u,
              depth2d<float> shadow,texture2d<float> reflected,depth2d<float> fine){
     float time=u.eye.w;

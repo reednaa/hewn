@@ -68,22 +68,6 @@ inline void puncture(Mesh& mesh,size_t first,const shaping::Frame& frame,const B
 }
 
 template<class FrameAt>
-inline void inside(Mesh& mesh,const Blood& flow,const BloodGrid& grid,FrameAt frame,bool all){
-    for(size_t i=0;i<grid.cells.size();i++){
-        auto& c=grid.cells[i];
-        auto state=flow.state.empty()?uint8_t(Blood::Wet):flow.state[i];
-        if(state==Blood::Released||(!all&&!c.trunk&&state!=Blood::Trapped))continue;
-        auto& f=frame(c.part);
-        float phase=flow.beat-.44f*(.5f-c.p.y)-.03f*c.part;
-        float pulse=sq(saturate(1-fabsf(phase-roundf(phase))*5));
-        C color=state==Blood::Trapped?0x680d26:
-            mixColor(c.trunk?0xed1d2d:0xa60f24,c.trunk?0xff7441:0xf03939,.82f*pulse+.14f*Blood::random(i));
-        float r=grid.pitch*(c.trunk?.50f:.41f)*(1+.12f*pulse);
-        mesh.box(f.point(c.p),f.x*r,f.y*r,f.z*r,color,Loose);
-    }
-}
-
-template<class FrameAt>
 inline void outside(Mesh& mesh,const Blood& flow,FrameAt frame,bool cutaway){
     for(auto& d:flow.drops){
         if(d.travel>0){
