@@ -44,6 +44,7 @@ struct Blood {
         V3 p,v,mouth,normal;
         float travel,age,jet;
         uint32_t seed;
+        bool film=false;
     };
     struct Spot {V3 p;int units;};
     std::vector<Opening> holes;
@@ -175,14 +176,19 @@ struct Blood {
                 V3 velocity=(mouth-frame(d.part,true).point(d.mouth))/dt;
                 velocity*=std::min(1.f,3.f/std::max(.01f,simd_length(velocity)));
                 V3 spread={random(d.seed+17),random(d.seed+953),random(d.seed+7331)};
-                d.v=velocity+normal*d.jet*(.44f+random(d.seed+491))+(spread-.5f)*.41f;
+                // Surface tension retains slower cells. Faster ones leave
+                // in a narrow stream with a few scattered drops at the rim.
+                d.film=random(d.seed+881)<.38f;
+                float scatter=random(d.seed+183)<.75f?.12f:.53f;
+                float speed=d.film?0.f:d.jet*(.67f+.50f*random(d.seed+491));
+                d.v=velocity+normal*speed+(spread-.5f)*(d.film?.10f:scatter);
                 d.p=mouth+normal*.006f;
                 d.travel=0;
             }
             d.age+=dt;
             d.v=(d.v-9.81f*dt*Y)*(1-.30f*dt);
             V3 next=d.p+dt*d.v,hit;
-            contact(next,d.v);
+            contact(next,d);
             if(sweepContact(w,d.p,next,hit)!=Impact::Flight){
                 settle(w,hit,d.seed);
                 d=drops.back();drops.pop_back();

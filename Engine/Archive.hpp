@@ -497,6 +497,59 @@ struct Archive {
             }
         }else for(auto [id,damage]:arm.cuts)(*this)(id,damage);
     }
+    void blood(Blood& flow,const BloodGrid& grid,int parts,float reserve,float cavity){
+        expect(0x424c4f44);expect(1); // BLOD
+        int count=int(grid.cells.size());
+        if constexpr(!reading)flow.init(grid,reserve,cavity);
+        (*this)(flow.outDue,flow.inDue,flow.beat,flow.prior,flow.serial);
+        check(flow.outDue>=0&&flow.outDue<50000&&flow.inDue>=0&&flow.inDue<1&&flow.beat>=0&&flow.beat<1);
+        list(flow.state,count,[&](uint8_t& s){scalar(s);check(s<=Blood::Trapped);});
+        check(int(flow.state.size())==count);
+        if constexpr(reading){
+            flow.remaining=int(std::count(flow.state.begin(),flow.state.end(),Blood::Wet));
+            flow.inside=int(std::count(flow.state.begin(),flow.state.end(),Blood::Trapped));
+        }
+        check(fabsf(flow.remaining-reserve*count)<.51f&&fabsf(flow.inside-cavity*count)<.51f);
+        check(flow.prior>=0&&flow.prior<=count&&flow.outside()>=0);
+        list(flow.drops,count,[&](Blood::Drop& d){
+            (*this)(d.part,d.p,d.v,d.mouth,d.normal,d.travel,d.age,d.jet,d.seed,d.film);
+            check(d.part>=0&&d.part<parts&&d.travel>=0&&d.travel<.2f&&d.age>=0&&d.jet>=0&&d.jet<=6);
+            check(simd_length(d.p)<1000&&simd_length(d.v)<200&&simd_length(d.mouth)<.5f);
+            check(fabsf(simd_length(d.normal)-1)<.005f);
+        });
+        int total=int(flow.drops.size());
+        list(flow.spots,count,[&](Blood::Spot& s){
+            (*this)(s.p,s.units);
+            check(simd_length(s.p)<1000&&s.units>0&&s.units<=count);
+            total+=s.units;check(total<=count);
+        });
+        check(flow.outside()==total);
+    }
+    void physiology(World& w){
+        int tag=0;
+        if constexpr(reading){
+            if(cursor+sizeof(tag)<=src.size())std::memcpy(&tag,src.data()+cursor,sizeof(tag));
+            if(tag!=0x424c4f44)return;
+        }
+        if(w.arm.active){
+            blood(w.arm.fluid,Forearm::grid(),1,w.arm.blood,0);
+            if constexpr(reading)w.arm.openings();
+        }else{
+            auto& b=w.body;
+            blood(b.fluid,anatomy::circulation(),anatomy::Parts,b.blood,b.internal);
+            if constexpr(reading)b.openings();
+            bool fitted=!b.physics.segments.empty();
+            (*this)(b.vascular,fitted,b.physics.falling);
+            check(!b.physics.falling||fitted);
+            if constexpr(reading)if(fitted)b.physics.fit();
+            for(auto& part:b.physics.segments){
+                pose(part.offset);
+                auto& m=part.motion;
+                (*this)(m.velocity,m.omega,m.quiet);
+                check(simd_length(part.offset.origin)<(b.physics.falling?1.f:.051f)&&simd_length(m.omega)<1000&&simd_length(m.velocity)<250);
+            }
+        }
+    }
     void human(anatomy::Human& body){
         using namespace anatomy;
         expect(0x424f4459);expect(1);
@@ -833,6 +886,7 @@ struct Archive {
             if(cursor+sizeof(tag)<=src.size())std::memcpy(&tag,src.data()+cursor,sizeof(tag));
             if(tag==0x424f4459){check(!w.arm.active);human(w.body);}
         }else if(w.body.active)human(w.body);
+        if(w.body.active||w.arm.active)physiology(w);
         soil(w);if(generated)water(w);minerals(w);meadow(w);life(w);motion(w);pockets(w);projects(w.industry);homesite(w.home);
         if constexpr(reading)if(version<15)migratePacks(w,eye);
         expect(0x53574245);

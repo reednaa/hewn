@@ -1,6 +1,7 @@
 #pragma once
 #include "Anatomy.hpp"
 #include "TimberDynamics.hpp"
+#include <stdexcept>
 
 namespace sw::anatomy {
 
@@ -16,6 +17,11 @@ struct PlayerPhysics {
     static constexpr int parent[Parts]={Neck,Chest,Belly,Hips,-1,Chest,Chest,LArm,RArm,
                                         LFore,RFore,Hips,Hips,LThigh,RThigh,LCalf,RCalf};
     std::vector<Segment> segments;
+    bool falling=false;
+    static shaping::Frame relative(const shaping::Frame& base,const shaping::Frame& f){
+        auto local=[&](V3 v){return V3{simd_dot(base.x,v),simd_dot(base.y,v),simd_dot(base.z,v)};};
+        return {local(f.origin-base.origin),local(f.x),local(f.y),local(f.z)};
+    }
     static Mesh envelope(const Section& section){
         Mesh shape;
         auto point=[](Ring r,int i){
@@ -45,9 +51,62 @@ struct PlayerPhysics {
         fit();
         segments[part].motion.receiveStrike(pose,pose.point(local),impulse,work,speed);
     }
+    // A joint is specified in child coordinates. On loss of muscle
+    // control, record the same point and rest orientation in its parent.
+    static V3 attachment(int part){
+        if(part>=LFoot)return {0,.040f,.065f};
+        if(part>=LThigh)return Y*.195f;
+        if(part>=LHand)return Y*.046f;
+        if(part>=LArm)return Y*.141f;
+        return -Y*(part==Head?.078f:part==Neck?.051f:part==Chest?.124f:.093f);
+    }
+    using Frames=std::array<shaping::Frame,Parts>;
+    static float response(const TimberDynamics& m,const shaping::Frame& f,V3 at,V3 axis){
+        V3 moment=cross(at-m.center(f),axis);
+        return 1.f/m.mass+simd_dot(moment,m.inverseInertia(f,moment));
+    }
     template<class W>
-    void step(const W& w,std::array<shaping::Frame,Parts>& pose,float dt){
-        if(segments.empty())return;
+    void fall(const W& w,Frames& pose,float dt){
+        if(!falling){
+            for(int i=0;i<Parts;i++)if(parent[i]>=0)
+                segments[i].offset=relative(pose[parent[i]],pose[i]);
+            falling=true;
+        }
+        // Passive joint resistance. Equal and opposite angular impulses
+        // let the whole figure turn freely while limiting relative spin.
+        for(int i=0;i<Parts;i++){
+            int j=parent[i];if(j<0)continue;
+            auto& a=segments[i].motion;auto& b=segments[j].motion;
+            auto& f=pose[i];auto& g=pose[j];
+            auto rest=shaping::combined(g,segments[i].offset);
+            V3 bend=(cross(f.x,rest.x)+cross(f.y,rest.y)+cross(f.z,rest.z))*.5f;
+            V3 delta=bend*(i<=Belly?290.f:78.f)+(b.omega-a.omega)*14.f;
+            for(V3 axis:{X,Y,Z}){
+                V3 ra=a.inverseInertia(f,axis),rb=b.inverseInertia(g,axis);
+                float impulse=dt*simd_dot(delta,axis)/simd_dot(ra+rb,axis);
+                a.omega+=ra*impulse;b.omega-=rb*impulse;
+            }
+        }
+        // Sequential impulses at the two joint sockets. World contact
+        // from the preceding substep propagates up the chain.
+        for(int pass=0;pass<6;pass++)for(int k=0;k<Parts;k++){
+            int i=pass%2?k:Parts-1-k,j=parent[i];if(j<0)continue;
+            auto& a=segments[i].motion;auto& b=segments[j].motion;
+            auto& f=pose[i];auto& g=pose[j];
+            V3 p=f.point(attachment(i)),q=g.point(segments[i].offset.point(attachment(i)));
+            V3 bias=(q-p)*(.26f/dt);
+            for(V3 axis:{X,Y,Z}){
+                V3 change=bias+b.velocityAt(g,q)-a.velocityAt(f,p);
+                V3 impulse=axis*(simd_dot(change,axis)/(response(a,f,p,axis)+response(b,g,q,axis)));
+                a.impulse(f,p,impulse);b.impulse(g,q,-impulse);
+            }
+        }
+        for(int i=0;i<Parts;i++)segments[i].motion.step(w,pose[i],dt);
+    }
+    template<class W>
+    void step(const W& w,Frames& pose,float dt,bool limp){
+        if(segments.empty()||dt<=0)return;
+        if(limp||falling){fall(w,pose,dt);return;}
         auto goal=pose;
         for(int i=0;i<Parts;i++)pose[i]=shaping::combined(goal[i],segments[i].offset);
         // Drive the two copies of each joint toward the same displacement.
@@ -56,17 +115,13 @@ struct PlayerPhysics {
         for(int i=0;i<Parts;i++){
             int j=parent[i];if(j<0)continue;
             auto& a=segments[i].motion;auto& b=segments[j].motion;
-            V3 joint=(goal[i].origin+goal[j].origin)*.5f;
+            V3 joint=goal[i].point(attachment(i));
             V3 p=pose[i].point(shaping::inversePoint(goal[i],joint));
             V3 q=pose[j].point(shaping::inversePoint(goal[j],joint));
             V3 force=(q-p)*6400.f+(b.velocityAt(pose[j],q)-a.velocityAt(pose[i],p))*85.f;
             if(simd_length_squared(force)<1.e-8f)continue;
             V3 axis=unit(force);
-            auto response=[&](const auto& m,auto f,V3 at){
-                V3 moment=cross(at-m.center(f),axis);
-                return 1.f/m.mass+simd_dot(moment,m.inverseInertia(f,moment));
-            };
-            V3 impulse=force*(dt/(response(a,pose[i],p)+response(b,pose[j],q)));
+            V3 impulse=force*(dt/(response(a,pose[i],p,axis)+response(b,pose[j],q,axis)));
             a.impulse(pose[i],p,impulse);b.impulse(pose[j],q,-impulse);
         }
         for(int i=0;i<Parts;i++){
@@ -80,13 +135,16 @@ struct PlayerPhysics {
             }
             // The pose controller supports the weight. The shared solver
             // integrates free spin, gravity, world contact and friction.
-            m.velocity+=dt*(Y*9.81f+delta*1010.f-m.velocity*25.f);
+            // Split the support impulse around the solver's ballistic
+            // drift, so a stationary section gains no vertical velocity.
+            V3 support=Y*(.5f*9.81f*dt);
+            m.velocity+=support+dt*(delta*1010.f-m.velocity*25.f);
             m.omega+=dt*(torque*790.f-m.omega*21.f);
             m.step(w,f,dt);
+            m.velocity+=support;
             V3 slide=f.origin-g.origin;
             f.origin=g.origin+slide*std::min(1.f,.050f/std::max(.001f,simd_length(slide)));
-            auto local=[&](V3 v){return V3{simd_dot(g.x,v),simd_dot(g.y,v),simd_dot(g.z,v)};};
-            s.offset={local(f.origin-g.origin),local(f.x),local(f.y),local(f.z)};
+            s.offset=relative(g,f);
         }
     }
 };

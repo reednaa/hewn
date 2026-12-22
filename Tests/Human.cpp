@@ -9,6 +9,17 @@ static int choose(const char* label){
     for(int i=0;i<targetCount;i++)if(std::string_view(label)==targets[i].label)return i;
     assert(false);return -1;
 }
+static void conserved(const Human& b){
+    auto& f=b.fluid;
+    int total=int(circulation().cells.size());
+    assert(int(f.state.size())==total);
+    assert(std::count(f.state.begin(),f.state.end(),Blood::Wet)==f.remaining);
+    assert(std::count(f.state.begin(),f.state.end(),Blood::Trapped)==f.inside);
+    int outside=int(f.drops.size());
+    for(auto& spot:f.spots){assert(spot.units>0);outside+=spot.units;}
+    assert(outside==f.outside()&&outside+f.inside+f.prior+f.remaining==total);
+    assert(fabsf(b.blood-float(f.remaining)/total)<1.e-6f);
+}
 static void frames(World& w,Eye e,int count){
     for(int i=0;i<count;i++)w.step(e,1./120.);
 }
@@ -25,9 +36,13 @@ int main(){
     auto& bow=a.bow;
     auto& inv=w.survival.inv;
     assert(b.practice&&b.inspect&&b.active&&!w.arm.active&&inv.count(Item::Arrow)==3);
+    conserved(b);
+    assert(b.fluid.remaining>1000&&b.fluid.holes.empty()&&b.physics.segments.empty());
+    for(auto& cell:circulation().cells)assert(sections()[cell.part].at(cell.p)!=Air);
     auto healthy=b;
     auto reset=[&]{
         for(auto& s:bow.shafts)assert(inv.put(s.object));
+        for(auto& arrow:bow.outside)assert(inv.put(arrow));
         bow=Archery{};b=healthy;
         assert(inv.count(Item::Arrow)==3);
     };
@@ -43,14 +58,39 @@ int main(){
         printf("  %-17s   %-13s   %.0f%% draw   %.0f%% pace\n",t.label,materials[b.lastTissue].name,b.draw()*100,b.pace()*100);
         auto& injury=b.lost[t.part];
         assert(injury[Skin]>0);
+        assert(!b.fluid.holes.empty()&&b.fluid.outside()>0);
+        assert(b.physics.segments.size()==Parts);
+        conserved(b);
         for(int t=Brain;t<Tissues;t++)if(std::string_view(materials[t].name)==targets[i].label)
             assert(b.lost[targets[i].part][t]>0);
         for(auto [id,loss]:b.wounds)assert(loss>0&&loss<=1&&sections()[id>>24].at(Human::site(id))!=Air);
     }
+    hit("Right thigh");
+    assert(b.fluid.holes.size()==2&&b.fluid.inside==0);
+    assert(simd_dot(b.fluid.holes[0].n,b.fluid.holes[1].n)<0);
+    auto& struck=b.physics.segments[RThigh];
+    assert(simd_length(struck.motion.omega)>.001f&&simd_length(struck.offset.origin)>.00001f);
+    // Observe the same finite cells in transit, in runoff, in flight and at rest.
+    bool local=false,film=false,detached=false;
+    for(int i=0;i<160;i++){
+        bow.step(w,1.f/120,e);
+        for(auto& d:b.fluid.drops){
+            assert(d.part==RThigh);
+            local|=d.travel>0;
+            film|=d.film;
+            detached|=d.travel==0&&!d.film&&d.v.y<-.5f;
+        }
+    }
+    assert(local&&film&&detached&&!b.fluid.spots.empty());
+    auto& first=b.fluid.spots.front().p;
+    assert(fabsf(first.y-w.ground(first.x,first.z))<.001f);
+    conserved(b);
     hit("Left lung");
     assert(b.lungs()<.8f&&b.lost[Chest][RightLung]==0);
     for(int i=0;i<600;i++)b.advance(1.f/120,true);
     assert(b.breath<.8f&&b.draw()<.9f&&b.internal>0);
+    assert(b.fluid.inside>0&&b.fluid.outside()>0);
+    conserved(b);
     hit("Heart");assert(b.pump()<.3f&&b.draw()==0&&b.pace()==0);
     hit("Liver");assert(b.lost[Belly][Liver]>0&&b.leak(true)>b.leak(false));
     hit("Left kidney");assert(b.lost[Belly][LeftKidney]>0&&b.lost[Belly][RightKidney]==0);
@@ -82,16 +122,26 @@ int main(){
     auto turn=e;turn.yaw+=1.1f;
     frames(w,turn,16);
     assert(simd_distance(old,s.point)>.04f&&simd_distance(s.point,b.pose[s.part].point(s.anchor))<.00001f);
-    b.inside=true;
+    assert(b.fluid.holes.size()==1);
+    b.inside=b.vascular=true;
     auto data=archive::capture(w,turn,2);
     auto other=std::make_unique<World>();other->build();
     Eye restored;float time=0;
     archive::resume(*other,restored,time,data);
     assert(archive::capture(*other,restored,time)==data);
-    assert(other->body.inside&&other->body.wounds==b.wounds&&other->body.pace()==b.pace());
+    assert(other->body.inside&&other->body.vascular&&other->body.wounds==b.wounds&&other->body.pace()==b.pace());
     frames(*other,e,24);frames(w,e,24);
     assert(archive::capture(*other,e,3)==archive::capture(w,e,3));
     assert(a.interact(w,e)&&inv.find(arrow->id)==arrow&&bow.shafts.empty()&&b.leg(0)<.5f);
+    for(int i=0;i<160;i++)bow.step(w,1.f/120,e);
+    assert(!b.fluid.spots.empty());
+    conserved(b);
+    auto pooled=archive::capture(w,e,5);
+    other=std::make_unique<World>();other->build();
+    archive::resume(*other,restored,time,pooled);
+    assert(archive::capture(*other,restored,time)==pooled);
+    frames(*other,e,15);frames(w,e,15);
+    assert(archive::capture(*other,e,6)==archive::capture(w,e,6));
     reset();b.inspect=false;
     assert(a.use(w,e));frames(w,e,110);assert(bow.draw==1);
     a.releaseUse(w,e);frames(w,e,5);assert(b.wounds.empty());
@@ -104,5 +154,5 @@ int main(){
     assert(miss.initial==0&&b.wounds.empty());
     auto stop=through(chest.point({.083f,.030f,0}),8);
     assert(stop.part==Chest&&b.lost[Chest][RightLung]==0&&b.lost[Chest][Bone]>0);
-    puts("  Bodies, grip, gait, organs, cover from ribs, recovery and archive replay passed.");
+    puts("  Impact physics, blood conservation, runoff, grip, gait, organs, recovery and replay passed.");
 }

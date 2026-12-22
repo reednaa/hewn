@@ -1,7 +1,8 @@
 # A body for the player
 
-*The native [Draw Hand practice](#first-native-trial) simulates the right
-forearm. The rest of the body and the encounters below are design proposals.*
+*Play [The Living Body](#the-living-body) for the whole character, or use
+[The Draw Hand](#first-native-trial) to compare six forearm shots. The encounters
+with other creatures are design proposals.*
 
 **Can I still draw my bow?** An arrow grazes the arm that pulls the string.
 There's blood on the sleeve, but the next shot feels right. Replay the shot
@@ -17,6 +18,59 @@ cross-section and coefficients are fictional, in game units. This is a design
 experiment separate from the native simulation.
 
 [![The arrow crosses two tendon bundles and lodges in muscle. The draw hand loses its grip while the blood supply is still full.](Trials/Body/Forearm.png)](Trials/Body/Forearm.html)
+
+## The Living Body
+
+Run `make body` on a Mac or choose **Practice → The Living Body**. This starts
+a separate cove with a bow and three arrows. In normal Survival, look down at
+your own legs or press **Q** to inspect your character outside building mode.
+Incoming test shots are confined to practice.
+
+![The clothed archer, the live cross-section through the chest and the five measures of performance](Trials/Body/Player.png)
+
+| Control | What happens |
+| --- | --- |
+| **J / K** | Cycle 32 points on the body. The gold ring and the cross-section follow the chosen point. Left and right refer to the player. |
+| **R** | Launch one of your arrows from the indicated side. The shot is aimed when fired. Moving can make it miss. |
+| **Esc**, then **Shift+click** | Shoot through the point you click from the current viewing angle. Try a gap between an arm and the ribs. Click without Shift to capture the mouse again. |
+| **M** | Show the skeleton, organs and major tissue paths, or return to clothing. |
+| **Q** | Switch between orbiting the body and first-person play. With the mouse captured, move it horizontally in inspection to rotate. Scroll to zoom toward the selected site. |
+| **E** | Recover a lodged arrow in inspection. Tissue damage remains. |
+| Hold left click | Try drawing the bow. Release to shoot or right-click to lower it. |
+| **W A S D**, **Space** | Walk or jump. Compare the two legs after a knee hit. |
+| **Shift+R** | Confirm a fresh trial. **F5** and **F9** save and restore this practice separately. |
+
+![Anatomy view of the same player with the left lung selected](Trials/Body/Anatomy.png)
+
+Try three fresh starts. Hit the **left knee** and try running and jumping.
+Hit the **right tendon** and attempt another draw. Then hit the **left lung**.
+Wait a few seconds and compare breathing while standing still and walking.
+Try an eye shot in first person to see the loss of peripheral vision on that side.
+
+![An arrow lodged in the left knee reduces stride while both hands retain their grip](Trials/Body/Knee.png)
+
+[Anatomy](Engine/Anatomy.hpp) defines 17 moving regions with tapered
+cross-sections. The simulation samples skin, fat, muscle, tendons, nerves,
+vessels, bones, both eyes, the brain and cord, airway, lungs, heart, abdominal
+organs and bladder. [Human](Engine/Human.hpp) tracks 2 mm material sites and
+damaged fibres in local space. The [renderer](Engine/HumanArt.hpp) uses
+those same frames. Motion, cover, mass and remaining energy decide the outcome.
+The selected target supplies a launch direction. The dark marks in the slice
+show damage near that plane. Wounds elsewhere stay with their original region.
+
+Blood leaves a shared circulating reserve through external and internal leaks.
+The pump, remaining blood and lung capacity limit effort. Each hand contributes
+separately to a draw, and damage along either leg limits movement. These
+coefficients are fictional game tuning. Anatomy uses simplified volumes,
+paired long bones and a partial rib cage. Finger curls, clothing and facial
+detail are visual approximations. The model has no fracture displacement,
+organ-specific digestion, healing, treatment, vascular fluid solver, world blood
+trails, death sequence or NPC opponents yet.
+
+Run `make build/test-Human && ./build/test-Human` for [the body tests](Tests/Human.cpp).
+For reproducible Metal captures use `./build/hewn --shot anatomy --size 1440x900
+--aa msaa --hud --png build/Anatomy.png`. Other captures use `body`, `bodyhit`
+and `bodyview` for the clothed figure, knee shot and first-person view.
 
 ## References to start with
 
@@ -148,13 +202,13 @@ the moving [forearm](Engine/Forearm.hpp) at the 120 Hz action step. Local
 tissue. The weakest section along a fibre limits its contribution. The
 remaining grip caps the real bow draw, which changes the outgoing arrow's
 speed. A lodged shaft follows its local attachment until recovered.
-Only worlds with an active arm write the version 14 [archive](Engine/Archive.hpp).
+The [archive](Engine/Archive.hpp) preserves the standalone forearm trial and a separate optional record for the full body.
 
 The anatomy is a tapered section with simplified longitudinal structures.
 The hand poses visually. Individual finger collisions, healing, circulating
 vessels and blood deposited in the world are future work. Blood currently
 drains from one shared reserve. The incoming shot uses a staged launch point.
-Survival and the other practices keep their original controls.
+The standalone forearm has its own practice slot.
 
 Run `make build/test-Forearm && ./build/test-Forearm` for [six shot
 paths](Tests/Forearm.cpp), an occluding plate, a backing plate, recovery

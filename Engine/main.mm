@@ -724,7 +724,12 @@ static bool bundledGame(){
     auto& human=w.body;
     if(human.active&&!w.housing.active){
         if(key==12){human.inspect=!human.inspect;return;}
-        if(key==46){human.inside=!human.inspect||!human.inside;human.inspect=true;return;}
+        if(key==46){
+            bool same=human.inspect&&human.inside&&human.vascular==shift;
+            human.inside=!same;
+            human.vascular=shift&&!same;
+            human.inspect=true;return;
+        }
         if(human.practice&&key==15){
             if(shift){[self restartPractice:nil];return;}
             if(a.bow.incoming(w))a.sound(Cue::Twang);

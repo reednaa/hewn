@@ -231,8 +231,8 @@ struct HUD : PanelArt {
             if(v>0)line(x,y+8,v*217,4,c);
         };
         offset=top;
-        bevel({24,30,258,full?333.f:220.f},7,night,.94f);
-        label(44,62,full?"The living body":b.status(),23,cream,Book);
+        bevel({24,30,258,full?388.f:220.f},7,night,.94f);
+        label(44,62,full?(b.inside&&b.vascular?"Blood volume":"The living body"):b.status(),23,cream,Book);
         if(full){
             label(44,89,b.status(),16,b.wounds.empty()?mint:coral);
             line(44,105,217,1,slate);
@@ -244,7 +244,11 @@ struct HUD : PanelArt {
         meter(44,y+117,"Stride",b.pace(),mint);
         if(full){
             meter(44,y+156,"Vision",b.vision(),mint);
-            label(44,336,b.lastPart<0?"No wounds":std::string(anatomy::names[b.lastPart])+"   /   "+
+            label(44,334,"Escaped",16,cream);
+            label(261,334,std::to_string(b.fluid.ml(b.fluid.outside()))+" mL",15,coral,Mono,1);
+            label(44,359,"Internal loss",16,cream);
+            label(261,359,std::to_string(b.fluid.ml(b.fluid.inside))+" mL",15,coral,Mono,1);
+            label(44,393,b.lastPart<0?"No wounds":std::string(anatomy::names[b.lastPart])+"   /   "+
                   anatomy::materials[b.lastTissue].name,16,b.lastPart<0?muted:coral,Body,0,1,0,217);
         }
         offset={corner.x-285,top.y};
@@ -298,12 +302,13 @@ struct HUD : PanelArt {
                 line(p.x-2,p.y-2,4,4,night);line(p.x-1,p.y-1,2,2,gold);
             }
             line(c.x-2,c.y-2,4,4,cream);
-            offset={top.x,corner.y-149};
-            bevel({24,0,258,126},6,night,.93f);
+            offset={top.x,corner.y-176};
+            bevel({24,0,258,153},6,night,.93f);
             label(43,29,"Q     First person",17,cream);
-            label(43,56,b.inside?"M    Show clothing":"M    Show anatomy",17,mint);
-            label(43,83,ui.locked?"Mouse   Rotate":"Click   Capture mouse",16,cream);
-            label(43,109,"Scroll   Zoom to target",16,muted);
+            label(43,56,b.inside&&!b.vascular?"M    Show clothing":"M    Show anatomy",17,mint);
+            label(43,83,b.inside&&b.vascular?"Shift+M    Show clothing":"Shift+M    Blood voxels",16,coral);
+            label(43,110,ui.locked?"Mouse   Rotate":"Click   Capture mouse",16,cream);
+            label(43,136,"Scroll   Zoom to target",16,muted);
             offset={corner.x-285,corner.y-149};
             if(b.practice){
                 bevel({0,0,261,126},6,night,.93f);

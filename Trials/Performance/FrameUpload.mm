@@ -1,9 +1,91 @@
-#include "FrameUpload.hpp"
+#include "Renderer.hpp"
 #include <cassert>
 #include <cstdio>
 #include <memory>
 
 using namespace sw;
+
+// All spatial bins receive interleaved fixed, anchored and excluded
+// triangles. Check stable source order even between parallel workers.
+static void batches(){
+    Mesh source;
+#if __has_include("ValleyDraw.hpp")
+    constexpr int side=64,x0=32,z0=32;
+#else
+    constexpr int side=18,x0=9,z0=11;
+#endif
+    std::array<std::vector<uint32_t>,side*side> expected[2];
+    for(uint32_t i=0;i<35003;i++){
+        int key=(i*137)%(side*side);
+        int kind=(i/7)%3;
+        V3 p{4.f*(key%side-x0)+1,0,4.f*(key/side-z0)+1};
+        source.tri(p,p+X,p+Z,i,kind,Y);
+        if(kind<2)expected[kind][key].push_back(i);
+    }
+    Batches ranges[2];
+    std::vector<Vertex> output[2];
+    Batches::group(source,ranges[0],&ranges[1],[](const Vertex& v){
+        return v.attrs==2?-1:int(v.attrs);
+    },[&](int kind,int count){
+        output[kind].resize(count);
+        return output[kind].data();
+    });
+    for(int kind=0;kind<2;kind++){
+        size_t next=0,bin=0;
+        for(const auto& ids:expected[kind])if(!ids.empty()){
+            const auto& range=ranges[kind].groups.at(bin++);
+            assert(range.start==int(next)&&range.count==int(ids.size()*3));
+            assert(range.bounds.lo.y==(kind?-1.2f:0.f)&&range.bounds.hi.y==0);
+            for(auto id:ids)for(int j=0;j<3;j++)assert(output[kind].at(next++).albedo==id);
+        }
+        assert(next==output[kind].size()&&bin==ranges[kind].groups.size());
+    }
+    puts("35,003 interleaved triangles retained stable order and correct anchored bounds.");
+}
+
+// Exercise a large parallel copy, an append over an outstanding reader,
+// replacement while busy and in-place reuse after the queue has drained.
+static void generations(id<MTLDevice> device,id<MTLCommandQueue> queue){
+    constexpr size_t count=3*65537;
+    Mesh source;
+    source.v.reserve(count+3);
+    for(size_t k=0;k<count;k++)source.v.emplace_back(V3{float(k),0,0},Y,0x302010,Loose);
+    Geometry chips;
+    id<MTLCommandBuffer> commands[3]{};
+    id<MTLBuffer> snapshots[3]{};
+    for(int i=0;i<3;i++){
+        if(i==1)for(int k=0;k<3;k++)source.v.emplace_back(V3{float(count+k),0,0},Y,0x302010,Loose);
+        if(i==2)for(auto& v:source.v)v.y=1;
+        auto cmd=commands[i]=[queue commandBuffer];
+        auto previous=chips.vertices;
+        chips.append(device,source,i==2,cmd);
+        if(i==1)assert(previous==chips.vertices);
+        if(i==2)assert(previous!=chips.vertices);
+        auto bytes=source.v.size()*sizeof(Vertex);
+        snapshots[i]=FrameUpload::buffer(device,bytes);
+        auto copy=[cmd blitCommandEncoder];
+        [copy copyFromBuffer:chips.vertices sourceOffset:0 toBuffer:snapshots[i] destinationOffset:0 size:bytes];
+        [copy endEncoding];
+    }
+    for(auto cmd:commands)[cmd commit];
+    for(int i=0;i<3;i++){
+        [commands[i] waitUntilCompleted];
+        assert(!commands[i].error);
+        auto* vertices=static_cast<const Vertex*>(snapshots[i].contents);
+        for(size_t k=0;k<snapshots[i].length/sizeof(Vertex);k++)
+            assert(vertices[k].x==float(k)&&vertices[k].y==float(i==2));
+    }
+    auto previous=chips.vertices;
+    for(auto& v:source.v)v.y=2;
+    auto cmd=[queue commandBuffer];
+    chips.append(device,source,2,cmd);
+    assert(chips.vertices==previous);
+    assert(!std::memcmp(chips.vertices.contents,source.v.data(),source.v.size()*sizeof(Vertex)));
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    assert(!cmd.error);
+    puts("Debris generations retained exact vertex ranges and reused only idle storage.");
+}
 
 // Keep several commands uncommitted until all their input buffers have
 // been acquired. A fixed modulo ring would corrupt frame 0 on frame 3.
@@ -12,6 +94,8 @@ int main(){
         auto device=MTLCreateSystemDefaultDevice();
         assert(device);
         auto queue=[device newCommandQueue];
+        batches();
+        generations(device,queue);
         auto owner=std::make_unique<World>();
         auto& w=*owner;
         auto& b=w.bed;

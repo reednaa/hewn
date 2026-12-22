@@ -33,11 +33,14 @@ With empty hands, aim at the spindle and press **E** to take finished cord for o
 
 ### Try drag-and-drop immediately
 
-Choose **Practice → Inventory and Crafting**. The practice gathers sticks, stones and fibres in its own copy of the cove and [opens the pack](Output/Display/Practice.png). Drag an object to an empty cell or swap two pieces. You can turn the selected piece by dragging its large preview.
+Choose **Practice → Inventory and Crafting** to start with real sticks, stones and fibres from the cove. The same actions work in survival.
 
-1. Click **Recipes → Knap stone → Start recipe**. Pick two stones and click **Strike**.
-2. Choose **Next / Cord** and click **Twist**. Choose **Next / Axe**.
-3. Drag the branch and worked stone you want into the matching slots. Click **Make Axe** and **View in inventory**. Drag the axe to a quick slot, then click the slot to equip it.
+1. Drag one stone onto another. Aim on the large model. **Turn** changes the view and **Aim** returns to the surface. Set the strike energy and click **Strike**. Check the shape of each fragment in the pack.
+2. Select fibre and click **Work on**, then **Twist**. Two fibres make a cord. Drag a stick onto the stone you want as a head. Adjust where it meets the handle and click **Bind**.
+3. Choose **Swing** and equip your tool. Scroll to present another face. A thin, wide edge cuts, a point concentrates pressure and a flat face spreads a blow. Unlash a tool to recover the same worn pieces.
+4. A [solid white outline](Output/Crafting/knap.png) shows predicted contact. A softer, broken line estimates the affected region. Moving the tool, changing the angle or hitting a moving object can change the result.
+
+For guided practice use **Journal → Knap stone → Start recipe**, then follow the suggestions for cord and a mounted stone.
 
 **Practice → Return to Survival** takes you back to your original landscape and pack. The two worlds have separate save files.
 
@@ -51,15 +54,16 @@ The window renders at the display’s native pixel density with 4× MSAA and a 1
 
 ### Arrange your gear
 
-Use **I** or **Tab** for inventory. **P** opens recipes or returns to an active project. With the pointer free, click the **Inventory**, **Recipes** and **Workbench** tabs to switch views.
+Use **I** or **Tab** for inventory. **P** opens recipes or returns to an active project. With the pointer free, click the **Backpack**, **Journal**, **Workbench** and **Projects** tabs to switch views.
 
-- Drag a piece to an empty slot or onto another piece to swap them. Scroll over the grid or use the page arrows for more room. Each page holds 20 objects. Weight limits how much you can carry.
+- The day pack has a 9 × 6 grid and 240 mm of depth. A woven frame pack expands it to 12 × 9 and 340 mm. Drag a piece by any occupied cell. **Rotate** turns its footprint. The hands and sling hold long pieces outside the grid.
+- A small bar shows used depth. Cord and fibre compress. Their mass stays the same. Click **Combine** to switch to **Stack** and drop matching footprints together. **Next layer** brings another piece to the top. Drag it off to split the stack. The workbench also lists each layer individually.
 - Click an object to inspect it. Drag the large model to turn it. Click a component to see where it came from and **Back** to return. **Unlash** recovers the parts of a joint.
 - Drag items onto quick slots **2–5**. Click a slot to equip that exact piece, or right-click to restore the default. Slot **1** frees your hands.
 - Drag an item onto **Work on**, **Equip**, **Place in world**, **Drop** or **Throw**. You can also select an object and click the action. **Drop** leaves it loose in front of you. **Place in world** opens a building preview. Aim, scroll for reach, then click to fit it or right-click to cancel.
 - Open a [basket](Output/Display/Storage.png) with an empty-handed click or **E**. Drag a piece to an empty slot on the opposite side, double-click it, or use **Store matching items** or **Take matching items**. The weight bars show how much room each side has.
 
-Your landscape save keeps pack positions, basket positions and quick slots. This build opens earlier version 12 saves and assigns initial slots to those items. Older builds cannot read the extra layout data after you save again.
+World saves keep rotations, layers, names, quick slots, project components and furnace progress. When loading a landscape from before spatial packing, excess pieces are set down beside their owner.
 
 ### Try a tool immediately
 
@@ -67,13 +71,15 @@ Choose a scene from the **Practice** menu. In tool practices, click once in the 
 
 | Practice menu | What to try |
 | --- | --- |
-| Inventory and Crafting | Open the pack with gathered materials and make your first axe. |
+| Inventory and Crafting | Open the pack with gathered materials and make your first mounted tool. |
 | Fell a Pine | Strike the trunk with the axe, then move around it to reach the remaining wood. |
 | Chip a Boulder | Hold **Control** for a moment to crouch, then swing the axe at the rock. |
 | Cut Wood with a Pick | See how the point cuts into a pine. |
 | Break a Shelter Post | Strike the near corner post and step away from the frame. |
 | Brush a Low Pine | Walk into the leaves, back away, then click to cut through the moving bough. |
 | Cut Meadow Grass | Hold **Control** to crouch, swing low, then walk through the loose clippings. |
+| The Living Body | **J / K** chooses a target. **R** sends an arrow. **M** reveals the skeleton and organs. **Q** switches to first person. |
+| The Draw Hand | Use **J / K** to choose a path through the forearm. Press **R**, then hold click to test your grip. |
 | Mower Sandbox | Click or press **Space** to power the blades. Walk with **W**. Use **J** to lower the blade and **K** to raise it. |
 
 Use **Practice → Restart Current Practice** for a fresh attempt or **Practice → Return to Survival** to pick up where you left off. Each practice keeps its own progress and saves. Powered equipment stays in the sandbox.
@@ -96,12 +102,22 @@ The [contact study](Trials/Contact/README.md) explains how to generate the pract
 
 ## From two stones to a sharpened stick
 
-1. Gather two stones and a stick. Open [Recipes](Output/Display/Recipes.png), choose **Knap stone** and click **Start recipe**. The [workbench](Output/Display/Workshop.png) fills the two slots with suitable pieces. Drag a different stone into a slot to replace it. You can also click the stone, then click the slot.
-2. Follow the gold line. Click **Strike** to try the suggested cut, or drag over the model to move the line first. A light blow may start a crack. Strike again to extend it. Each fragment is still stone. Its new edge determines whether it can scrape wood.
+1. Gather two stones and a stick. Open the **Journal**, choose **Knap stone** and click **Start recipe**. The [workbench](Output/Crafting/shape.png) fills the two slots with suitable pieces. Drag a different stone into a slot to replace it. You can also click the stone, then click the slot.
+2. Follow the white outline. Click **Strike** to try the suggested cut, or drag over the model to move the line first. A light blow may start a crack. Strike again to extend it. Each fragment is still stone. Its new edge determines whether it can scrape wood.
 3. Click **Next / Sharpened stake**. The guide looks for a sharp stone and a stick. Try **Scrape** once, then **Repeat passes**. This repeats consecutive scrapes or grinds on the same piece with the same tool. It stops for a missed cut, an incomplete step, a change of tool or after 32 passes.
 4. On the result screen, **Save recipe** traces how you made the piece, including earlier work on the edge. To use a finished stick, select **Thrust**, click **Set grip**, click near the base, then **Equip**.
 
-For an axe, start **Cord** and twist two fibres. Next, choose **Single edge hatchet** with a stick, a sharp stone and cord. Drag the stone close to the end of the stick. **Adjust fit and angle** opens the fine controls. Click **Bind** when the surfaces meet. Choose **Swing** and equip the result. A hard blow can loosen the binding.
+For a cutting tool use **Bind a stone to a handle**. Drag the stone close to the end of the stick. **Adjust fit and angle** opens the fine controls. Set the grip near the other end. A hard blow can loosen the binding.
+
+## Work iron and build a cart
+
+1. Look for rust-colored seams on exposed rock and wedged stones. Crouch and turn your mounted head until you see the contact outline. Strike to free ore. With empty hands, click a settled chip to recover it.
+2. Face level ground, open [**Projects → Charcoal bloomery**](Output/Crafting/projects.png) and fit three stones, a stick and a cord. Select each piece and use the fit button or drag it into the project.
+3. Char another stick, load ore and pump the bellows. The fire burns during play. Each pump also advances it one second in the panel. Keep the chamber above 1020 °C for three seconds and draw the iron. The remaining solids come out as slag.
+4. Drop a cool stone onto the hot iron. Select **Flatten**, **Draw**, **Taper** or **Dish**. Aim and double-click the model to hammer, or click the action button. Turn the model between blows. Below 640 °C, reload the iron in the bloomery and pump to 850 °C. Fit a handle to the finished piece as you would with stone.
+5. Start the **Roller cart** on a separate patch of ground. Fit two rails, two round sticks as rollers and two cords. Load cargo, hitch the cart, close the pack and walk. Park and unload it to recover the parts.
+
+You can build one of each project per landscape. Return to the site to work on it. These two builds use fixed sequences. You can still place and hinge individual pieces freely using **Place in world**.
 
 ## Design and share
 
@@ -109,7 +125,7 @@ Choose **+ New recipe** for a fresh draft. Pick an action and drag real pieces f
 
 ### Optional shortcuts
 
-Use **I** or **Tab** for inventory, **P** for recipes or an active job, **B** for free building and **H** for field notes.
+Use **I** or **Tab** for inventory, **J / K** to cycle individual items of the same kind, **P** for recipes or an active job, **B** for free building and **H** for field notes.
 
 | Workshop controls | Action |
 | --- | --- |
@@ -143,15 +159,14 @@ Select a guide to check its first step. The pack stays visible while you work. N
 
 | Work | Materials |
 | --- | --- |
-| Axe | 1 stick, 2 stone pieces, 1 cord |
+| Mounted head | 1 stick, 1 stone or iron piece, 1 cord |
 | Bow | 2 springy sticks, 2 cords |
 | 3 arrows | 1 suitable stick, 1 stone piece, 1 cord |
-| Pick | 2 sticks, 3 stone pieces, 2 cords |
 | Spade | 2 sticks, 2 stone pieces, 2 cords |
 | Frame pack, 8 to 26 kg capacity | 2 sticks, 6 fibres, 2 cords |
 | Basket | 4 sticks, 8 fibres, 2 cords |
 
-By default, use **1** for hands, **2** for the guided axe, **3** for the pick, **4** for the bow and **5** for the spade. Hold left mouse to draw and release to shoot. Right click cancels. **E** recovers arrows. A thin pointed shaft can serve as a projectile when the arrows run out. With the spade, aim down and click to dig. Hold right mouse to pour or add Shift to throw.
+Use **1** for hands and pin your pieces to **2–5**. Hold left mouse to draw and release to shoot. Right click cancels. **E** recovers arrows. A thin pointed shaft can serve as a projectile when the arrows run out. With the spade, aim down and click to dig. Hold right mouse to pour or add Shift to throw.
 
 **C** opens the basket guide. Apply it on dry ground. **E** opens a basket. Double-click or press Enter to transfer an object. Shift transfers the group. **X** dismantles an empty basket.
 
@@ -181,6 +196,12 @@ Aim at an installed member and press **X** to recover it. Removing a support can
 For a compact example, use the **A-frame shelter** guide on level ground. The first placement fixes the site ahead of you. Bring one long log at a time and reopen **P** to continue. Twelve alternating rafters form the roof. The Sheltered indicator checks overhead coverage. To weave a screen, choose two wooden rails, drag to set the gap and use **+ −** to set the number of fibres. The finished assembly can itself become a wall, door or roof piece.
 
 ## Build and inspect
+
+Run `make body` for [The Living Body](BODY.md#the-living-body). Click the
+landscape to capture the mouse, rotate with the mouse and scroll to the selected
+area. Press **Esc** and **Shift+click** anywhere on the player for a free shot.
+**Shift+R** offers a fresh start. In Survival, use **Q** outside building mode
+to inspect your player, then **M** to look inside. Practice wounds stay in practice.
 
 Run `make arm` to try [The Draw Hand](BODY.md#first-native-trial) in the cove.
 Select a shot height with **J** and **K**, press **R** to send an arrow towards

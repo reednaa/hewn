@@ -55,8 +55,10 @@ For a quick start, choose Practice in the Mac menu bar.
   Break a Shelter Post   Strike the near corner post, then step back.
   Brush a Low Pine       Walk through the leaves, then swing at a tip.
   Cut Meadow Grass       Crouch with Control and click to cut the stems.
-  Mower Sandbox          Click for power, walk with W and adjust with [ ].
+  Mower Sandbox          Click for power, walk with W and adjust with J and K.
   Inventory and Crafting Drag pieces and work through an axe recipe.
+  The Draw Hand          J / K chooses a height. Press R for an arrow.
+  The Living Body        J / K chooses a target. Q changes view. M shows anatomy.
 
 Click once to capture the mouse, then click again to swing the tool.
 Choose Practice → Return to Survival to resume the original world.

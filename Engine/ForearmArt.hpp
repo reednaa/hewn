@@ -1,9 +1,11 @@
 #pragma once
 #include "Forearm.hpp"
+#include "BloodArt.hpp"
 
 namespace sw::gear {
 inline void forearm(Mesh& mesh,const Forearm& arm){
     const auto& pose=arm.pose;
+    size_t first=mesh.v.size();
     auto segment=[&](V3 a,V3 b,float ra,float rb,C color){
         mesh.rod(pose.point(a),pose.point(b),ra,rb,10,color,Loose,.16f);
     };
@@ -49,15 +51,7 @@ inline void forearm(Mesh& mesh,const Forearm& arm){
     joint(V3{-.021f,.187f,-.050f},.018f,skin);
     joint(V3{-.038f,.213f,-.058f},.013f,warm);
 
-    // Only openings at the skin mark the exterior. Neighbouring torn
-    // cells merge as the blood wets the surface.
-    for(auto [id,damage]:arm.cuts){
-        V3 p=Forearm::site(id);
-        if(Forearm::tissue(p)!=Forearm::Skin)continue;
-        V3 n=unit(V3{p.x,0,p.z});
-        V3 q=n*arm.radius(p.y)+Y*p.y;
-        float stain=.0021f+.0015f*damage+.002f*saturate(30*(1-arm.blood));
-        segment(q-n*.004f,q+n*.0015f,stain,stain*.8f,0x862e27);
-    }
+    for(auto& hole:arm.fluid.holes)bloodArt::puncture(mesh,first,pose,hole);
+    bloodArt::outside(mesh,arm.fluid,[&](int)->const auto&{return pose;},false);
 }
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "Human.hpp"
+#include "BloodArt.hpp"
 
 namespace sw::anatomy {
 
@@ -161,6 +162,7 @@ struct Figure {
         auto& damage=body.lost[part];
         auto tint=[&](Tissue t){return mixColor(materials[t].color,0x7d1228,saturate(damage[t]/34.f));};
         for(auto& t:shape.paths){
+            if(t.type==Vessel)continue;
             if(t.type==Skin)rod(t.a,t.b,.005f,.004f,tint(Bone),6);
             else rod(t.a,t.b,t.radius,t.radius,tint(t.type),t.type==Bone?8:6);
         }
@@ -209,8 +211,6 @@ struct Figure {
         if(part==Chest){
             for(float s:{-1.f,1.f}){
                 rod({0,.043f,-.007f},{s*.078f,.011f,-.055f},.010f,.007f,tint(Throat));
-                rod({0,.093f,0},{s*.173f,.091f,0},.007f,.005f,tint(Vessel));
-                rod({s*.173f,.091f,0},{s*.158f,.030f,-.013f},.006f,.004f,tint(Vessel));
                 oval({s*.111f,.044f,.066f},{.057f,.072f,.013f},tint(Bone));
             }
             for(int i=0;i<10;i++){
@@ -244,11 +244,14 @@ struct Figure {
         }
     }
     void draw(bool striking,bool bow){
+        bool cutaway=body.inspect&&body.inside;
+        auto frame=[&](int i)->const auto&{return body.pose[i];};
         for(int part=0;part<Parts;part++){
             if(!body.inspect&&(part==Head||part==Neck||(striking&&part>=LArm&&part<=RHand)))continue;
             f=body.pose[part];
             auto& shape=sections()[part];
-            if(body.inspect&&body.inside){anatomyView(part,shape);continue;}
+            if(cutaway){if(!body.vascular)anatomyView(part,shape);continue;}
+            size_t first=mesh.v.size();
             C color=part<=Neck?skin:part<=RArm?cloth:part<=RHand?skin:part<=RCalf?0x42414a:boot;
             auto last=shape.rings.front();
             strip({last.y,0,0,last.back},last,color,16);
@@ -257,20 +260,17 @@ struct Figure {
             }
             strip(last,{last.y,0,0,last.back},color,16);
             if(part==Head)head();else clothes(part,bow&&(!body.inspect||body.reach>.5f));
+            for(auto& h:body.fluid.holes)if(h.part==part)bloodArt::puncture(mesh,first,f,h);
         }
-        for(auto [id,loss]:body.wounds){
-            int part=id>>24;
-            if(!body.inspect&&part==Head)continue;
-            auto p=Human::site(id);
-            f=body.pose[part];
-            if(body.inspect&&body.inside){
+        if(cutaway){
+            if(!body.vascular)for(auto [id,loss]:body.wounds){
+                f=body.pose[id>>24];
+                auto p=Human::site(id);
                 rod(p-Y*.002f,p+Y*.002f,.003f,.003f,0x79212a,5);
-            }else if(sections()[part].at(p)==Skin){
-                auto r=sections()[part].slice(p.y);
-                V3 n=unit(V3{p.x,0,p.z-r.back});
-                rod(p-n*.003f,p+n*.014f,.005f,.003f+.002f*loss,0x922b22,6);
             }
+            bloodArt::inside(mesh,body.fluid,circulation(),frame,body.vascular);
         }
+        bloodArt::outside(mesh,body.fluid,frame,cutaway);
     }
 };
 }

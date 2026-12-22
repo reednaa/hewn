@@ -1,5 +1,13 @@
 # Metal rendering measurements
 
+[Native resolution and HUD measurements](FrameRate.md) cover the current
+renderer and include the commands for the current build script.
+
+## Earlier rendering pass
+
+Use the trial scripts from `db75091` to reproduce the historical
+measurements below.
+
 On an Apple M1 Pro, the median time from starting the renderer to Metal
 completion fell **32.2%** on the 430-frame cutaway. All **1,045** measured
 frames across seven runs matched the reference byte for byte.

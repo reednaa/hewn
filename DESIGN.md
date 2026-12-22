@@ -111,7 +111,7 @@ machines capable of working alongside you.
 The ground, tools, structures and player are all made of physical pieces.
 
 [A body for the player](BODY.md) follows an arrow through those pieces and
-asks what the injured hand can still do. It includes references for living
+tests how the wound changes vision, grip and gait. It includes references for living
 archers, zombies and spiders.
 
 ## The starting world

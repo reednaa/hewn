@@ -235,7 +235,7 @@ struct Archery {
             arm.turn=saturate(arm.turn+(arm.inspecting?3.f:-4.f)*dt);
             arm.pose=Forearm::position(eye,nock,holding?arm.reach:0.f,smooth(0,1,arm.turn));
             arm.fluid.step(w,dt,[&](int,bool old)->const auto&{return old?previous:arm.pose;},
-                           [](V3&,V3&){});
+                           [](V3&,Blood::Drop& d){d.film=false;});
         }
         auto& body=w.body;
         if(body.active){
@@ -250,10 +250,12 @@ struct Archery {
                 left=hold.frame.origin;
                 right=hold.nock+eye.right()*.030f;
             }
-            body.place(eye,left,right,bow?(body.inspect?body.reach:1.f):0.f);
-            body.physics.step(w,body.pose,dt);
+            bool limp=body.motor()==0||body.physics.falling;
+            if(limp){body.previous=body.pose;body.view=eye;}
+            else body.place(eye,left,right,bow?(body.inspect?body.reach:1.f):0.f);
+            body.physics.step(w,body.pose,dt,limp);
             body.fluid.step(w,dt,[&](int i,bool old)->const auto&{return old?body.previous[i]:body.pose[i];},
-                            [&](V3& p,V3& v){body.contact(p,v,dt);});
+                            [&](V3& p,Blood::Drop& d){body.contact(p,d,dt);});
         }
         for(size_t i=0;i<shafts.size();){
             auto& s=shafts[i];

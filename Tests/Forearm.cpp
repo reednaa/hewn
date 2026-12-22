@@ -75,6 +75,8 @@ int main(){
         auto& a=w.arm;
         printf("  %s   %zu sites   %.1f%% draw   %.4f loss/s\n",a.lanes[i].title,a.cuts.size(),a.limit()*100,a.leak());
         assert(a.blood<1&&a.blood>0);
+        assert(!a.fluid.holes.empty()&&a.fluid.outside()>0);
+        assert(a.fluid.outside()+a.fluid.remaining==int(Forearm::grid().cells.size()));
         if(i==0)assert(a.limit()==1&&s.impact==Impact::Flight);
         if(i==1){
             assert(a.limit()>0&&a.limit()<1&&a.lost[Forearm::Flexor]>0);

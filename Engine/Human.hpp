@@ -149,7 +149,8 @@ struct Human {
         V3 center=pose[Hips].origin-Y*.041f;
         center=blend(center,mark(),saturate(1.5f*(1-zoom)));
         V3 r=view.right(),f=cross(Y,r);
-        e.p=center+((cosf(orbit)*f+sinf(orbit)*r)*2.76f+Y*.16f)*zoom;
+        float lift=physics.falling?1.78f:.16f;
+        e.p=center+((cosf(orbit)*f+sinf(orbit)*r)*2.76f+Y*lift)*zoom;
         e.fov=44;e.lookAt(center);
         return e;
     }
@@ -218,9 +219,34 @@ struct Human {
                            path.spent[i],speed);
         }
     }
+    // Viscous runoff follows the moving section until the liquid reaches
+    // an edge or pulls far enough away to detach. Preserve tangential motion.
+    bool runoff(V3& next,Blood::Drop& drop,float dt)const{
+        int i=drop.part;
+        auto& shape=sections()[i];
+        V3 p=shaping::inversePoint(pose[i],next);
+        if(drop.age>.84f||p.y<=shape.rings.front().y||p.y>=shape.rings.back().y)return false;
+        auto r=shape.slice(p.y);
+        V3 radial={p.x,0,p.z-r.back};
+        float f=sqrtf(sq(radial.x/r.x)+sq(radial.z/r.z));
+        if(f<.1f)return false;
+        V3 local=radial/f+V3{0,p.y,r.back};
+        if(simd_distance_squared(p,local)>sq(.019f))return false;
+        V3 normal=pose[i].direction(skinNormal(i,local));
+        V3 at=pose[i].point(local),motion=(at-previous[i].point(local))/dt;
+        V3 relative=drop.v-motion;
+        if(simd_length_squared(relative)>sq(1.8f))return false;
+        float drag=16+7*Blood::random(drop.seed+47);
+        drop.v=motion+(relative-normal*simd_dot(relative,normal))/(1+drag*dt);
+        next=at+normal*.005f;
+        return true;
+    }
     // Project a droplet out of material it strikes, losing normal speed
     // while gravity can still pull it down the moving surface.
-    void contact(V3& next,V3& velocity,float dt)const{
+    void contact(V3& next,Blood::Drop& drop,float dt)const{
+        if(drop.film&&runoff(next,drop,dt))return;
+        drop.film=false;
+        auto& velocity=drop.v;
         for(int i=0;i<Parts;i++){
             auto& shape=sections()[i];
             V3 p=shaping::inversePoint(pose[i],next);
