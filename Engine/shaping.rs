@@ -23,8 +23,8 @@ pub mod shaping {
     impl Default for Frame { #[inline] fn default() -> Self { Frame { origin: V3::ZERO, x: X, y: Y, z: Z } } }
     impl Frame {
         #[inline(always)] pub fn new(origin: V3, x: V3, y: V3, z: V3) -> Frame { Frame { origin, x, y, z } }
-        #[inline(always)] pub fn direction(&self, p: V3) -> V3 { self.x * p.x + self.y * p.y + self.z * p.z }
-        #[inline(always)] pub fn point(&self, p: V3) -> V3 { self.origin + self.direction(p) }
+        #[inline(always)] pub fn direction(&self, p: V3) -> V3 { (self.x * p.x).madd(self.y, p.y).madd(self.z, p.z) }
+        #[inline(always)] pub fn point(&self, p: V3) -> V3 { self.origin.madd(self.x, p.x).madd(self.y, p.y).madd(self.z, p.z) }
     }
     #[inline] pub fn combined(a: &Frame, b: &Frame) -> Frame {
         Frame { origin: a.point(b.origin), x: a.direction(b.x), y: a.direction(b.y), z: a.direction(b.z) }

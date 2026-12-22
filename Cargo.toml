@@ -10,9 +10,11 @@ autoexamples = false
 autobenches = false
 
 [lib]
+bench = false
 path = "Engine/lib.rs"
 
 [[bin]]
+bench = false
 name = "hewn"
 path = "Engine/main.rs"
 

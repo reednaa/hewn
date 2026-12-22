@@ -12,12 +12,23 @@ pub struct Vertex { pub x: f32, pub y: f32, pub z: f32, pub albedo: u32, pub nor
 const _: () = assert!(size_of::<Vertex>() == 24);
 impl Vertex {
     #[inline(always)] pub fn new(p: V3, n: V3, c: C, mat: u32) -> Vertex {
-        Vertex { x: p.x, y: p.y, z: p.z, albedo: c, normal: Self::encode(n), attrs: mat }
+        use core::arch::aarch64::*;
+        // SAFETY: NEON is part of the target. The colour takes the unused
+        // fourth lane, so that most of a vertex is written by one store.
+        let [x, y, z, albedo]: [u32; 4] = unsafe { core::mem::transmute(vsetq_lane_u32(c, vreinterpretq_u32_f32(p.q()), 3)) };
+        Vertex { x: f32::from_bits(x), y: f32::from_bits(y), z: f32::from_bits(z), albedo, normal: Self::encode(n), attrs: mat }
     }
     #[inline(always)] pub fn pos(&self) -> V3 { v3(self.x, self.y, self.z) }
     #[inline(always)] pub fn set_pos(&mut self, p: V3) { self.x = p.x; self.y = p.y; self.z = p.z; }
     #[inline(always)] pub fn pack(n: f32) -> u32 { (127.5 + 127. * n) as u32 }
-    #[inline(always)] pub fn encode(n: V3) -> u32 { Self::pack(n.x) | (Self::pack(n.y) << 8) | (Self::pack(n.z) << 16) }
+    #[inline(always)] pub fn encode(n: V3) -> u32 {
+        use core::arch::aarch64::*;
+        // SAFETY: NEON is part of the target. The narrowing keeps one byte per axis.
+        unsafe {
+            let q = vmovn_u32(vcvtq_u32_f32(vfmaq_n_f32(vdupq_n_f32(127.5), n.q(), 127.)));
+            vget_lane_u32(vreinterpret_u32_u8(vmovn_u16(vcombine_u16(q, q))), 0) & 0xffffff
+        }
+    }
 }
 /// Raw bytes for archives, digests and Metal buffers.
 pub fn vertex_bytes(v: &[Vertex]) -> &[u8] {
