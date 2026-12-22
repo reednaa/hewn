@@ -26,6 +26,11 @@ a separate cove with a bow and three arrows. In normal Survival, look down at
 your own legs or press **Q** to inspect your character outside building mode.
 Incoming test shots are confined to practice.
 
+For the blood simulation, run `make blood`. The view starts with **Right thigh**
+selected. Press **R** and watch blood leave the vessels around the puncture.
+Press **Shift+M** to see the same shot through the clothing view. Walk a few
+steps to leave a trail. Compare the two loss counters with a fresh lung shot.
+
 ![The clothed archer, the live cross-section through the chest and the five measures of performance](Trials/Body/Player.png)
 
 | Control | What happens |
@@ -33,7 +38,8 @@ Incoming test shots are confined to practice.
 | **J / K** | Cycle 32 points on the body. The gold ring and the cross-section follow the chosen point. Left and right refer to the player. |
 | **R** | Launch one of your arrows from the indicated side. The shot is aimed when fired. Moving can make it miss. |
 | **Esc**, then **Shift+click** | Shoot through the point you click from the current viewing angle. Try a gap between an arm and the ribs. Click without Shift to capture the mouse again. |
-| **M** | Show the skeleton, organs and major tissue paths, or return to clothing. |
+| **M** | Show the skeleton, organs and major vessels. Press again to return to clothing. |
+| **Shift+M** | Show every blood voxel. Press again to return to clothing. The simulation keeps running as you switch views. |
 | **Q** | Switch between orbiting the body and first-person play. With the mouse captured, move it horizontally in inspection to rotate. Scroll to zoom toward the selected site. |
 | **E** | Recover a lodged arrow in inspection. Tissue damage remains. |
 | Hold left click | Try drawing the bow. Release to shoot or right-click to lower it. |
@@ -58,19 +64,47 @@ those same frames. Motion, cover, mass and remaining energy decide the outcome.
 The selected target supplies a launch direction. The dark marks in the slice
 show damage near that plane. Wounds elsewhere stay with their original region.
 
-Blood leaves a shared circulating reserve through external and internal leaks.
-The pump, remaining blood and lung capacity limit effort. Each hand contributes
-separately to a draw, and damage along either leg limits movement. These
-coefficients are fictional game tuning. Anatomy uses simplified volumes,
-paired long bones and a partial rib cage. Finger curls, clothing and facial
-detail are visual approximations. The model has no fracture displacement,
-organ-specific digestion, healing, treatment, vascular fluid solver, world blood
-trails, death sequence or NPC opponents yet.
+### Following one shot
+
+![Blood voxels in the player, with a stream emerging from the right thigh](Trials/Body/Blood.png)
+
+[The circulation](Engine/BodyBlood.hpp) starts with 7,507 equal-volume cells
+on an 11 mm grid across all 17 regions. The pulse, pump strength and remaining
+supply control the [flow](Engine/Blood.hpp). Blood drains from nearby cells
+first. The pump can refill a branch by drawing from the shared supply.
+The game uses a five-litre scale for the readout.
+
+[The renderer](Engine/BloodArt.hpp) cuts the skin and clothing where the
+arrow breaks the outer layer. Blood in the wound travels with the moving
+section until it reaches an opening. Slower drops run down the surface.
+Faster drops inherit the section's velocity, fall under gravity and collect
+where they strike the world. **Escaped** counts only cells that have reached
+the exterior. **Internal loss** counts blood trapped inside the body. Both
+come out of the same reserve.
+
+![Blood runs down the leg and collects on the path after the same shot](Trials/Body/Flow.png)
+
+[Player physics](Engine/PlayerPhysics.hpp) transfers the arrow's lost momentum
+to the regions it crossed. An off-centre hit turns the struck section. The
+joint motors support the player's pose while they can still stand. Loss of
+motor control releases those motors. The rigid bodies fall under gravity,
+with joint limits, self-contact and collisions against the terrain. Lodged
+arrows, punctures and the blood inside the player follow the same frames.
+**F5** and **F9** preserve the motion, the circulating supply, drops and pools.
+
+![The player after a fall, with the shaft still attached to the chest](Trials/Body/Collapse.png)
+
+This is a gameplay model. Circulation uses a shared pressure estimate,
+limb contact uses simplified shapes and the joints have approximate limits.
+Individual bone fragments, treatment, healing and NPC opponents remain
+future work.
 
 Run `make build/test-Human && ./build/test-Human` for [the body tests](Tests/Human.cpp).
 For reproducible Metal captures use `./build/hewn --shot anatomy --size 1440x900
 --aa msaa --hud --png build/Anatomy.png`. Other captures use `body`, `bodyhit`
-and `bodyview` for the clothed figure, knee shot and first-person view.
+and `bodyview` for the clothed figure, knee shot and first-person view. Use
+`blood` for the intact supply, `flow` and `bleeding` for the two views of the
+same thigh shot, and `collapse` for the landing.
 
 ## References to start with
 
@@ -99,7 +133,7 @@ precise internal view for practice and debugging.
 
 | What changed | What the player notices | What still works |
 | --- | --- | --- |
-| Skin and fat parted, deeper fibres intact | Local blood and a surface mark | Full grip and stride |
+| Skin and fat parted, deeper fibres intact | A shallow opening with blood at its rim | Full grip and stride |
 | A few muscle bundles tore | Less force in the direction those fibres pull | Lighter loads and supported movements |
 | A tendon or nerve path failed | Particular fingers stop pulling, or the wrist fails to hold its angle | Other fingers and the opposite hand keep their own control |
 | A leg bone lost support under load | A short step on that side, then a buckle if the next step asks too much | Shed the log, lean on a staff or crawl if the arms can carry the load |
@@ -205,9 +239,10 @@ speed. A lodged shaft follows its local attachment until recovered.
 The [archive](Engine/Archive.hpp) preserves the standalone forearm trial and a separate optional record for the full body.
 
 The anatomy is a tapered section with simplified longitudinal structures.
-The hand poses visually. Individual finger collisions, healing, circulating
-vessels and blood deposited in the world are future work. Blood currently
-drains from one shared reserve. The incoming shot uses a staged launch point.
+The hand poses visually. Individual finger collisions and healing remain
+future work. This trial uses a separate 6 mm blood grid in the forearm.
+It shares the full body's logic for openings, gravity and world deposits.
+The incoming shot uses a staged launch point.
 The standalone forearm has its own practice slot.
 
 Run `make build/test-Forearm && ./build/test-Forearm` for [six shot

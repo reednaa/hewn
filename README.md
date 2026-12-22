@@ -78,7 +78,7 @@ Choose a scene from the **Practice** menu. In tool practices, click once in the 
 | Break a Shelter Post | Strike the near corner post and step away from the frame. |
 | Brush a Low Pine | Walk into the leaves, back away, then click to cut through the moving bough. |
 | Cut Meadow Grass | Hold **Control** to crouch, swing low, then walk through the loose clippings. |
-| The Living Body | **J / K** chooses a target. **R** sends an arrow. **M** reveals the skeleton and organs. **Q** switches to first person. |
+| The Living Body | **J / K** chooses a target. **R** sends an arrow. **M** reveals the skeleton and organs. **Shift+M** shows blood voxels. **Q** switches to first person. |
 | The Draw Hand | Use **J / K** to choose a path through the forearm. Press **R**, then hold click to test your grip. |
 | Mower Sandbox | Click or press **Space** to power the blades. Walk with **W**. Use **J** to lower the blade and **K** to raise it. |
 
@@ -202,6 +202,10 @@ landscape to capture the mouse, rotate with the mouse and scroll to the selected
 area. Press **Esc** and **Shift+click** anywhere on the player for a free shot.
 **Shift+R** offers a fresh start. In Survival, use **Q** outside building mode
 to inspect your player, then **M** to look inside. Practice wounds stay in practice.
+
+Run `make blood` to start with the blood voxels visible. Press **R** for
+a shot through the selected thigh, then **Shift+M** to watch the blood run
+down the leg and pool on the ground. [Compare the two views](BODY.md#following-one-shot).
 
 Run `make arm` to try [The Draw Hand](BODY.md#first-native-trial) in the cove.
 Select a shot height with **J** and **K**, press **R** to send an arrow towards
