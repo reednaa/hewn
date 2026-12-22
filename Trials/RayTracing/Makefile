@@ -1,14 +1,11 @@
-CXX := xcrun clang++
-CPPFLAGS := -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine
-FRAMEWORKS := -framework Cocoa -framework Metal -framework MetalKit -framework QuartzCore -framework CoreGraphics
 BIN := build/probe
 
 .PHONY: all compare
 all: $(BIN)
 
-$(BIN): Engine/*.mm Engine/*.hpp Makefile
-	@mkdir -p build
-	$(CXX) $(CPPFLAGS) -fobjc-arc Engine/*.mm $(FRAMEWORKS) -o $@
+$(BIN): Engine/*.rs ../../Engine/math.rs Cargo.toml Cargo.lock Makefile
+	cargo build --release --locked --target-dir build/cargo
+	cp build/cargo/release/probe $@
 
 compare: $(BIN)
 	python3 compare.py

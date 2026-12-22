@@ -16,7 +16,7 @@ The center pebbles almost float in the original. The hard ray test catches thin 
 
 ## Measured GPU time
 
-Apple M1 Pro, macOS 27.3, Apple clang 21. Metal reported both `supportsRaytracing` and `supportsRaytracingFromRender`. These flags establish API availability. No assumptions about dedicated hardware are needed.
+Apple M1 Pro, macOS 27.3. These figures come from the original C++ build of the probe with Apple clang 21. Metal reported both `supportsRaytracing` and `supportsRaytracingFromRender`. These flags establish API availability. No assumptions about dedicated hardware are needed.
 
 Each cell gives median / 95th percentile in milliseconds including hierarchy updates. MiB is the device's allocated Metal memory after warm-up on the walk. It excludes ordinary CPU allocations.
 
@@ -48,7 +48,7 @@ On frames with a terrain edit the median GPU hierarchy cost dropped from 42.80 m
 
 ## Reproduce on macOS
 
-Use a local Metal session with a recent Xcode toolchain. The probe has its own source, shaders and Makefile. From this directory run the following.
+Use a local Metal session with a stable Rust toolchain. The probe is its own Cargo package with its own source, shaders and Makefile. It shares only the vector math in [`../../Engine/math.rs`](../../Engine/math.rs) with the main crate. `make` builds with Cargo and puts the binary at `build/probe`. From this directory run the following.
 
 ```sh
 make
@@ -61,4 +61,4 @@ sh compare-frames.sh
 
 A bare probe prints device support. Python 3 uses only the standard library. Omitting `--full` runs one rotation at 800×450. Fresh measurements go under `build/full` or `build/quick`. The optional frame script uses FFmpeg to stack unscaled captures and check the masks under `build/frames`. It reuses existing captures in that directory. Pass `--inspect 4` to the probe for raw sun visibility.
 
-[Metal hierarchy construction](Engine/RaySun.hpp) · [Triangle gathering and intersection](Shaders/RaySun.metal) · [Shading](Shaders/World.metal) · [Command submission](Engine/Renderer.hpp)
+[Metal hierarchy construction](Engine/ray_sun.rs) · [Triangle gathering and intersection](Shaders/RaySun.metal) · [Shading](Shaders/World.metal) · [Command submission](Engine/renderer.rs)
