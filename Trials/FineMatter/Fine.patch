@@ -1,0 +1,828 @@
+--- a/Engine/WoodGrid.hpp
++++ b/Engine/WoodGrid.hpp
+@@ -1,19 +1,197 @@
+ #pragma once
+ #include "Math.hpp"
++#include <memory>
++#include <iterator>
++#ifndef SW_WOOD_PITCH
++#define SW_WOOD_PITCH .004f
++#endif
+ 
+ namespace sw {
++
++// A polygonal taper is monotone along its grain. For every transverse
++// column store the number of occupied sites starting at its thicker end,
++// plus the length of shared support with the +X and +Z neighbours. This
++// lossless description gives each site its original integer address.
++struct WoodProfile {
++    struct Column {uint16_t n=0,x=0,z=0;};
++    float length,r0,r1;
++    int sides,nx,nz,ny;
++    std::vector<Column> columns;
++    int order(int j)const{return r0>=r1?j:ny-1-j;}
++    WoodProfile(float length,float r0,float r1,int sides,int nx,int ny,int nz,float pitch)
++        :length(length),r0(r0),r1(r1),sides(sides),nx(nx),nz(nz),ny(ny),columns(nx*nz){
++        std::vector<float> radii(ny);
++        for(int j=0;j<ny;j++){
++            float t=saturate((j+(r1>r0?1.f:0.f))*pitch/length);
++            radii[order(j)]=blend(r0,r1,t);
++        }
++        // Separating axes of the polygon and the atom's square footprint.
++        float inradius=cosf(pi/sides),e=pitch*.5f;
++        float ax[2]{},az[2]{};
++        struct Plane {V2 n;float offset;};
++        std::vector<Plane> planes;
++        for(int side=0;side<sides;side++){
++            float a=side*tau/sides,b=a+pi/sides;
++            V2 n{cosf(b),sinf(b)};
++            planes.push_back({n,e*(fabsf(n.x)+fabsf(n.y))});
++            ax[0]=std::max(ax[0],cosf(a));ax[1]=std::max(ax[1],-cosf(a));
++            az[0]=std::max(az[0],sinf(a));az[1]=std::max(az[1],-sinf(a));
++        }
++        for(int k=0;k<nz;k++)for(int i=0;i<nx;i++){
++            V2 center=V2{float(i-nx/2),float(k-nz/2)}*pitch;
++            float radius=std::max({0.f,(fabsf(center.x)-e)/ax[center.x<0],(fabsf(center.y)-e)/az[center.y<0]});
++            for(auto p:planes)radius=std::max(radius,(simd_dot(center,p.n)-p.offset)/inradius);
++            float limit=radius+1.e-7f;
++            int lo=0,hi=ny;
++            if(radii.back()>limit)lo=ny;
++            else if(radii.front()<=limit)hi=0;
++            while(lo<hi){
++                int mid=(hi+lo)/2;
++                if(radii[mid]>limit)lo=mid+1;
++                else hi=mid;
++            }
++            columns[k*nx+i].n=uint16_t(lo);
++        }
++        for(int k=0;k<nz;k++)for(int i=0;i<nx;i++){
++            int q=k*nx+i;
++            auto& c=columns[q];
++            if(i+1<nx)c.x=std::min(c.n,columns[q+1].n);
++            if(k+1<nz)c.z=std::min(c.n,columns[q+nx].n);
++        }
++    }
++};
++
++// Keep only touched pages. A snapshot, cut, handoff or rollback shares
++// immutable columns and untouched pages. A writer owns its changed pages.
++// Each page is a contiguous run within one transverse layer so a small
++// notch in a long stem never allocates unrelated height bands.
++struct WoodField {
++    static constexpr int run=128;
++    using Page=std::array<uint8_t,run>;
++    struct Row {
++        int x0=INT32_MAX,z0=INT32_MAX,x1=-1,z1=-1;
++        std::vector<std::shared_ptr<Page>> pages;
++        explicit Row(int count):pages(count){}
++    };
++    std::shared_ptr<const WoodProfile> base;
++    std::vector<std::shared_ptr<Row>> rows;
++    int first=0,last=0,stride=0;
++    bool bonds=false;
++    WoodField()=default;
++    WoodField(std::shared_ptr<const WoodProfile> p,bool links):
++        base(std::move(p)),rows(base->ny),last(base->ny),stride(base->nx*base->nz),bonds(links){}
++    size_t size()const{return rows.size()*stride;}
++    size_t storage()const{
++        size_t n=rows.capacity()*sizeof(rows[0]);
++        for(auto& r:rows)if(r){
++            n+=sizeof(*r)+r->pages.capacity()*sizeof(r->pages[0]);
++            for(auto& p:r->pages)if(p)n+=sizeof(*p);
++        }
++        return n;
++    }
++    void mask(int begin,int end){
++        first=std::max(first,begin);last=std::min(last,end);
++        for(int j=0;j<first;j++)rows[j].reset();
++        for(int j=last;j<int(rows.size());j++)rows[j].reset();
++    }
++    uint8_t original(int j,int c)const{
++        auto& p=base->columns[c];
++        int t=base->order(j);
++        if(!bonds)return t<p.n;
++        return uint8_t((t<p.x)|(int(t<p.n&&base->order(j+1)<p.n&&j+1<base->ny)<<1)|((t<p.z)<<2));
++    }
++    uint8_t read(int j,int c)const{
++        auto& r=rows[j];
++        if(r){
++            auto& p=r->pages[c/run];
++            if(p)return (*p)[c%run];
++        }
++        return original(j,c);
++    }
++    uint8_t at(int j,int c)const{
++        if(j<first||j>=last)return 0;
++        uint8_t v=read(j,c);
++        return bonds&&j+1==last?v&~2u:v;
++    }
++    uint8_t operator[](int id)const{
++        int j=id/stride;
++        return at(j,id-j*stride);
++    }
++    // A section solver can stream a layer with no per-site indirection.
++    void layer(int j,uint8_t* out)const{
++        if(j<first||j>=last){std::fill_n(out,stride,0);return;}
++        for(int c=0;c<stride;c++)out[c]=original(j,c);
++        if(auto& r=rows[j]){
++            for(int k=0;k<int(r->pages.size());k++)if(auto& p=r->pages[k])
++                std::copy_n(p->data(),std::min(run,stride-k*run),out+run*k);
++        }
++        if(bonds&&j+1==last)for(int i=0;i<stride;i++)out[i]&=~2u;
++    }
++    void set(int id,uint8_t value){
++        int j=id/stride,c=id-j*stride;
++        auto& r=rows[j];
++        if(!r)r=std::make_shared<Row>((stride+run-1)/run);
++        else if(r.use_count()!=1)r=std::make_shared<Row>(*r);
++        auto& p=r->pages[c/run];
++        if(!p){
++            p=std::make_shared<Page>();
++            int begin=c/run*run;
++            for(int n=begin;n<std::min(begin+run,stride);n++)(*p)[n-begin]=original(j,n);
++        }else if(p.use_count()!=1)p=std::make_shared<Page>(*p);
++        (*p)[c%run]=value;
++        int k=c/base->nx,i=c-k*base->nx;
++        r->x0=std::min(r->x0,i);r->x1=std::max(r->x1,i);
++        r->z0=std::min(r->z0,k);r->z1=std::max(r->z1,k);
++    }
++    struct Ref {
++        WoodField& field;
++        int id;
++        operator uint8_t()const{return static_cast<const WoodField&>(field)[id];}
++        void operator=(uint8_t x){field.set(id,x);}
++        void operator&=(uint8_t x){field.set(id,uint8_t(*this)&x);}
++        void operator|=(uint8_t x){field.set(id,uint8_t(*this)|x);}
++    };
++    Ref operator[](int id){return {*this,id};}
++    struct Iter {
++        using value_type=uint8_t;
++        using reference=uint8_t;
++        using pointer=void;
++        using difference_type=std::ptrdiff_t;
++        using iterator_category=std::forward_iterator_tag;
++        const WoodField* field;
++        int id;
++        uint8_t operator*()const{return (*field)[id];}
++        Iter& operator++(){++id;return *this;}
++        Iter operator++(int){Iter t=*this;++id;return t;}
++        bool operator==(const Iter&)const=default;
++    };
++    Iter begin()const{return {this,0};}
++    Iter end()const{return {this,int(size())};}
++    bool operator==(const WoodField& b)const{return b.size()==size()&&std::equal(begin(),end(),b.begin());}
++    bool operator==(const std::vector<uint8_t>& b)const{return b.size()==size()&&std::equal(begin(),end(),b.begin());}
++};
+ 
+ // Material coordinates are fixed to the original grain, including when
+ // an irregular branch is cut free, moved and fitted into another object.
+ // A source atom is identified by the tree, the original limb and the cell.
+ struct WoodGrid {
+     V3 origin{},x=X,y=Y,z=Z;
+-    float pitch=.010f;
++    float pitch=SW_WOOD_PITCH;
+     int nx=0,ny=0,nz=0;
+     uint32_t uid=0;
+     // 0 outside this piece, 1 present, 2 excised. Three positive bonds
+     // are stored once at their lower-addressed endpoint, X=1 Y=2 Z=4.
+-    std::vector<uint8_t> state,bonds;
++    WoodField state,bonds;
++    void initialize(float length,float r0,float r1,int sides){
++        auto taper=std::make_shared<WoodProfile>(length,r0,r1,sides,nx,ny,nz,pitch);
++        state=WoodField(taper,false);
++        bonds=WoodField(taper,true);
++    }
++    size_t storage()const{
++        return state.storage()+bonds.storage()+(state.base?sizeof(WoodProfile)+
++            state.base->columns.capacity()*sizeof(WoodProfile::Column):0);
++    }
++    void mask(int first,int last){state.mask(first,last);bonds.mask(first,last);}
+     int layer()const{return nx*nz;}
+     int cell(int i,int j,int k)const{
+         if(unsigned(i)>=unsigned(nx)||unsigned(j)>=unsigned(ny)||unsigned(k)>=unsigned(nz))return -1;
+@@ -38,12 +216,33 @@
+     bool removed(int id)const{return size_t(id)<state.size()&&state[id]==2;}
+     int step(int axis)const{return axis==0?1:axis==1?layer():nx;}
+     bool linked(int id,int axis)const{
+-        return solid(id)&&size_t(id)<bonds.size()&&(bonds[id]&(1u<<axis))&&solid(id+step(axis));
++        return size_t(id)<bonds.size()&&(bonds[id]&(1u<<axis));
+     }
+     bool sever(int id,int axis){
+         if(!linked(id,axis))return false;
+         bonds[id]&=uint8_t(~(1u<<axis));
+         return true;
++    }
++    // Iterate only modified pages. Removal already destroys all incident
++    // bonds, so serialize just the additional cuts between live sites.
++    template<class F>void changes(F emit)const{
++        int stride=layer();
++        for(int j=state.first;j<state.last;j++){
++            auto& s=state.rows[j];auto& b=bonds.rows[j];
++            if(!s&&!b)continue;
++            for(int r=0;r<int((s?s:b)->pages.size());r++){
++                if((!s||!s->pages[r])&&(!b||!b->pages[r]))continue;
++                for(int col=r*WoodField::run;col<std::min(stride,(r+1)*WoodField::run);col++){
++                    int id=j*stride+col;
++                    if(removed(id)){emit(id,uint8_t(8));continue;}
++                    if(!solid(id))continue;
++                    uint8_t lost=bonds.original(j,col)&~bonds[id];
++                    if(!lost)continue;
++                    for(int axis=0;axis<3;axis++)if((lost&(1<<axis))&&!solid(id+step(axis)))lost&=~(1<<axis);
++                    if(lost)emit(id,lost);
++                }
++            }
++        }
+     }
+     bool erase(int id){
+         if(!solid(id))return false;
+--- a/Engine/WoodAtoms.hpp
++++ b/Engine/WoodAtoms.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "Kerf.hpp"
++#include <unordered_set>
+ #include "Stroke.hpp"
+ #include "TimberDynamics.hpp"
+ 
+@@ -22,40 +23,7 @@
+     grid.nx=grid.nz=2*rings+1;
+     grid.ny=std::max(1,int(ceilf(length/grid.pitch)));
+     grid.origin=l.a-(grid.x+grid.z)*((rings+.5f)*grid.pitch);
+-    grid.state.resize(size_t(grid.layer())*grid.ny);
+-    grid.bonds.resize(grid.state.size());
+-    struct Column {int i,k;float required;};
+-    std::vector<Column> columns;
+-    float inradius=cosf(pi/l.sides);
+-    float e=.5f*grid.pitch;
+-    // Separating axes of a square voxel and the polygonal cross section.
+-    for(int k=0;k<grid.nz;k++)for(int i=0;i<grid.nx;i++){
+-        V2 center=V2{float(i-rings),float(k-rings)}*grid.pitch;
+-        float radius=0.f,ax=0.f,az=0.f;
+-        for(unsigned side=0;side<l.sides;side++){
+-            float a=side*tau/l.sides;
+-            float b=a+pi/l.sides;
+-            V2 n{cosf(b),sinf(b)};
+-            ax=std::max(ax,copysignf(1,center.x)*cosf(a));
+-            az=std::max(az,copysignf(1,center.y)*sinf(a));
+-            radius=std::max(radius,(simd_dot(center,n)-e*(fabsf(n.x)+fabsf(n.y)))/inradius);
+-        }
+-        radius=std::max({radius,(fabsf(center.x)-e)/ax,(fabsf(center.y)-e)/az});
+-        if(radius<std::max(l.r0,l.r1))columns.push_back({i,k,radius});
+-    }
+-    for(int j=0;j<grid.ny;j++){
+-        float t=saturate((j+(l.r1>l.r0?1.f:0.f))*grid.pitch/length);
+-        float r=blend(l.r0,l.r1,t);
+-        for(auto c:columns)if(r>c.required+1.e-7f)
+-            grid.state[grid.cell(c.i,j,c.k)]=1;
+-    }
+-    for(int j=0;j<grid.ny;j++)for(auto c:columns){
+-        int id=grid.cell(c.i,j,c.k);
+-        if(!grid.solid(id))continue;
+-        grid.bonds[id]=uint8_t(grid.solid(grid.cell(c.i+1,j,c.k)))|
+-            (uint8_t(grid.solid(grid.cell(c.i,j+1,c.k)))<<1)|
+-            (uint8_t(grid.solid(grid.cell(c.i,j,c.k+1)))<<2);
+-    }
++    grid.initialize(length,l.r0,l.r1,l.sides);
+     return grid;
+ }
+ inline WoodGrid& activate(Mesh& m,int limb){
+@@ -141,36 +109,65 @@
+     std::vector<StrikeCell> wave;
+     float pitch=grid.pitch;
+     V3 step=grid.x*pitch;
+-    for(int j=lo;j<=hi;j++)for(int k=0;k<grid.nz;k++){
+-        int first=grid.cell(0,j,k);
+-        V3 delta=grid.center(first)-hit.point;
++    // Project the bevel onto the cross section once. Each column only
++    // needs a short axial interval where the actual edge might reach it.
++    // Retest the exact travel for every candidate in the same arithmetic
++    // order as a full scan, including the surface skin of tilted stems.
++    float tolerance=.0001f;
++    wave.reserve(size_t(.35f*reach*reach*reach/(pitch*pitch*pitch)));
++    for(int k=0;k<grid.nz;k++){
++        V3 base=grid.center(grid.cell(0,lo,k))-hit.point;
+         for(int i=0;i<grid.nx;i++){
+-            int id=first+i;
+-            if(!grid.solid(id))continue;
+-            V3 d=delta+step*float(i);
+-            float along=simd_dot(d,forward);
+-            if(along<-.037f||along>reach)continue;
+-            float acrossEdge=simd_dot(d,tangent);
+-            float side=std::max({0.f,u0-acrossEdge,acrossEdge-u1});
+-            // Splitting along the grain opens both cheeks of the cut.
+-            // The blade thickness expands that opening toward the exit.
+-            float rise=simd_dot(d,axis)-center-tilt*along*.56f;
+-            float span=std::max(0.f,fabsf(rise)-tipWidth);
+-            float travel=std::max(0.f,along)+side*1.4f+span/bevel;
+-            if(travel>reach)continue;
+-            wave.push_back({travel+pitch*.27f*quality(m.treeId,branch.uid,id),along,id});
+-        }
+-    }
+-    std::sort(wave.begin(),wave.end(),[](auto& a,auto& b){
++            V3 q=base+step*float(i);
++            float f=simd_dot(q,forward);
++            if(f<-.037f-tolerance||f>reach+tolerance)continue;
++            float edge=simd_dot(q,tangent);
++            float sides=std::max({0.f,u0-edge,edge-u1});
++            float left=reach-std::max(f,0.f)-1.4f*sides;
++            if(left< -tolerance)continue;
++            float band=tipWidth+left*bevel+2*tolerance;
++            float mid=center+tilt*f*.56f-simd_dot(q,axis);
++            int j0=std::max(lo,lo+int(floorf((mid-band)/pitch)));
++            int j1=std::min(hi,lo+int(ceilf((mid+band)/pitch)));
++            for(int j=j0;j<=j1;j++){
++                int id=grid.cell(i,j,k);
++                if(grid.state.at(j,k*grid.nx+i)!=1)continue;
++                V3 delta=grid.center(grid.cell(0,j,k))-hit.point;
++                V3 d=delta+step*float(i);
++                float along=simd_dot(d,forward);
++                if(along<-.037f||along>reach)continue;
++                float acrossEdge=simd_dot(d,tangent);
++                float side=std::max({0.f,u0-acrossEdge,acrossEdge-u1});
++                // Splitting along the grain opens both cheeks of the cut.
++                // The blade thickness expands that opening toward the exit.
++                float rise=simd_dot(d,axis)-center-tilt*along*.56f;
++                float span=std::max(0.f,fabsf(rise)-tipWidth);
++                float travel=std::max(0.f,along)+side*1.4f+span/bevel;
++                if(travel>reach)continue;
++                wave.push_back({travel+pitch*.27f*quality(m.treeId,branch.uid,id),along,id});
++            }
++        }
++    }
++    auto earlier=[](const auto& a,const auto& b){
+         return a.travel==b.travel?a.id<b.id:a.travel<b.travel;
+-    });
++    };
++    // Usually only the first few percent of this wave consume the
++    // available work. Partition and sort further bands only as needed.
++    size_t bound=0;
++    size_t batch=std::max(size_t(32),size_t(1.6f*budget/(pitch*pitch*800.f)));
+     std::vector<int> cells;
+     result.low=grid.ny;
+     float intactVolume=treeparts::volume(branch);
+     float unitVolume=pitch*pitch*pitch;
+     float lost=0;
+     kerf::Section profile(branch,grid);
+-    for(auto& atom:wave){
++    for(size_t index=0;index<wave.size();index++){
++        if(index==bound){
++            bound=std::min(index+batch,wave.size());
++            if(bound<wave.size())std::nth_element(wave.begin()+index,wave.begin()+bound,wave.end(),earlier);
++            std::sort(wave.begin()+index,wave.begin()+bound,earlier);
++        }
++        auto& atom=wave[index];
+         const int id=atom.id;
+         float volume=profile.volume(id);
+         if(volume<unitVolume*.000001f)continue;
+@@ -202,8 +199,12 @@
+     const float pitch=grid.pitch;
+     const V3 inward=unit(hit.motion);
+     const float budget=hit.energy;
+-    if(budget<.025f)return {};
+-    float pressure=hit.momentum/(.006f*pitch*pitch);
++    // Blunt contact loads a finite area even on a finer lattice. Yield
++    // requires enough work to crush a 2 mm bark layer and start a split
++    // across the loaded patch. Each released atom pays its actual cost.
++    float footprint=std::max(.0001f,pitch*pitch);
++    if(budget<footprint*(.002f*1.03e5f+319.f))return {};
++    float pressure=hit.momentum/(.006f*footprint);
+     if(pressure<1.6e6f)return {};
+     auto local=grid.local(hit.point)/pitch;
+     kerf::Section profile(l,grid);
+@@ -221,10 +222,9 @@
+     struct Candidate {float cost;int id;};
+     auto later=[](Candidate a,Candidate b){return a.cost==b.cost?a.id>b.id:a.cost>b.cost;};
+     std::vector<Candidate> fringe;
+-    std::vector<uint8_t> visited(grid.state.size());
++    std::unordered_set<int> visited;
+     auto offer=[&](int id){
+-        if(visited[id])return;
+-        visited[id]=1;
++        if(!visited.insert(id).second)return;
+         V3 d=grid.center(id)-hit.point;
+         float depth=std::max(0.f,simd_dot(d,inward));
+         V3 tangent=d-inward*depth;
+@@ -307,10 +307,14 @@
+     auto [cx,cz]=std::pair{g.nx/2,g.nz/2};
+     kerf::Section profile(l,g);
+     int first=(row-1)*g.layer();
++    std::vector<uint8_t> links(g.layer()+2*g.nx);
++    auto section=links.data()+g.nx;
++    g.bonds.layer(row-1,section);
++    slice.fibres.reserve(g.layer());
+     float inradius=slice.radius*cosf(pi/l.sides);
+     for(int k=0;k<g.nz;k++)for(int i=0;i<g.nx;i++){
+         int id=first+k*g.nx+i;
+-        if(!g.linked(id,1))continue;
++        if(!(section[id-first]&2))continue;
+         float x=g.pitch*(i-cx),z=g.pitch*(k-cz);
+         float r2=x*x+z*z;
+         V3 d=g.x*x+g.z*z;
+@@ -326,7 +330,7 @@
+         float exposure=0;
+         for(int shift:{1,-1,g.nx,-g.nx}){
+             int n=id+shift;
+-            if(g.linked(n,1))continue;
++            if(section[n-first]&2)continue;
+             int steps=0;
+             while(steps<26&&n>=first&&n<first+g.layer()&&
+                   (g.removed(n)||g.removed(n+g.layer())||(g.solid(n)&&g.solid(n+g.layer())&&!g.linked(n,1)))){
+@@ -517,7 +521,7 @@
+     if(removed.empty())return result;
+     // Prepare the changed lattice before modifying the actual skin.
+     // A failed geometric operation never consumes material.
+-    auto oldBonds=grid.bonds;
++    auto oldBonds=grid.bonds,oldState=grid.state;
+     for(int id:removed)grid.erase(id);
+     kerf::releaseUnsupported(grid,removed);
+     float before=treeparts::volume(l);
+@@ -525,8 +529,8 @@
+     if(result.failed)kerf::releaseUnsupported(grid,removed);
+     if(!kerf::bite(m,limb,grid,removed,result.fragments,&result.addresses,&oldBonds,&hit.contacts)){
+         result.separated=false;
+-        for(int id:removed)grid.state[id]=1;
+-        grid.bonds.swap(oldBonds);
++        grid.state=std::move(oldState);
++        grid.bonds=std::move(oldBonds);
+         return result;
+     }
+     result.removed=std::move(removed);
+--- a/Engine/TreeParts.hpp
++++ b/Engine/TreeParts.hpp
+@@ -325,11 +325,8 @@
+         if(k<0||size_t(k)>g.state.size()||g.bonds.size()!=g.state.size())return false;
+         auto& bottom=low.grids.emplace_back(g);
+         auto& top=high.grids.emplace_back(g);
+-        std::fill(bottom.state.begin()+k,bottom.state.end(),0);
+-        std::fill(bottom.bonds.begin()+k,bottom.bonds.end(),0);
+-        if(row>0)for(int j=k-g.layer();j<k;j++)bottom.bonds[j]&=uint8_t(~2u);
+-        std::fill(top.state.begin(),top.state.begin()+k,0);
+-        std::fill(top.bonds.begin(),top.bonds.begin()+k,0);
++        bottom.mask(0,row);
++        top.mask(row,g.ny);
+     }
+     if(!valid(low)||!valid(high))return false;
+     source=std::move(low);
+--- a/Engine/Kerf.hpp
++++ b/Engine/Kerf.hpp
+@@ -12,7 +12,7 @@
+ inline V3 center(const Mesh& chip);
+ inline bool bite(Mesh& source,int limb,const WoodGrid& grid,const std::vector<int>& removed,
+                  std::vector<Mesh>& chips,Chunks* chipCells=nullptr,
+-                 const std::vector<uint8_t>* priorBonds=nullptr,const std::vector<V3>* contacts=nullptr);
++                 const WoodField* priorBonds=nullptr,const std::vector<V3>* contacts=nullptr);
+ inline bool separate(Mesh& source,Choice where,Mesh& high);
+ 
+ namespace detail {
+@@ -31,7 +31,7 @@
+     V3 q=g.local(p)/g.pitch;
+     for(int k=0;k<3;k++){
+         float a=roundf(q[k]);
+-        if(fabsf(q[k]-a)<.00024f)q[k]=a;
++        if(fabsf(q[k]-a)<std::max(.00024f,3.2e-6f/g.pitch))q[k]=a;
+     }
+     return q;
+ }
+@@ -104,17 +104,27 @@
+             wall[i]={n,simd_dot(n,a)+r0*inscribed};
+         }
+     }
+-    void clip(Polygon& p)const{
+-        for(int i=0;i<sides&&p.count>=3;i++)p.trim(wall[i].n,wall[i].d);
++    // Only walls crossing the source square can change its polygon.
++    // Keep the same clipping order for those walls, including tangencies.
++    void clipSquare(Polygon& p,V3 mid,V3 half)const{
++        for(int i=0;i<sides&&p.count>=3;i++){
++            auto f=wall[i];
++            float h=simd_dot(f.n,mid)-f.d;
++            float r=simd_dot(simd_abs(f.n),half)+.0002f;
++            if(h>r){p.count=0;return;}
++            if(h>=-r)p.trim(f.n,f.d);
++        }
+     }
+     Polygon face(V3 base,int axis,int sign)const{
+         V3 mid=base+.5f+direction(axis)*(.5f*sign);
+         V3 u=direction((axis+1)%3)*(.5f*sign),v=direction((axis+2)%3)*.5f;
+         Polygon p;
+         p.push(mid-u-v);p.push(mid+u-v);p.push(mid+u+v);p.push(mid-u+v);
+-        if(axis!=1){p.trim(-Y,-a.y);p.trim(Y,b.y);}
+-        else if(mid.y<a.y-.0001f||mid.y>b.y+.0001f)return {};
+-        clip(p);
++        if(axis!=1){
++            if(base.y<a.y)p.trim(-Y,-a.y);
++            if(base.y+1>b.y)p.trim(Y,b.y);
++        }else if(mid.y<a.y-.0001f||mid.y>b.y+.0001f)return {};
++        clipSquare(p,mid,simd_abs(u)+simd_abs(v));
+         return p;
+     }
+     // The shared transverse patch is generally smaller than a square at
+@@ -139,7 +149,7 @@
+         V3 p={lower.x,y,lower.z};
+         Polygon ring;
+         ring.push(p);ring.push(p+X);ring.push(p+X+Z);ring.push(p+Z);
+-        clip(ring);
++        clipSquare(ring,p+(X+Z)*.5f,(X+Z)*.5f);
+         double area=0;
+         for(int i=2;i<ring.count;i++){
+             V3 a=ring.p[i-1]-ring.p[0],b=ring.p[i]-ring.p[0];
+@@ -328,26 +338,46 @@
+ // chips. Narrow edge fragments and individual fibres can leave as dust.
+ struct Damage {
+     const WoodGrid& grid;
+-    std::vector<int> owner;
++    // A fragment map only spans the material changed by this impact.
++    // Out-of-box reads represent uncut tissue or an earlier scar.
++    struct Map {
++        const WoodGrid& g;
++        int x0=0,y0=0,z0=0,nx=0,ny=0,nz=0,absent=-1;
++        std::vector<int> data;
++        void init(const int* lo,const int* hi){
++            x0=lo[0];y0=lo[1];z0=lo[2];
++            nx=hi[0]-x0+1;ny=hi[1]-y0+1;nz=hi[2]-z0+1;
++            data.assign(size_t(nx)*ny*nz,-1);
++        }
++        int& operator[](int id){
++            int x=g.ix(id)-x0,y=g.iy(id)-y0,z=g.iz(id)-z0;
++            if(unsigned(x)>=unsigned(nx)||unsigned(y)>=unsigned(ny)||unsigned(z)>=unsigned(nz))return absent;
++            return data[(y*nz+z)*nx+x];
++        }
++    } owner;
+     Chunks chunks;
+     std::vector<Mesh> debris;
+     int lo[3],hi[3];
+-    explicit Damage(const WoodGrid& g):grid(g),owner(g.state.size(),-1),
++    explicit Damage(const WoodGrid& g):grid(g),owner{g},
+         lo{g.nx,g.ny,g.nz},hi{-1,-1,-1}{}
+     bool build(const Solid& solid,const std::vector<int>& removed,uint64_t tree,
+-               const std::vector<uint8_t>* priorBonds,const std::vector<V3>* contacts){
+-        if(priorBonds&&priorBonds->size()!=owner.size())return false;
++               const WoodField* priorBonds,const std::vector<V3>* contacts){
++        if(priorBonds&&priorBonds->size()!=grid.state.size())return false;
+         // The cutting edge crushes the atoms it actually touches. Its
+         // samples are in the same material coordinates as this limb.
+         constexpr int loose=-2,crushed=-3;
+         for(int id:removed){
+-            if(!grid.removed(id)||owner[id]!=-1)return false;
+-            owner[id]=loose;
++            if(!grid.removed(id))return false;
+             V3 p=unitCell(grid,id);
+             for(int i=0;i<3;i++){
+                 lo[i]=std::min(lo[i],int(p[i]));
+                 hi[i]=std::max(hi[i],int(p[i]));
+             }
++        }
++        owner.init(lo,hi);
++        for(int id:removed){
++            if(owner[id]!=-1)return false;
++            owner[id]=loose;
+         }
+         if(contacts)for(V3 hit:*contacts){
+             int id=grid.at(hit);
+@@ -531,7 +561,7 @@
+ namespace sw::kerf {
+ inline bool bite(Mesh& source,int limb,const WoodGrid& g,const std::vector<int>& removed,
+                  std::vector<Mesh>& chips,Chunks* chipCells,
+-                 const std::vector<uint8_t>* priorBonds,const std::vector<V3>* contacts){
++                 const WoodField* priorBonds,const std::vector<V3>* contacts){
+     if(removed.empty()||!treeparts::valid(source)||!detail::gridMatches(source,limb,g)||
+        g.state.size()!=size_t(g.nx)*g.ny*g.nz||g.bonds.size()!=g.state.size())return false;
+     auto& l=source.limbs[limb];
+@@ -584,43 +614,62 @@
+ // The main fracture solver decides if those two sides still hold together.
+ inline size_t releaseUnsupported(WoodGrid& g,std::vector<int>& removed){
+     if(removed.empty())return 0;
+-    int stride=g.layer();
+     auto [lo,hi]=std::minmax_element(removed.begin(),removed.end());
+     if(*lo<0||size_t(*hi)>=g.state.size())return 0;
+     int first=g.iy(*lo),last=g.iy(*hi);
+-    auto anchor=[&](int row,int direction){
+-        while(row+direction>=0&&row+direction<g.ny){
+-            auto at=g.state.begin()+(row+direction)*stride;
+-            // A previous crosscut masks the other half of this grid.
+-            if(std::none_of(at,at+stride,[](uint8_t state){return state!=0;}))break;
+-            row+=direction;
+-            if(std::find(at,at+stride,uint8_t(2))==at+stride)break;
+-        }
+-        return row;
++    while(first>g.state.first){--first;if(!g.state.rows[first])break;}
++    while(last+1<g.state.last){++last;if(!g.state.rows[last])break;}
++
++    // Every unchanged column runs continuously from the thick end of
++    // the taper. It therefore reaches an anchor at one end of this band.
++    // Flood only the rectangle containing the changed sites and links,
++    // adding a one-cell collar of those proven-supported columns. Never
++    // anchor at the outside of the trunk if damage reaches that edge.
++    int x0=g.nx,x1=-1,z0=g.nz,z1=-1;
++    for(int j=first;j<=last;j++)for(auto* field:{&g.state,&g.bonds})if(auto& r=field->rows[j]){
++        x0=std::min(x0,r->x0);x1=std::max(x1,r->x1);
++        z0=std::min(z0,r->z0);z1=std::max(z1,r->z1);
++    }
++    if(x1<x0||z1<z0)return 0;
++    bool west=x0>0,east=x1+1<g.nx,south=z0>0,north=z1+1<g.nz;
++    x0-=west;x1+=east;z0-=south;z1+=north;
++    int width=x1-x0+1,depth=z1-z0+1,plane=width*depth;
++    int count=(last-first+1)*plane;
++    // 1/2/4 hold the positive bonds. 8 denotes a live unvisited site.
++    std::vector<uint8_t> links(count);
++    std::vector<int> pending;
++    pending.reserve(plane*2);
++    int p=0;
++    for(int j=first;j<=last;j++)for(int k=z0;k<=z1;k++)for(int i=x0;i<=x1;i++,p++){
++        int col=k*g.nx+i;
++        if(g.state.at(j,col)!=1)continue;
++        auto v=g.bonds.at(j,col);
++        if(i==x1)v&=~1u;
++        if(j==last)v&=~2u;
++        if(k==z1)v&=~4u;
++        if(j==first||j==last||(i==x0&&west)||(i==x1&&east)||(k==z0&&south)||(k==z1&&north))
++            pending.push_back(p);
++        else v|=8;
++        links[p]=v;
++    }
++    if(pending.empty())return 0;
++    auto visit=[&](int id){
++        if(links[id]&8){links[id]&=~8u;pending.push_back(id);}
+     };
+-    first=anchor(first,-1);last=anchor(last,1);
+-    int begin=first*stride,end=(last+1)*stride;
+-    std::vector<uint8_t> tied(end-begin);
+-    std::vector<int> pending;
+-    pending.reserve(stride);
+-    auto link=[&](int id){
+-        if(tied[id-begin]||!g.solid(id))return;
+-        tied[id-begin]=1;
+-        pending.push_back(id);
+-    };
+-    for(int i=0;i<stride;i++){link(begin+i);link(end-1-i);}
+-    if(pending.empty())return 0;
+     while(!pending.empty()){
+         int i=pending.back();pending.pop_back();
+-        for(int axis=0;axis<3;axis++){
+-            int delta=g.step(axis);
+-            if(i+delta<end&&g.linked(i,axis))link(i+delta);
+-            if(i-delta>=begin&&g.linked(i-delta,axis))link(i-delta);
+-        }
++        auto b=links[i];
++        if(b&1)visit(i+1);
++        if(b&2)visit(i+plane);
++        if(b&4)visit(i+width);
++        if(i>=1&&(links[i-1]&1))visit(i-1);
++        if(i>=plane&&(links[i-plane]&2))visit(i-plane);
++        if(i>=width&&(links[i-width]&4))visit(i-width);
+     }
+     size_t before=removed.size();
+-    for(int id=begin;id<end;id++){
+-        if(!tied[id-begin]&&g.erase(id))removed.push_back(id);
++    for(int n=0;n<count;n++)if(links[n]&8){
++        int id=g.cell(x0+n%width,first+n/plane,z0+(n/width)%depth);
++        if(g.erase(id))removed.push_back(id);
+     }
+     return removed.size()-before;
+ }
+--- a/Engine/Archive.hpp
++++ b/Engine/Archive.hpp
+@@ -189,22 +189,39 @@
+             check(grids.insert(g.uid).second&&std::any_of(m.limbs.begin(),m.limbs.end(),
+                 [&](const auto& l){return l.uid==g.uid&&l.role!=TreeRole::Foliage;}));
+             size_t cells=size_t(g.layer())*g.ny;
+-            check(cells<=16000000);
+-            for(auto* p:{&g.state,&g.bonds}){
+-                if constexpr(reading){
+-                    check(cursor+cells<=src.size());
+-                    p->assign(src.begin()+cursor,src.begin()+cursor+cells);
+-                    cursor+=cells;
+-                }else{
+-                    check(out.size()+cells<maxSize&&p->size()==cells);
+-                    out.insert(out.end(),p->begin(),p->end());
++            check(cells<=INT32_MAX);
++            // Preserve the source taper and original addresses after a
++            // split. Recreate the implicit columns before restoring the
++            // excised atoms and individual broken bonds.
++            float length=0,r0=0,r1=0;
++            int sides=0,first=g.state.first,last=g.state.last;
++            uint32_t count=0;
++            if constexpr(!reading){
++                check(g.state.base&&g.state.size()==cells&&g.bonds.size()==cells);
++                const auto& t=*g.state.base;
++                length=t.length;r0=t.r0;r1=t.r1;sides=t.sides;
++                g.changes([&](int,uint8_t){++count;});
++            }
++            (*this)(length,r0,r1,sides,first,last,count);
++            check(length>0&&length<400&&r0>0&&r1>=0&&std::max(r0,r1)<4&&sides>=3&&sides<=16);
++            check(0<=first&&first<last&&last<=g.ny&&count<=cells);
++            check(g.ny==int(ceilf(length/g.pitch))&&g.nx==2*int(ceilf(std::max(r0,r1)/g.pitch))+1);
++            if constexpr(reading){
++                check(cursor+size_t(count)*5<=src.size());
++                g.initialize(length,r0,r1,sides);
++                g.mask(first,last);
++                int previous=-1;
++                for(uint32_t n=0;n<count;n++){
++                    int id=0;uint8_t bits=0;
++                    (*this)(id,bits);
++                    check(id>previous&&g.solid(id)&&bits>=1&&bits<=8);
++                    previous=id;
++                    if(bits==8)check(g.erase(id));
++                    else for(int axis=0;axis<3;axis++)if(bits&(1<<axis))check(g.sever(id,axis));
+                 }
+-            }
+-            if constexpr(reading)for(int i=0;i<int(cells);i++){
+-                check(g.state[i]<=2&&g.bonds[i]<=7&&(!g.bonds[i]||g.solid(i)));
+-                if(g.bonds[i]&1)check(g.ix(i)+1<g.nx&&g.solid(i+1));
+-                if(g.bonds[i]&2)check(g.solid(i+g.layer()));
+-                if(g.bonds[i]&4)check(g.iz(i)+1<g.nz&&g.solid(i+g.nx));
++            }else{
++                check(out.size()+size_t(count)*5<maxSize);
++                g.changes([&](int id,uint8_t bits){(*this)(id,bits);});
+             }
+         });
+     }
+@@ -352,7 +369,7 @@
+         list(debris.chips,500000,[&](WoodChip& chip){
+             (*this)(chip.origin,chip.uid,chip.milligrams,chip.velocity,chip.omega,chip.age,chip.settled,chip.foliage,chip.crushed,chip.mineral);
+             check(chip.origin&&chip.milligrams>0&&chip.age>=0);
+-            list(chip.atoms,1000000,[&](int& id){scalar(id);check(id>=0&&(chip.mineral||id<16000000));});
++            list(chip.atoms,1000000,[&](int& id){scalar(id);check(id>=0);});
+             check(!chip.atoms.empty());
+             pose(chip.pose);
+             geometry(chip.shape);
+@@ -485,6 +502,8 @@
+     void scene(World& w,Eye& eye,float& clock){
+         expect(0x5357424d); // SWBM
+         expect(9);
++        expect(int(lroundf(WoodGrid{}.pitch*1.e6f)));
++        expect(int(lroundf(mineral::pitch*1.e6f)));
+         expect(w.scene);expect(w.island);expect(int(w.style));expect(w.study);
+         (*this)(eye.p,eye.yaw,eye.pitch,eye.fov,clock);
+         check(simd_length(eye.p)<500&&fabsf(eye.pitch)<=1.58f&&eye.fov>15&&eye.fov<145&&clock>=0);
+--- a/Tests/Kerf.cpp
++++ b/Tests/Kerf.cpp
+@@ -64,6 +64,9 @@
+     kerf::Section s(l,g);
+     float u=(row-s.a.y)/(s.b.y-s.a.y);
+     float radius=blend(s.r0,s.r1,u);
++    // The negative side of an odd-sided trunk is a flat face. Measure
++    // depth from that face so a fine pitch still reaches real wood.
++    if(side<0&&(l.sides&1))radius*=cosf(pi/l.sides);
+     std::vector<int> removed;
+     for(int j=row-4;j<row+4;j++)for(int k=0;k<g.nz;k++)for(int i=0;i<g.nx;i++){
+         int id=g.cell(i,j,k);
+@@ -120,13 +123,13 @@
+         sum+=s.volume(id);
+         if(g.iy(id)!=23)continue;
+         auto patch=s.bond(id);
+-        center+=patch.center*patch.area;area+=patch.area;
++        center+=(patch.center-p)*patch.area;area+=patch.area;
+     }
+     float u=24*g.pitch/simd_distance(p,q);
+     float radius=blend(.156f,.114f,u);
+     assert(fabs(sum-tp::volume(m.limbs.front()))<.0000005);
+     assert(fabs(area-3.5*sinf(tau/7)*sq(radius))<.000001);
+-    assert(simd_distance(center/float(area),blend(p,q,u))<.00003f);
++    assert(simd_distance(p+center/float(area),blend(p,q,u))<.00003f);
+     notch(m,24,1,5);
+     notch(m,24,1,9);
+     notch(m,61,-1,6);
+--- a/Tests/Forest.cpp
++++ b/Tests/Forest.cpp
+@@ -109,7 +109,20 @@
+         assert(simd_distance(hit.point,p)<.32f);
+         for (auto cell:chip.atoms) {
+             assert(grid.removed(cell)&&scar.addresses.insert(cell).second);
+-            assert(simd_distance(p,grid.center(cell))<5*grid.pitch);
++            // Preserve the 50 mm physical bound as the lattice is refined.
++            // Every exposed source cell must also contain an actual vertex
++            // of this fragment. Internal sites are surrounded on all sides.
++            assert(simd_distance(p,grid.center(cell))<.05f);
++            bool interior=true;
++            for(int axis=0;axis<3;axis++)for(int sign:{-1,1}){
++                int other=kerf::detail::neighbor(grid,cell,axis,sign);
++                if(std::find(chip.atoms.begin(),chip.atoms.end(),other)==chip.atoms.end())interior=false;
++            }
++            auto center=grid.local(grid.center(cell));
++            assert(interior||std::any_of(chip.shape.v.begin(),chip.shape.v.end(),[&](auto& v){
++                auto delta=grid.local(shaping::xyz(v))-center;
++                return simd_reduce_max(simd_abs(delta))<=grid.pitch*.5f+.000006f;
++            }));
+         }
+         scar.center+=p*chip.milligrams;
+         mg+=chip.milligrams;
+--- a/Tests/Landing.cpp
++++ b/Tests/Landing.cpp
+@@ -89,9 +89,14 @@
+     auto& f=w.forest;
+     FieldRun run(w);
+     run.firstTools();
+-    // The tree on the far edge of the clearing lands on exposed rock.
+-    // Both stone and soil must respond during this replay.
+-    int id=run.faceTree(true);
++    // The pine at the foot of this rock outcrop reaches both exposed
++    // stone and soil during its fall. Select by position so unrelated
++    // changes to the order of generated trees do not move the fixture.
++    run.equip(Item::Axe);
++    int id=-1;
++    for(int k=0;k<int(f.trees.size());k++)
++        if(simd_distance(f.trees[k].base.xz,V2{-13.39f,5.24f})<.12f)id=k;
++    assert(id>=0);
+     auto source=f.trees[id].shape.treeId;
+     int weight=Downwood::weigh(f.trees[id].shape);
+     run.weaken(id);

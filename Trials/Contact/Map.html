@@ -1,0 +1,79 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Subw · Under the crown</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:4vh 5vw;max-width:1140px;background:#101c20;color:#f2f7e9;font:16px/1.5 -apple-system,BlinkMacSystemFont,sans-serif}
+small{color:#9dd8ca;letter-spacing:.15em;font-weight:600}h1{font:500 clamp(34px,5vw,56px)/1.1 Georgia,serif;margin:11px 0}p{color:#bbc9ca;margin:12px 0}a{color:#bbeaca}
+header,nav,section,footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}section{justify-content:start;gap:20px}
+canvas{width:100%;display:block;border-radius:10px;border:1px solid #385052;margin:16px 0}
+button{color:inherit;font:inherit;background:#23383d;border:1px solid #44595c;border-radius:7px;padding:6px 13px;cursor:pointer}button:hover{background:#34535c}
+button:first-child{background:#bfeda6;color:#0c2821;min-width:110px;font-weight:500}
+input{accent-color:#b7ed9b}input[type=range]{width:100%;margin:20px 0}label{cursor:pointer}
+b{font-size:clamp(18px,3vw,29px);font-weight:500;color:#f4f4e6;display:block;font-variant-numeric:tabular-nums}
+footer{margin:22px 0;border-top:1px solid #395157;padding-top:16px;color:#a8bcbe}
+@media(max-width:680px){body{font-size:14px}footer div{width:44%}canvas{height:265px}}
+</style>
+<header><small>SUBW &nbsp; / &nbsp; SEA ARCH</small><a href="Contact.mp4">Watch the fall ↗</a></header>
+<h1>Under the crown</h1>
+<p>Scrub through the fall to see where the wood presses soil down and where that same material piles up. The view looks straight down from the stump to the rock that caught the crown.</p>
+<section><span style="color:#ff9766">● Indentation</span><span style="color:#62d4e2">● Raised rim</span>
+<span style="color:#ffdb83">⊕ Stone contact</span>
+<label><input type="checkbox" id="leaves" checked> <span style="color:#caef85">Leaf contact</span></label>
+<label><input type="checkbox" id="branches" checked> Branches overhead</label></section>
+<canvas id="view" aria-label="Ground height changes below the falling pine"></canvas>
+<nav><button id="run">Replay ¼×</button><button id="rock">Stone impact</button><button id="leaf">First leaves</button><button id="soil">First dent</button><button id="tear">Spray breaks</button><button id="finish">End of clip</button><output id="t"></output></nav>
+<input aria-label="Time since release" id="time" type="range" min="0" step="1">
+<footer><div><b id="volume"></b>Soil moved</div><div><b id="down"></b>Deepest dent</div><div><b id="up"></b>Highest rim</div><div><b id="sprays"></b>Sprays detached</div><div><b id="breaks"></b>Branches broken</div><div><b id="peak"></b>Peak on stone</div><div><b id="loss"></b>Rock chipped</div></footer>
+<p>The blue-grey outline shows the original footprint of the boulder. Peak on stone is the highest single wood–stone contact energy so far. Green dots mark attached leaf vertices within 5 mm of the soil or stone surface. Branch lines show projected centre axes, including those above the ground. Stronger colours show larger changes in average column height. Soil moved counts each transfer, so material can move twice.</p>
+<p>Recorded at 60 Hz in the native simulation. Every frame balances the volume removed and deposited. The visible terrain smooths the joins between neighbouring cells.</p>
+<script>
+const data=DATA_HERE;
+const frames=data.frames,$=id=>document.getElementById(id),slider=$('time'),cv=$('view'),ctx=cv.getContext('2d');
+const extent=data.bounds.slice();
+for(const frame of frames)for(const [x,z] of frame.near){
+ extent[0]=Math.min(extent[0],x);extent[1]=Math.max(extent[1],x);
+ extent[2]=Math.min(extent[2],z);extent[3]=Math.max(extent[3],z);
+}
+slider.max=frames.length-1;
+slider.value=slider.max;
+let playing=false,stamp=0,initial=0;
+function draw(){
+ const f=frames[+slider.value],width=cv.clientWidth,height=innerWidth<=680?265:Math.round(width*.44);
+ cv.width=width*2;cv.height=height*2;
+ ctx.scale(2,2);ctx.fillStyle='#17292c';ctx.fillRect(0,0,width,height);
+ const [a,b,c,d]=extent,s=Math.min(width/(b-a+.62),height/(d-c+.48)),X=x=>width/2+(x-(a+b)/2)*s,Y=z=>height/2+(z-(c+d)/2)*s;
+ ctx.strokeStyle='#2c4144';ctx.lineWidth=.75;
+ ctx.beginPath();for(let i=-250;i<=250;i++){const p=i/10;ctx.moveTo(X(p),0);ctx.lineTo(X(p),height);ctx.moveTo(0,Y(p));ctx.lineTo(width,Y(p))}ctx.stroke();
+ ctx.fillStyle='#4e6371';ctx.lineWidth=.65;ctx.strokeStyle='#607583';
+ for(const [x,z,u,v,r,t] of data.rock){
+  ctx.beginPath();ctx.moveTo(X(x),Y(z));ctx.lineTo(X(u),Y(v));ctx.lineTo(X(r),Y(t));ctx.closePath();ctx.fill();ctx.stroke()
+ }
+ if($('branches').checked)for(const [x,z,u,v,w] of f.wood){ctx.strokeStyle='#c6b7a22e';ctx.lineWidth=Math.max(1,s*w);ctx.lineCap='round';ctx.beginPath();ctx.moveTo(X(x),Y(z));ctx.lineTo(X(u),Y(v));ctx.stroke()}
+ let lo=0,hi=0;
+ for(const [id,h] of f.bed){
+  lo=Math.min(lo,h);hi=Math.max(hi,h);
+  ctx.fillStyle=h<0?'#ff9766':'#62d4e2';ctx.globalAlpha=Math.min(1,.23+.77*Math.sqrt(Math.abs(h)/31));
+  ctx.beginPath();for(const [x,z] of data.cells[id])ctx.lineTo(X(x),Y(z));ctx.closePath();ctx.fill();
+  ctx.globalAlpha=1;ctx.strokeStyle='#0a191c';ctx.lineWidth=.9;ctx.stroke();
+ }
+ if($('leaves').checked)for(const [x,z] of f.near){ctx.beginPath();ctx.arc(X(x),Y(z),2.7,0,Math.PI*2);ctx.fillStyle='#caef85';ctx.fill();ctx.strokeStyle='#384920';ctx.lineWidth=1;ctx.stroke()}
+ if(f.peak>0){
+  const x=X(data.impact[0]),y=Y(data.impact[1]);
+  ctx.beginPath();ctx.strokeStyle='#ffdb83';ctx.lineWidth=2;
+  ctx.arc(x,y,8,0,Math.PI*2);ctx.stroke();
+  ctx.beginPath();ctx.arc(x,y,2.5,0,Math.PI*2);ctx.fillStyle='#ffdb83';ctx.fill();
+ }
+ ctx.fillStyle='#e4eee8';ctx.fillRect(20,height-22,s*.2,2);ctx.font='13px system-ui';ctx.fillText('20 cm',20,height-30);
+ $('t').textContent=((f.i-frames[0].i)/60).toFixed(2)+' s after release';
+ $('volume').textContent=(f.soil*1000).toFixed(1)+' mL';$('down').textContent=(-lo).toFixed(1)+' mm';$('up').textContent=hi.toFixed(1)+' mm';$('sprays').textContent=f.detached;
+ $('loss').textContent=f.stone.toFixed(2)+' g';$('breaks').textContent=f.breaks;$('peak').textContent=f.peak.toFixed(1)+' J';
+}
+function stop(){playing=false;$('run').textContent=+slider.value===frames.length-1?'Replay ¼×':'Play ¼×'}
+function play(now){if(!playing)return;slider.value=initial+Math.floor((now-stamp)*.015);draw();if(+slider.value>=frames.length-1)stop();else requestAnimationFrame(play)}
+$('run').onclick=()=>{if(playing){stop();return}if(+slider.value===frames.length-1)slider.value=0;initial=+slider.value;stamp=performance.now();playing=true;$('run').textContent='Pause';requestAnimationFrame(play)};
+slider.oninput=()=>{stop();draw()};
+for(const [id,test] of [['rock',f=>f.peak>0],['leaf',f=>f.near.length],['soil',f=>f.bed.length],['tear',f=>f.detached],['finish',f=>f===frames.at(-1)]]){
+ const index=frames.findIndex(test);$(id).disabled=index<0;
+ $(id).onclick=()=>{slider.value=index;slider.oninput()}
+}
+$('leaves').oninput=$('branches').oninput=window.onresize=draw;draw()
+</script></html>

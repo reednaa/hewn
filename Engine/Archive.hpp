@@ -1,0 +1,613 @@
+#pragma once
+#include "World.hpp"
+#include <cstring>
+#include <unordered_map>
+#include <unordered_set>
+#include <filesystem>
+#include <fstream>
+#include <span>
+#include <source_location>
+#include <stdexcept>
+#include <type_traits>
+
+namespace sw::archive {
+
+using Bytes=std::vector<uint8_t>;
+constexpr size_t maxSize=192u*1024u*1024u;
+inline void check(bool ok,std::source_location at=std::source_location::current()){
+    if(!ok)throw std::runtime_error("Damaged or incompatible save at "+std::to_string(at.line()));
+}
+template<bool reading>
+struct Archive {
+    std::span<const uint8_t> src{};
+    Bytes out;
+    size_t cursor=0;
+    template<class T>
+    void scalar(T& t){
+        static_assert(std::is_arithmetic_v<T>);
+        if constexpr(reading){
+            check(cursor+sizeof(T)<=src.size());
+            std::memcpy(&t,src.data()+cursor,sizeof(T));
+            cursor+=sizeof(T);
+            if constexpr(std::is_floating_point_v<T>)check(std::isfinite(t)&&std::abs(t)<1.e8);
+        }else{
+            auto* p=reinterpret_cast<const uint8_t*>(&t);
+            out.insert(out.end(),p,p+sizeof(T));
+        }
+    }
+    void value(bool& v){
+        uint8_t t=v;
+        scalar(t);check(t<=1);v=t;
+    }
+    void value(Item& item){
+        uint8_t i=uint8_t(item);scalar(i);check(i<=uint8_t(Item::Count));item=Item(i);
+    }
+    template<class T>void value(T& v){scalar(v);}
+    void value(V3& v){
+        float p[3]={v.x,v.y,v.z};
+        for(auto& f:p)scalar(f);
+        v={p[0],p[1],p[2]};
+    }
+    void value(V2& v){
+        float a=v.x,b=v.y;scalar(a);scalar(b);v={a,b};
+    }
+    void value(Mix& mix){
+        for(auto& amount:mix.amount){
+            scalar(amount);check(amount>=0&&amount<Units(1000000)*1000000000);
+        }
+        list(mix.portions,1000000,[&](Portion& p){
+            (*this)(p.start,p.count,p.source,p.kind);
+            check(p.source<Bed::count&&p.kind<Count&&p.count>0&&uint64_t(p.start)+p.count<=UINT32_MAX);
+        });
+        check(mix.accounted());
+    }
+    template<class... T>void operator()(T&... t){(value(t),...);}
+    void expect(int reference){
+        int read=reference;
+        scalar(read);check(reference==read);
+    }
+    template<class T,class F>void list(std::vector<T>& a,size_t maximum,F fields){
+        uint32_t count=uint32_t(a.size());
+        scalar(count);
+        check(count<=maximum);
+        if constexpr(reading)a.resize(count);
+        for(auto& row:a)fields(row);
+    }
+    void soil(World& w){
+        auto& b=w.bed;
+        auto& tool=w.tool;
+        Mix before;
+        if constexpr(reading)before=b.inventory();
+        auto changed=[](const Column& c){return c.initial!=c.top+c.subsoil||c.loose.volume()!=0;};
+        int n=0;
+        if constexpr(!reading)for(auto& c:b.cells)n+=changed(c);
+        scalar(n);check(n>=0&&n<=Bed::count);
+        int id=-1;
+        for(int i=0;i<n;i++){
+            int next=id+1;
+            if constexpr(!reading)while(next<Bed::count&&!changed(b.cells[next]))next++;
+            scalar(next);check(next>id&&next<Bed::count);
+            id=next;
+            auto& c=b.cells[id];
+            Units top=c.top,subsoil=c.subsoil;
+            (*this)(top,subsoil,c.loose);
+            if constexpr(reading){
+                check(top>=0&&top<=c.top&&subsoil>=0&&subsoil<=c.subsoil);
+                c.top=top;c.subsoil=subsoil;
+                check(c.loose.volume()<Units(500000000));
+                b.touch(id);
+            }
+        }
+        if constexpr(reading){
+            b.active.clear();
+            std::fill(b.queued.begin(),b.queued.end(),0);
+        }
+        list(b.active,Bed::count,[&](int& i){
+            scalar(i);check(i>=0&&i<Bed::count);
+            if constexpr(reading){check(!b.queued[i]);b.queued[i]=1;}
+        });
+        (*this)(tool.load,tool.escaped,tool.strokes,tool.ticks,tool.random.seed,tool.target,tool.direction,
+                tool.remainder,tool.resistance,tool.progress,tool.tilt,tool.release,tool.primitive,tool.equipped);
+        check(tool.strokes>=0&&tool.ticks>=0&&tool.ticks<2000000000&&std::abs(tool.remainder)<.03&&
+              tool.load.volume()<=tool.capacity&&tool.progress>=-1.f&&tool.progress<1.2f&&tool.tilt>=0&&tool.tilt<=1);
+        list(tool.parcels,10000,[&](Parcel& p){
+            (*this)(p.p,p.v,p.rotation,p.matter,p.radius,p.age,p.bounces,p.seed);
+            check(p.age>=0&&p.age<=6.f&&p.radius>=0&&p.radius<1.f&&p.bounces>=0&&p.bounces<=1);
+            check(p.matter.volume()<litre);
+        });
+        if constexpr(reading){
+            b.updateMeshes();
+            check(b.inventory()+tool.inventory()==before);
+        }
+        check(b.conserved(tool.inventory()));
+    }
+    void meadow(World& w){
+        auto& m=w.meadow;
+        auto& mover=m.mower;
+        expect(int(m.stems.size()));
+        auto before=reading?m.total():int64_t(0);
+        (*this)(m.clock,m.remainder,m.random.seed,m.cuts,mover.clearance,mover.equipped);
+        check(m.cuts>=0&&m.cuts<=1000000&&
+              m.clock>=0&&std::abs(m.remainder)<.02&&mover.clearance>=.04f&&mover.clearance<=.24f);
+        for(auto& cut:m.retained){scalar(cut);check(cut>=0&&cut<=1.f);}
+        [&]<class M>(M& meadow){
+            if constexpr(requires{meadow.archive(*this,reading);})check(meadow.archive(*this,reading));
+        }(m);
+        auto clipping=[&](auto& c){
+            (*this)(c.source,c.lo,c.hi,c.p,c.velocity,c.axis,c.spin,c.age);
+            if constexpr(requires{c.archive(*this);})check(c.archive(*this));
+            check(c.source>=0&&c.source<int(m.stems.size())&&c.lo>=0&&c.lo<=c.hi&&c.hi<=1.f);
+        };
+        list(m.airborne,100000,clipping);
+        list(m.outside,1000000,clipping);
+        list(m.settled,1000000,clipping);
+        check(m.conserved());
+        if constexpr(reading){
+            m.bedRevision=w.bed.revision;
+            for(size_t i=0;i<m.checked.size();i++)m.checked[i]=w.bed.patches[i].revision;
+            m.revision++;m.landingRevision++;
+            check(m.total()==before);
+        }
+    }
+    std::unordered_map<uint64_t,ArtifactRef> library;
+    std::unordered_set<uint64_t> held,parents;
+    void geometry(Mesh& m){
+        static_assert(std::is_trivially_copyable_v<Vertex>);
+        uint32_t count=uint32_t(m.v.size());
+        (*this)(m.treeId,count);
+        check(count&&count%3==0&&count<4000000);
+        size_t n=sizeof(Vertex)*size_t(count);
+        if constexpr(reading){
+            check(cursor+n<=src.size());
+            m.v.resize(count,Vertex({},Y,0,0));
+            std::memcpy(m.v.data(),src.data()+cursor,n);
+            cursor+=n;
+            for(const auto& v:m.v){
+                auto p=shaping::xyz(v);
+                check(treeparts::finite(p)&&simd_length_squared(p)<4.e6f);
+                check((v.attrs&255)<=Loose);
+            }
+        }else{
+            check(n+out.size()<maxSize);
+            auto* p=reinterpret_cast<const uint8_t*>(m.v.data());
+            out.insert(out.end(),p,p+n);
+        }
+        list(m.limbs,std::min<size_t>(count/3,65536),[&](TreeLimb& l){
+            uint32_t role=uint32_t(l.role);
+            (*this)(l.a,l.b,l.r0,l.r1,l.u0,l.u1,l.attach,l.parent,l.uid,l.first,l.count,
+                    l.sides,l.grams,l.extraMg,l.faces,l.quads,l.netVolume,role);
+            check(role<=uint32_t(TreeRole::Foliage)&&l.grams<=10000000);
+            l.role=TreeRole(role);
+        });
+        check(m.treeId?treeparts::valid(m):m.limbs.empty());
+        std::unordered_set<uint32_t> grids;
+        list(m.grids,m.limbs.size(),[&](WoodGrid& g){
+            (*this)(g.origin,g.x,g.y,g.z,g.pitch,g.nx,g.ny,g.nz,g.uid);
+            check(g.nx>0&&g.nx<=1025&&g.nz==g.nx&&g.ny>0&&g.ny<65536&&g.pitch==WoodGrid{}.pitch);
+            check(fabsf(simd_length(g.x)-1)<.003f&&fabsf(simd_length(g.y)-1)<.003f&&
+                  simd_distance(cross(g.x,g.y),g.z)<.003f);
+            check(grids.insert(g.uid).second&&std::any_of(m.limbs.begin(),m.limbs.end(),
+                [&](const auto& l){return l.uid==g.uid&&l.role!=TreeRole::Foliage;}));
+            size_t cells=size_t(g.layer())*g.ny;
+            check(cells<=INT32_MAX);
+            // Preserve the source taper and original addresses after a
+            // split. Recreate the implicit columns before restoring the
+            // excised atoms and individual broken bonds.
+            float length=0,r0=0,r1=0;
+            int sides=0,first=g.state.first,last=g.state.last;
+            uint32_t count=0;
+            if constexpr(!reading){
+                check(g.state.base&&g.state.size()==cells&&g.bonds.size()==cells);
+                const auto& t=*g.state.base;
+                length=t.length;r0=t.r0;r1=t.r1;sides=t.sides;
+                g.changes([&](int,uint8_t){++count;});
+            }
+            (*this)(length,r0,r1,sides,first,last,count);
+            check(length>0&&length<400&&r0>0&&r1>=0&&std::max(r0,r1)<4&&sides>=3&&sides<=16);
+            check(0<=first&&first<last&&last<=g.ny&&count<=cells);
+            check(g.ny==int(ceilf(length/g.pitch))&&g.nx==2*int(ceilf(std::max(r0,r1)/g.pitch))+1);
+            if constexpr(reading){
+                check(cursor+size_t(count)*5<=src.size());
+                g.initialize(length,r0,r1,sides);
+                g.mask(first,last);
+                int previous=-1;
+                for(uint32_t n=0;n<count;n++){
+                    int id=0;uint8_t bits=0;
+                    (*this)(id,bits);
+                    check(id>previous&&g.solid(id)&&bits>=1&&bits<=16);
+                    previous=id;
+                    if(bits==16)check(g.erase(id));
+                    else for(int axis=0;axis<4;axis++)if(bits&(1<<axis))check(g.sever(id,axis));
+                }
+            }else{
+                check(out.size()+size_t(count)*5<maxSize);
+                g.changes([&](int id,uint8_t bits){(*this)(id,bits);});
+            }
+        });
+    }
+    void pose(shaping::Frame& p){
+        (*this)(p.origin,p.x,p.y,p.z);
+        check(simd_length(p.origin)<500&&fabsf(simd_length(p.x)-1.f)<.002f&&
+              fabsf(simd_length(p.y)-1.f)<.002f&&simd_distance(cross(p.x,p.y),p.z)<.003f);
+    }
+    // A reference can occur many times in the history of a split. Exactly
+    // one object definition is written for each identity. Parent references
+    // cannot also occur as independent objects in any live location.
+    void specimen(ArtifactRef& entry,int depth=0){
+        uint64_t id=entry?entry->id:0;
+        scalar(id);
+        check(id&&depth<32);
+        if(!depth)check(held.insert(id).second);
+        else parents.insert(id);
+        auto [it,added]=library.try_emplace(id,nullptr);
+        if(!added){
+            check(bool(it->second));
+            if constexpr(reading)entry=it->second;
+            else check(entry==it->second);
+            return;
+        }
+        std::shared_ptr<Artifact> a;
+        if constexpr(reading)a=std::make_shared<Artifact>();
+        else a=std::make_shared<Artifact>(*entry);
+        a->id=id;
+        (*this)(a->item,a->grams,a->seed,a->length,a->diameter,a->flex,a->curve);
+        check(validItem(a->item)&&a->grams>=0&&a->grams<=10000000&&a->length>=0&&a->length<100.f&&
+            a->diameter>=0&&a->diameter<50.f&&a->flex>=0&&a->flex<=1.f);
+        scalar(a->extraMg);
+        list(a->ancestors,256,[&](uint64_t& parent){scalar(parent);check(parent&&parent!=id);});
+        scalar(a->mineralOrigin);
+        list(a->sourceCells,1000000,[&](int& cell){scalar(cell);check(cell>=0);});
+        for(auto parent:a->ancestors)parents.insert(parent);
+        (*this)(a->wear,a->damageWork,a->grip,a->anchor,a->offset,a->angles,a->jointLimit,a->jointLoad);
+        check(a->wear>=0 && a->damageWork>=0 && a->jointLimit>=0 && a->jointLoad>=0);
+        bool cracked=bool(a->mineralState);
+        value(cracked);
+        if(cracked){
+            check(a->item==Item::Stone);
+            auto h=a->mineralState?std::make_shared<MineralState>(*a->mineralState):std::make_shared<MineralState>();
+            scalar(h->initialMg);
+            check(h->initialMg>=a->milligrams());
+            geometry(h->original);
+            StoneRock rock;
+            check(mineral::source(rock,h->original,int(h->original.v.size()),0,int(a->seed)));
+            check(rock.original.v.size()==h->original.v.size());
+            int prev=-1;
+            list(h->removed,100000,[&](int& id){
+                scalar(id);check(id>prev&&id<rock.count());prev=id;
+            });
+            std::unordered_set<int> crackedIds;
+            list(h->cracks,100000,[&](MineralState::Crack& c){
+                (*this)(c.atom,c.joules);
+                check(c.atom>=0&&c.atom<rock.count()&&c.joules>0&&crackedIds.insert(c.atom).second&&
+                    !std::binary_search(h->removed.begin(),h->removed.end(),c.atom));
+            });
+            a->mineralState=h;
+        }
+        geometry(a->shape);
+        list(a->parts,256,[&](ArtifactRef& input){specimen(input,depth+1);});
+        check(validArtifact(a));
+        if(a->shape.treeId)check(a->milligrams()==treeparts::milligrams(a->shape));
+        if(a->parts.size()>1)check(stockMilligrams(a->parts)==a->milligrams());
+        if(a->parts.size()==1)check(a->parts[0]->milligrams()>=a->milligrams());
+        if(a->item==Item::Bow)check(workshop::profile(a->parts).span>0);
+        if(a->item==Item::Spade)check(stockCount(a->parts,Item::Stone)==2);
+        if constexpr(reading)entry=a;
+        library[id]=entry;
+    }
+    void stock(Stock& items,size_t limit=4096){
+        list(items,limit,[&](ArtifactRef& a){specimen(a);});
+    }
+    void woods(World& w){
+        auto& f=w.forest;
+        expect(int(f.trees.size()));
+        (*this)(f.cuts,f.chips.seed);
+        auto& impacts=f.landing;
+        (*this)(impacts.stoneAtoms,impacts.rockImpacts,impacts.displaced,impacts.peakStone,impacts.peakEarth,impacts.point);
+        (*this)(impacts.branchBreaks,impacts.branchBonds,impacts.peakStrain,impacts.peakBend,impacts.breakPoint);
+        check(impacts.stoneAtoms>=0&&impacts.rockImpacts>=0&&impacts.displaced>=0&&
+              impacts.branchBreaks>=0&&impacts.branchBonds>=0&&impacts.peakStrain>=0&&impacts.peakBend>=0);
+        for(auto& tree:f.trees){
+            auto& cut=tree.cut;
+            (*this)(cut.removed,cut.direction,cut.pivot,cut.moving,cut.radius,cut.felled,cut.changed);
+            check(cut.removed>=0&&cut.radius>=0&&cut.radius<10&&!(cut.moving&&cut.felled));
+            check(cut.changed||(!cut.removed&&!cut.moving&&!cut.felled));
+            if(cut.changed){
+                auto expected=tree.shape.treeId;
+                geometry(tree.shape);check(expected&&tree.shape.treeId==expected);
+            }
+            value(tree.stir);
+            check(tree.stir>=0&&tree.stir<1);
+            if(tree.stir>0){
+                if constexpr(reading)check(tree.leaves.fit(tree.shape)&&!tree.leaves.points.empty());
+                for(auto& p:tree.leaves.points){
+                    (*this)(p.shift,p.velocity);
+                    check(simd_length(p.shift)<100&&simd_length(p.velocity)<500);
+                }
+            }
+        }
+        std::unordered_set<int> hinges;
+        list(f.wood,8192,[&](Downwood& body){
+            bool carried=bool(body.record);
+            (*this)(body.id,body.grams,body.hinge,body.resting,carried);
+            pose(body.pose);
+            if(carried){
+                specimen(body.record);
+                if constexpr(reading)body.shape=body.record->shape;
+                check(body.record->id==body.id&&body.shape.treeId&&body.record->grams==body.grams);
+            }else{
+                check(body.id&&held.insert(body.id).second);
+                geometry(body.shape);
+                check(body.shape.treeId!=0);
+            }
+            check(body.grams>0&&Downwood::weigh(body.shape)==body.grams);
+            check(body.hinge>=-1&&body.hinge<int(f.trees.size()));
+            auto& motion=body.motion;
+            if constexpr(reading)if(!body.resting)check(motion.fit(body.shape,body.grams));
+            (*this)(motion.velocity,motion.omega,motion.quiet);
+            auto& branches=motion.branches;
+            bool hasBends=!branches.bends.empty();
+            value(hasBends);
+            if(hasBends){
+                if constexpr(reading)check(branches.fit(body.shape)&&!branches.bends.empty());
+                for(auto& b:branches.bends){
+                    (*this)(b.angle,b.rate);
+                    check(simd_length(b.angle)<4&&simd_length(b.rate)<10000);
+                }
+                if constexpr(reading)branches.refresh();
+            }
+            auto& leaves=body.leaves;
+            bool flex=!leaves.points.empty();
+            (*this)(flex,body.stir);
+            check(body.stir>=0&&body.stir<1&&(!body.stir||flex));
+            if(flex){
+                if constexpr(reading)check(leaves.fit(body.shape)&&!leaves.points.empty());
+                for(auto& p:leaves.points){
+                    (*this)(p.shift,p.velocity);
+                    check(simd_length(p.shift)<100&&simd_length(p.velocity)<500);
+                }
+            }
+            check(motion.quiet>=0&&simd_length(motion.velocity)<500&&simd_length(motion.omega)<10000);
+            if(body.hinge>=0){
+                auto& b=body.bridge;
+                (*this)(b.local,b.anchor,b.axis,b.angle);
+                list(b.ties,500000,[&](wood::Bridge::Tie& t){
+                    (*this)(t.atom,t.lever,t.failure,t.force);
+                    check(t.atom>=0&&t.lever>0&&t.failure>0&&t.force>0);
+                });
+                check(b.ties.empty()||fabsf(simd_length(b.axis)-1.f)<.002f);
+                auto& tree=f.trees[body.hinge];
+                check(tree.cut.moving==body.id&&!body.resting&&tree.shape.treeId==body.shape.treeId);
+                check(hinges.insert(body.hinge).second);
+            }
+        });
+        for(int i=0;i<int(f.trees.size());i++)check(f.trees[i].falling()==hinges.contains(i));
+        auto& debris=f.debris;
+        expect(int(debris.natural));
+        size_t index=0;
+        list(debris.chips,500000,[&](WoodChip& chip){
+            // Existing leaves are regenerated from their seed and keep
+            // their exact original geometry. Only their motion can change.
+            if(index++<debris.natural){
+                check(chip.foliage&&chip.origin&&chip.uid);
+                expect(int(chip.uid));
+                (*this)(chip.settled,chip.age);
+                check(chip.age>=0);
+                pose(chip.pose);
+                if(!chip.settled)(*this)(chip.velocity,chip.omega);
+                else if constexpr(reading)chip.velocity=chip.omega={};
+                return;
+            }
+            (*this)(chip.origin,chip.uid,chip.milligrams,chip.velocity,chip.omega,chip.age,chip.settled,chip.foliage,chip.crushed,chip.mineral);
+            check(chip.origin&&chip.milligrams>0&&chip.age>=0);
+            list(chip.atoms,1000000,[&](int& id){scalar(id);check(id>=0);});
+            check(!chip.atoms.empty());
+            pose(chip.pose);
+            geometry(chip.shape);
+        });
+        check(debris.chips.size()>=debris.natural);
+        if constexpr(reading)debris.rebuild();
+        if constexpr(reading){
+            f.bedRevision=w.bed.revision;
+            f.rebuild(true);
+        }
+    }
+    void minerals(World& w){
+        list(w.stoneDamage.rocks,100000,[&](StoneRock& rock){
+            (*this)(rock.face,rock.milligrams);
+            check(rock.face>=0&&rock.face%3==0&&rock.milligrams>=0);
+            list(rock.grid.pages,mineral::Grid::maxPages,[&](uint64_t& key){scalar(key);});
+            list(rock.removed,16000000,[&](int& id){scalar(id);check(id>=0);});
+            list(rock.wear,1000000,[&](StoneWear& h){
+                (*this)(h.atom,h.work);
+                check(h.atom>=0&&h.work>=0);
+            });
+        });
+        if constexpr(reading){
+            check(w.stoneDamage.restore(w));
+            w.indexRocks();
+        }
+    }
+    void life(World& w){
+        auto& a=w.actions;
+        auto& s=w.survival;
+        auto& bow=a.bow;
+        expect(itemCount);
+        Stock cargo=s.inv.stock();
+        stock(cargo);
+        if constexpr(reading)check(s.inv.put(cargo));
+        auto object=s.inv.hauled();
+        bool hauling=bool(object);
+        scalar(hauling);
+        if(hauling){
+            specimen(object);
+            if constexpr(reading)check(s.inv.haul(object));
+            auto& h=a.haul;
+            (*this)(h.id,h.last,h.grip);
+            pose(h.pose);
+            check(h.id==object->id&&fabsf(h.grip)<object->length);
+        }
+        (*this)(a.held,bow.shots);
+        uint8_t how=uint8_t(a.motion);
+        (*this)(how,a.grip);check(how<=uint8_t(Motion::Draw));a.motion=Motion(how);
+        check((slotFor(a.held)>=0||a.motion!=Motion::Standard)&&(!validItem(a.held)||s.inv.has(a.held)));
+        if(w.tool.primitive){
+            auto tool=s.inv.find(a.held);
+            check(tool&&(a.motion==Motion::Scoop||a.held==Item::Spade)&&w.tool.equipped);
+            w.tool.fit(tool);
+            check(w.tool.load.volume()<=w.tool.capacity);
+        }
+        stock(bow.outside);
+        for(auto& obj:bow.outside)check(Archery::canShoot(*obj));
+        check(bow.shots>=0&&bow.shots<=1000000&&int(bow.outside.size())<=bow.shots);
+        list(bow.shafts,5000,[&](Shaft& sh){
+            uint8_t kind=uint8_t(sh.impact);
+            (*this)(sh.point,sh.velocity,kind,sh.time,sh.drag);
+            specimen(sh.object);
+            check(Archery::canShoot(*sh.object)&&sh.drag>0&&sh.drag<.1f);
+            check(kind<=uint8_t(Impact::Basket)&&sh.time>=0&&sh.time<=8.1f);
+            check(simd_length(sh.point)<1000.f&&simd_length(sh.velocity)<500.f);
+            sh.impact=Impact(kind);
+        });
+        a.airborne.archive(*this,reading);
+        woods(w);
+        list(s.nodes,12000,[&](Resource& r){
+            (*this)(r.p,r.tool,r.seed,r.dropped,r.axis);
+            stock(r.objects);
+            for(auto& obj:r.objects)check(obj->item==r.item());
+            check(r.tool==Item::Count||r.tool==Item::Pick);
+            check(simd_length(r.p)<200&&simd_length(r.axis)<1.01f);
+        });
+        auto plans=w.housing.plans();
+        list(plans,100,[&](HousePlan& p){
+            (*this)(p.center,p.level,p.angle,p.roof,p.gable);
+            for(int i=0;i<4;i++){
+                uint8_t part=uint8_t(p.panels[i]);
+                (*this)(p.ground[i],part,p.open[i]);
+                check(part<=uint8_t(HousePart::Roof));p.panels[i]=HousePart(part);
+            }
+            for(auto& group:p.stock)stock(group,128);
+            [&]<class P>(P& plan){
+                if constexpr(requires{plan.lost;})for(auto& mask:plan.lost)scalar(mask);
+            }(p);
+        });
+        w.housing.structure.archive(*this,reading);
+        if constexpr(reading){check(w.housing.restore(w,plans));w.housing.restoreFrame();}
+        auto& note=w.notebook;
+        auto step=[&](work::Step& s){
+            auto op=uint8_t(s.op);
+            scalar(op);s.op=work::Op(op);
+            for(auto* r:{&s.target,&s.tool})(*this)(r->kind,r->length,r->diameter,r->tolerance,r->sharp,r->from);
+            (*this)(s.at,s.angles,s.grip,s.effort,s.goal,s.side,s.strands);
+            check(s.op!=work::Op::Include);
+        };
+        auto& job=note.job;
+        int n=0;
+        list(job.steps,1024,[&](work::Step& s){step(s);check(s.valid(n++));});
+        list(job.done,job.steps.size(),[&](uint64_t& id){scalar(id);});
+        (*this)(job.target,job.tool,job.site,job.anchored);
+        list(note.history,512,[&](work::Record& r){
+            step(r.step);check(r.step.valid(1024));(*this)(r.a,r.b,r.out);
+            list(r.supplies,256,[&](uint64_t& id){scalar(id);check(id!=0);});
+        });
+        [&]<class H>(H& h){
+            if constexpr(requires{h.archive(*this,reading);})check(h.archive(*this,reading));
+        }(w.housing);
+        list(w.storage.baskets,512,[&](Basket& b){
+            (*this)(b.p,b.yaw);
+            stock(b.frame,128);stock(b.contents);
+        });
+        for(auto id:parents)check(!held.contains(id));
+        if constexpr(reading){
+            check(w.storage.restore(w));
+            s.restore(w);
+            w.updateCover();
+        }
+    }
+    void motion(World& w){
+        // Save transient motion that would otherwise visibly jump in a
+        // restored view. Input latches (mouse buttons and keys) are released.
+        auto& f=w.wildlife;
+        if constexpr(reading)f.init(w);
+        (*this)(f.time,f.remainder,f.r.seed);
+        check(f.time>=0&&std::abs(f.remainder)<.02);
+        for(auto& b:f.bugs){
+            (*this)(b.p,b.v,b.heading,b.wait,b.fade,b.site);
+            check(b.site>=-1&&b.site<int(f.sites.size()));
+        }
+        auto& a=w.actions;
+        (*this)(a.remainder,a.swing,a.hit,a.impactPhase,a.bow.recoil);
+        check(std::abs(a.remainder)<.02&&a.swing>=0&&a.swing<=1&&a.bow.recoil>=0&&a.bow.recoil<=1.f);
+        check(a.impactPhase>=0&&a.impactPhase<=1);
+        if(a.swing>0)for(auto* e:{&a.previousEye,&a.impactEye}){
+            (*this)(e->p,e->yaw,e->pitch,e->fov);
+            check(simd_length(e->p)<500&&fabsf(e->pitch)<1.58f&&e->fov>15&&e->fov<145);
+        }
+        if constexpr(reading)a.mount(w);
+        if constexpr(reading){
+            a.bow.bed=w.bed.revision;
+            a.bow.nodes=w.survival.revision;
+            a.bow.trees=w.forest.revision;
+            a.bow.structure=w.housing.revision;
+            a.bow.baskets=w.storage.revision;
+        }
+    }
+    void scene(World& w,Eye& eye,float& clock){
+        expect(0x5357424d); // SWBM
+        expect(12);
+        expect(int(lroundf(WoodGrid{}.pitch*1.e6f)));
+        expect(int(lroundf(mineral::pitch*1.e6f)));
+        expect(w.scene);expect(w.island);expect(int(w.style));expect(w.study);
+        (*this)(eye.p,eye.yaw,eye.pitch,eye.fov,clock);
+        check(simd_length(eye.p)<500&&fabsf(eye.pitch)<=1.58f&&eye.fov>15&&eye.fov<145&&clock>=0);
+        soil(w);minerals(w);meadow(w);life(w);motion(w);
+        expect(0x53574245);
+        if constexpr(reading)check(cursor==src.size());
+    }
+};
+
+inline uint32_t checksum(std::span<const uint8_t> bytes){
+    uint32_t v=2166136261u;
+    for(auto b:bytes)v=(v^b)*16777619u;
+    return v;
+}
+inline Bytes capture(World& w,Eye eye,float time){
+    Archive<false> store;
+    store.scene(w,eye,time);
+    uint32_t sum=checksum(store.out);
+    store.scalar(sum);
+    check(store.out.size()<=maxSize);
+    return std::move(store.out);
+}
+// Always read into an independently generated world. A bad file cannot
+// partially replace the live world, camera or renderer buffers.
+inline void resume(World& fresh,Eye& eye,float& time,const Bytes& bytes){
+    check(bytes.size()>=8&&bytes.size()<=maxSize);
+    auto body=std::span<const uint8_t>(bytes).first(bytes.size()-4);
+    uint32_t sum;
+    std::memcpy(&sum,bytes.data()+body.size(),4);
+    check(sum==checksum(body));
+    Archive<true> read{body};
+    read.scene(fresh,eye,time);
+}
+inline Bytes load(const std::filesystem::path& path){
+    std::ifstream stream(path,std::ios::binary|std::ios::ate);
+    if(!stream)throw std::runtime_error("No save for this landscape");
+    auto n=stream.tellg();
+    check(n>0&&n<=std::streamoff(maxSize));
+    Bytes data(static_cast<size_t>(n));
+    stream.seekg(0);
+    stream.read(reinterpret_cast<char*>(data.data()),n);
+    if(!stream)throw std::runtime_error("Could not read save");
+    return data;
+}
+inline void store(const std::filesystem::path& path,const Bytes& data){
+    if(!path.parent_path().empty())std::filesystem::create_directories(path.parent_path());
+    auto temp=path;
+    temp+=".new";
+    std::ofstream stream(temp,std::ios::binary|std::ios::trunc);
+    stream.write(reinterpret_cast<const char*>(data.data()),std::streamsize(data.size()));
+    stream.close();
+    if(!stream)throw std::runtime_error("Could not write save");
+    std::filesystem::rename(temp,path);
+}
+}

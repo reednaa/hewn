@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Subw · Grass and leaves</title>
+<style>
+:root{color-scheme:dark;--ink:#f0f3e9;--muted:#a7b7af;--line:#324642;--bright:#d4ed89;--dark:#0c1718}
+*{box-sizing:border-box}
+body{margin:0;background:var(--dark);color:var(--ink);font:15px/1.5 system-ui,-apple-system,sans-serif}
+main{width:min(1380px,94vw);margin:0 auto 40px}
+header,footer,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:24px 0 16px}h1{font:500 clamp(26px,3vw,43px)/1.1 Georgia,serif;margin:6px 0 0;letter-spacing:-.025em}
+.eyebrow,small{color:var(--muted);font:500 11px/1.4 ui-monospace,monospace;letter-spacing:.11em;text-transform:uppercase}
+.eyebrow{color:var(--bright)}a{color:var(--ink);text-underline-offset:4px;text-decoration-color:#638282}
+section{display:grid;grid-template-columns:minmax(0,1fr) clamp(265px,24vw,330px);border:1px solid var(--line);background:#101f1e;border-radius:14px;overflow:hidden}
+video{display:block;width:100%;aspect-ratio:16/9;background:black}
+aside{padding:clamp(17px,1.85vw,30px);border-left:1px solid var(--line);display:flex;flex-direction:column}
+h2{font:normal clamp(23px,2vw,32px)/1.15 Georgia,serif;margin:13px 0}
+p{color:#b9cac1;margin:0 0 18px}dl{margin:auto 0 0}dl div{border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:baseline;padding:10px 0}
+dt{font-size:13px;color:var(--muted)}dd{margin:0;font-size:19px;color:var(--bright);font-variant-numeric:tabular-nums}
+button{margin:0;color:var(--ink);background:#1a2b2a;border:1px solid var(--line);font:inherit;border-radius:7px;padding:8px 14px;cursor:pointer}
+button:hover{background:#314540}button[aria-current=true],#play{background:var(--bright);color:#10211b;border-color:transparent}
+nav{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin:12px 0 20px}
+nav button{line-height:1.25;padding:11px 5px;font-size:14px}
+#play{min-width:85px}#clock{font:13px ui-monospace,monospace;color:var(--muted);white-space:nowrap}
+input{width:100%;accent-color:var(--bright);margin:0;cursor:ew-resize}article{min-width:0;display:flex;flex-direction:column;background:#091011}
+.row{padding:13px 14px;flex:1}select{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer}
+footer{border-top:1px solid var(--line);padding:15px 0;color:var(--muted);font-size:13px;align-items:start}
+footer span{max-width:810px}footer a{white-space:nowrap}
+@media(max-width:850px){section{display:flex;flex-direction:column}aside{border:0}nav{display:flex;flex-wrap:wrap}nav button{flex:auto;padding:10px}footer{flex-wrap:wrap}h1{font-size:29px}.row{gap:7px;padding:10px 7px}.row button{padding:6px 10px}#play{min-width:56px}#clock{font-size:11px}.row select{font-size:12px}header a{font-size:13px}dl div{padding:6px 0}}
+</style>
+<main>
+<header><div><div class="eyebrow">Subw &nbsp; / &nbsp; Field study 11</div><h1>Grass and leaves</h1></div><a href="Growth.mp4">Open film ↗</a></header>
+<section>
+<article>
+<video id="film" src="Growth.mp4" poster="Meadow.png" muted playsinline preload="auto" aria-label="Grass and leaves in the cove, river and tarn"></video>
+<div class="row">
+<button id="play">Play</button><button id="prev" aria-label="Previous frame">‹</button>
+<input type="range" aria-label="Film frame" id="scrub" min="0" max="797" step="1" value="0">
+<button id="next" aria-label="Next frame">›</button><span id="clock">001 / 798</span>
+<select aria-label="Playback speed" id="speed"><option value="1">1×</option><option value=".5">½×</option><option value=".25">¼×</option></select>
+</div></article>
+<aside><small id="counter"></small><h2 id="chapter"></h2><p id="text"></p><dl id="values"></dl></aside>
+</section>
+<nav id="scenes" aria-label="Chapters"></nav>
+<footer><span>Space plays or pauses. The arrow keys step one frame at a time. Counts come from a separate replay of the same simulation inputs. Each chapter starts fresh. Axe strokes play at half speed, the autumn walk at two-thirds speed. The last view of the mown lane is held still.</span><a href="Growth.csv" download>Download frame data ↓</a></footer>
+</main>
+<script>
+const records = /*FRAME_DATA*/ [];
+const el = id => document.getElementById(id);
+const film=el('film'),bar=el('scrub');
+const number = x => x.toLocaleString('en-US');
+const grams = x => (x/1e6).toFixed(3)+' g';
+const chapters=[
+ ['Cove','At the cove','Look under the flowers. A stem, its bent shape and its flower head travel together. The count includes the full playable ground.',r=>[['Stems',number(r.stems)],['Bend records',number(r.bends)],['Clippings',r.cuts]]],
+ ['Pine','A low bough','The edge crosses the moving leaf plates. A cut can leave the base attached. Watch a tip drift out of the crown.',r=>[['Leaf fragments',r.leaves],['In flight',r.free],['Detached mass',grams(r.loose_mg*1000)]]],
+ ['Footsteps','A path through grass','The camera follows the walker from behind. Some grass already carries fallen wood. New contacts count distinct blades first loaded during the walk.',r=>[['New contacts',number(r.loaded-samples.meadowwalk.loaded)],['Bend records',number(r.bends)],['Cuts',r.cuts]]],
+ ['Axe','A low swing','Watch the clippings leave the moving edge. Material stays on the original stem below each cut. A blade that bends clear can survive.',r=>[['Grass cuts',r.cuts],['In flight',r.airborne],['On the ground',r.settled],['Detached mass',grams(r.loose_ug)]]],
+ ['Mower','Across the meadow','Two views follow the same rotor pass. Its pitch comes from the wheel heights. At the end, look for the cut strip between the taller blades.',r=>[['Grass cuts',number(r.cuts)],['In flight',number(r.airborne)],['On the ground',number(r.settled)],['Detached mass',grams(r.loose_ug)]]],
+ ['Litter','The autumn river','Boots wake loose leaves. The distance count tracks leaves currently displaced from where they began, including those that have already landed.',r=>[['Original leaves',number(r.litter)],['Over 1 cm away',r.moved],['In flight',r.free]]],
+ ['Tarn','At sunset','The third landscape has its own grass, roots and branch loads. Visit it in the game with the 9 key.',r=>[['Stems',number(r.stems)],['Bend records',number(r.bends)],['Clippings',r.cuts]]]
+];
+const samples={},starts=[];
+for(const r of records)if(!samples[r.chapter]){samples[r.chapter]=r;starts.push(r.frame)}
+let active=-1,current=0;
+const buttons=chapters.map((c,i)=>{
+ const b=document.createElement('button');b.textContent=c[0];b.onclick=()=>seek(starts[i]);el('scenes').appendChild(b);return b;
+});
+function show(n){
+ current=Math.max(0,Math.min(797,n));bar.value=current;
+ let i=0;while(i+1<starts.length&&current>=starts[i+1])i++;
+ const c=chapters[i],r=records[current];
+ if(i!==active){
+  active=i;buttons.forEach((b,k)=>b.setAttribute('aria-current',String(k===i)));
+  el('counter').textContent='Observation 0'+(i+1)+' / 07';
+  el('chapter').textContent=c[1];el('text').textContent=c[2];
+  el('values').innerHTML=c[3](r).map(([label])=>'<div><dt>'+label+'</dt><dd></dd></div>').join('');
+ }
+ c[3](r).forEach((v,k)=>el('values').children[k].lastChild.textContent=v[1]);
+ el('clock').textContent=String(current+1).padStart(3,'0')+' / 798';
+}
+function seek(n){film.pause();show(n);film.currentTime=(current+.15)/30}
+function play(){if(film.paused){if(current===797)seek(0);film.play()}else film.pause()}
+el('play').onclick=film.onclick=play;
+el('next').onclick=()=>seek(current+1);el('prev').onclick=()=>seek(current-1);
+el('speed').onchange=e=>film.playbackRate=Number(e.target.value);
+bar.oninput=()=>seek(Number(bar.value));
+film.onplay=()=>el('play').textContent='Pause';
+film.onpause=()=>el('play').textContent='Play';
+film.onended=()=>show(797);
+document.onkeydown=e=>{
+ if(e.target.tagName==='SELECT')return;
+ if(e.code==='Space'){play();e.preventDefault()}
+ if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();seek(current+(e.key==='ArrowRight'?1:-1))}
+};
+function tick(){
+ if(!film.paused){const n=Math.floor(30*film.currentTime+.00001);if(n!==current)show(n)}
+ requestAnimationFrame(tick);
+}
+show(0);tick();
+</script>
+</html>

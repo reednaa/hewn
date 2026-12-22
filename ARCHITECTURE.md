@@ -1,0 +1,200 @@
+# Architecture
+
+[Design](DESIGN.md) establishes the physical rules. [Play and reproduce](README.md) describes the current native prototype. The initial [exploration](EXPLORATION.md) remains a record of the open questions we started with.
+
+## Material identity
+
+The smallest voxel is a material atom. Its bonds carry load. The owning object can change when those bonds break. Its material history follows it. Any optimisation that groups atoms must let us reconstruct their individual state when the next operation needs it.
+
+Voronoi cells are the default. The ground uses clipped nearest-site polygons. Wood, mineral rock and flint use the product of a staggered planar site set and a line of axial sites in [Voronoi.hpp](Engine/Voronoi.hpp). The nominal pitch is 4 mm. Each prism has six transverse neighbours and two end faces. This anisotropic layout follows a limb or mineral frame. Each cell and its neighbour generate the same face, including at negative addresses and tile boundaries. Collision, the skin of a cavity and bond failure use the shared sites. [Voronoi.cpp](Tests/Voronoi.cpp) compares the analytic locator to a nearest-site search and verifies reciprocal faces.
+
+Long unbroken lengths of wood have an implicit grain profile. A cross section gains explicit pages when bonds change. Large rocks acquire local tile addresses on demand. The earlier [resolution trial](Trials/FineMatter/README.md) compared equivalent dense and sparse layouts and tested finer wood, down to 1.25 mm. Its representative first strike, including activation, took 6.10 ms at 4 mm. That timing excludes the rest of the world and drawing.
+
+| State | Owner | Contract |
+| --- | --- | --- |
+| Trunk, limbs, shoots | `TreeParts.hpp`, `WoodGrid.hpp` | Keep tree identity, limb lineage, original grain coordinates, geometry and damaged bonds across cuts. |
+| Rock and worked stone | `StoneDamage.hpp`, `EdgeWear.hpp` | A scar retains the source, removed addresses and residual work. A remounted edge retains its loss of reach and sharpness. |
+| Released material | `WoodDebris.hpp`, `Forest.hpp` | Account for the stump, every free body, chips and torn foliage. Preserve source and mass during flight and rest. |
+| Soil | `Matter.hpp`, `Bed.hpp` | Store source intervals through excavation, deposition and settling. Match bed, tool, airborne and boundary totals. |
+| Grass and flowers | `GrassPose.hpp`, `Meadow.hpp`, `Blossoms.hpp` | Root, bent pose, cut intervals and the flower head stay associated with the same stem through cutting, landing and further strikes. |
+| Foliage | `LeafGeometry.hpp`, `FoliageContact.hpp`, `LeafShear.hpp` | Preserve each leaf's parent, material coordinates, site ranges, pigment and mass when bending or tearing. |
+| Gathered objects | `Artifact.hpp`, `Inventory.hpp`, `Assembly.hpp` | Counts are views over particular objects. Joints keep their inputs. Bow stiffness, draw and drift use the selected limbs. |
+| Construction | `HousingStock.hpp`, `HousingArt.hpp`, `HousingContact.hpp` | Fit the actual poles, stones and bindings. Use their geometry for obstructions. Return the same objects on removal. |
+
+## Workshop, designs and construction
+
+`MaterialWork.hpp` estimates a usable edge from adjacent triangle normals and their common span. It samples the top of the mesh to estimate a tip radius. `WorkSession.hpp` resolves the two actual inputs and uses the same cut plane as the work view. A fracture spends work according to new surface area, stock, grain direction and the tool. Partial work stays at the cut. Both pieces keep their own mesh and a reference to the source identity. Mass is divided in milligrams. A transaction replaces the selected inputs only when the returned stock balances and fits.
+
+`Blueprint.hpp` separates portable steps from a world's active job. Roles can constrain material, dimensions, sharpness and a prior result. A saved design pins each included design to a revision. The active job stores expanded steps, completed identities and a site. A 512-entry notebook follows actual inputs back from the chosen result, including tools and binding stock. `Workbench.hpp` stages each step and maps pointer positions through the orthographic inspection camera to the nearest visible triangle. Repeated passes stop when the tool or target changes, work is incomplete, or the series ends.
+
+`RecipeFiles.hpp` writes version 1 JSON with Foundation. Import checks numeric bounds, operations, references, graph depth, loops and total expanded work before committing. Packages are limited to 8 MiB. The importer resolves dependencies first and forks conflicts without overwriting an existing revision. The personal library is independent of landscape saves. `make recipe-example` replays [a portable design](Trials/Survival/Recipes.mm) from disk in each landscape.
+
+`Connections.hpp` fits rigid pieces by testing sampled surface points against triangles. A binding retains the source parts and a strength estimate based on turns, diameter, grip and wear. A woven screen reserves fibre for the ends of both rails. Placed members use a ground seat or an earlier support and can share a reaction with a second bearing. Evaluate gravity from leaves to roots, then release overloaded or unsupported members in dependency order. Impacts, removal and changes in terrain can trigger another solve. The resulting surfaces participate in contact and overhead cover tests.
+
+[Workshop checks](Tests/Workshop.cpp) exercise shaping, repeated passes, learning, wear, unbinding, saved work, hinges, lost supports and a free-built roof. [File checks](Tests/Recipes.mm) cover dependency closure, reimport, conflicts and malformed input.
+
+## One axe stroke through the engine
+
+1. The input layer starts a stroke. `Stroke.hpp` sweeps the exposed flake edges on the equipped axe against the live tree surface as the player moves. A miss leaves the tree alone. The simulation advances actions at 120 Hz.
+2. `WoodAtoms.hpp` activates local grain-aligned Voronoi cells. `Kerf.hpp` applies cutting work inside the edge sweep. Surviving cells define the exposed notch. Removed cells form splinters according to their previous connectivity.
+3. The remaining cross section carries gravity and the impact load. Overloaded bonds fail and redistribute the load. Surviving fibres can still resist rotation and pullout. Once released, a connected group moves with its inertia, gravity and impulses. `TimberDynamics.hpp` resolves contact in substeps.
+4. `StoneContact.hpp` clips projected timber triangles against individual stone facets. A rock tip inside a face can support it even if all three corners clear the tip. Impact work can crush the contacting wood or split off a branch. A gentle placement can leave it intact.
+5. `FoliageContact.hpp` integrates pressure on the deformed faces of each leaf. Shared points bend around their attachment, slide against surfaces and transfer impulse to the branch. The junction experiences bending and shear. Failure transfers the original deformed triangles into debris. A separated branch inherits its shoot deflections and velocities before its first draw.
+6. `SoilImpact.hpp` compares local pressure to the bearing strength of the surface, adjusted for moisture and prior disturbance. The work budget limits how much soil moves. Material removed from a depression enters nearby cells and settles. The revised surface supports subsequent contacts.
+7. When a section rests, the player can cut it again, haul it, install it and reclaim it. [The timber path test](Tests/TimberPath.cpp) follows this sequence through a saved footing. [The landing test](Tests/Landing.cpp) checks both gentle and energetic contact, point clearance, mass and replay.
+
+## Grass and leaves
+
+`PlantSweep.hpp` tests tool vertices up to the first hard contact. A boot or body has a finite radius. The moving edge, a projectile, a passing shin and a falling bough can produce different outcomes on the same plant. The [vegetation recording](Output/Field/Growth.mp4) and [repeatable trials](Trials/Growth/README.md) cover both cutting and contact.
+
+A grass blade has a jittered line of material sites at roughly 2.5 mm spacing along its rest length. The three bend segments compress motion. The material intervals along those segments retain their own identity. A cut locates the interface in the hit triangle and partitions the original taper. Differences of cumulative mass keep the total exact in micrograms. Bending, colour and shadows read the same pose. Only blades under load or recovering from it need extra bend records. A bloom follows its distal interval through flight and rest. Its petals still contribute to collision and mass.
+
+`ClippedRibbon` reconstructs an interval in its own moving frame from the pose at separation. Another strike can divide a loose strip in flight or at rest. Both new frames meet at the cut. Normal pressure and tangential drag depend on orientation relative to the wind. The support test samples the actual edges and any petal vertices. Footsteps can wake settled strips. Changing the supporting soil or rock can release them again.
+
+A folded leaf starts from a six-sided Voronoi footprint. Each plate has a stalk and a line of sites along its vein. At a sharp contact, `LeafShear` clips the deformed triangles at that coordinate. The retained base and free tip share the source ID and own disjoint site ranges. Each fragment keeps its pigment, area and share of the mass in milligrams. Blunt contact can deflect a plate or overload its stalk. Detached leaves receive force and torque from air pressure across their triangles. Natural autumn litter enters the same debris system.
+
+When fitting the staged shelter roof, `RoofGaps` projects the actual branches over the floor. It tests twelve rolls about each stem while holding the rail contact fixed. A temporary coverage estimate chooses the roll. The installed triangles decide whether a particular point is sheltered.
+
+## Other contacts
+
+The axe and pick compete for the nearest surface along the moving edge. A ground strike can sever grass on the way in. The [grass checks](Tests/Trample.cpp) distinguish a light brush, a landing, pinning by a trunk and complete separation at a cut. Broken intervals retain the source blade and the shape at detachment. Footprints load separate heel and toe patches. Standing on a raised stone keeps the soil below it out of that test.
+
+Stone and the tool share contact work. A chip leaves the same triangle skin used for the next collision. A worn flake has its own shape, removed mineral addresses and residual cracks. The handle uses its original mounting frame, so wear can shorten the working reach. [EdgeWear](Tests/EdgeWear.cpp) follows the damaged flake through removal, reassembly and reload. [Throw](Tests/Throw.cpp) checks a spinning projectile, the struck rock, a second throw into wood and a mid-flight save.
+
+A shelter takes a hit through the actual fitted triangle. Its local wood solver can release part of a bearing pole. A support graph propagates the loss to other members. Freed timbers enter the same falling-body solver as a tree. Loose fittings, baskets and their contents retain the corresponding object records. [Ruin](Tests/Ruin.cpp) verifies all three landscapes.
+
+## Ground and performance
+
+`Bed` spans 50 by 40 metres in each landscape. It includes the entire walking range and a margin. Its 512,000 Voronoi columns have stable addresses and store provenance through digging and deposition. A volume unit is one cubic millimetre. The horizontal sampling pitch is 62.5 mm. [Valley](Tests/Valley.cpp) checks eight sites per scene, including the corners, through editing and reload. Distant untouched patches use fewer triangles with matching perimeter vertices. The physical contact surface remains available in full.
+
+A moving branch gets a bending mode and a local stress calculation. Cross sections with independent load calculations run in parallel. The solver combines equal maxima in original grain order. Unchanged sibling branches keep reusable bounds on the stress in their intact sections. Flying fragments integrate independently against a frozen support surface. Landings enter the shared mesh in source order. A support edit reuses the local corners and inertia. Dense stone scars have an additional spatial index to keep nearby contact tests local.
+
+Three [CPU replays](Trials/Contact/Time.cpp) of the cut and landing recorded 1,287 timed updates after staging. Median time was 1.78 ms, p95 was 15.19 ms and the worst update took 31.75 ms on M1 Pro. All runs had identical per-frame branch counts, wood loss, mineral loss, soil movement and active body counts. [Run one](Trials/Performance/v9-timing-1.csv), [run two](Trials/Performance/v9-timing-2.csv) and [run three](Trials/Performance/v9-timing-3.csv) retain the first staging frame separately at index zero. Staging includes tool acquisition and the preceding 22 strokes. These measurements include CPU geometry generation and exclude Metal and screen presentation.
+
+## What remains approximate
+
+- The simulation uses sectional bending and connected rigid bodies between local failures. Contacts between moving timbers use tapered axes. Standing trunks act as fixed supports. Waiting for timber to settle is still necessary before cutting it again. A calculated overload is a demand before fracture and can greatly exceed the stress the material ultimately carries.
+- Each grass blade bends in three spans. Leaves shear across the vein or tear at the stalk. A pine plate approximates a spray of needles. These are thin surfaces with one-dimensional site ranges. Petals move with their head. Individual needles, water, wildlife and distant scenery have no atom-level fracture. Small airborne fragments can pass through one another. The mower follows sampled wheel heights and has no drivetrain or wheel damage solver.
+- Soil uses columns. Fixed root and foundation anchors and the outer rim restrict excavation. Overhangs, caves and freely tumbling boulders need other models. The distant scenery beyond the bed is fixed.
+- Hand cuts clip the surface and estimate the cost of the new section. They preserve the visible shape and provenance but do not transfer every interior crack or grain cell to a new fragment. The world impact solvers still track local wood and mineral cells.
+- A grounded post is treated as anchored. The load estimate uses discrete seats, simplified lever arms and a vertical hinge axis. Cover samples nine rays. The older fixed house remains in the staged contact studies and practice scenes. Several field guides still use dedicated assembly routines for the equipment they describe.
+- Building support follows connections. Continuous stress in every knot and lashing remains open. Bulk wood release can round at the gram level before distributing milligrams. Leaf cuts and the timber accounting checks retain subgram remainders. Contact coefficients are experimental.
+
+## Runtime and replay
+
+`main.mm` owns AppKit input, the Game, Practice and Recipes menus and MetalKit presentation. `Session.hpp` loads scenes, captures state and writes saves. `Practice.hpp` stages each practice through the same actions used for the contact study. Each mode retains separate archives for the three landscapes and has its own save filenames. [PlayModes.cpp](Tests/PlayModes.cpp) checks the initial strikes and round trips between modes. `World.hpp` advances the bed, meadow, interactions, forest and shelter before submitting geometry. The C++20 simulation runs in tests without a window. Metal renders from its state. Geometry is generated locally.
+
+`Archive.hpp` stores versioned simulation state with validation. Version 12 records the new topology, vegetation and active fragments in a separate save directory. The recipe library remains independent. Earlier world formats are incompatible. Reload into a fresh world before replacing the active one. `FieldRun.hpp` drives ordinary acquisition and fitting with staged camera moves. `Exhibit.hpp` provides reproducible viewpoints. The [contact film](Output/Field/Contact.mp4) shows the last few strokes on the pine by the outcrop. The earlier cuts run through the same player actions before filming starts. `ImpactStudy.hpp` and `Exhibit.hpp` select the specimen and camera positions. The [ground map](Output/Field/Ground.html) repeats the wide shot at 60 Hz using [Measure.cpp](Trials/Contact/Measure.cpp). Its colours show the average height change of each affected column. Total soil movement counts each transfer. The separate 120 Hz landing test advances soil at a different cadence and has its own deterministic replay.
+
+## Rendering choices
+
+Use the split sunlight maps for play. In the [direct sunlight trial](Trials/RayTracing/README.md) on M1 Pro, the 800 × 450 walk measured 4.57 ms at the GPU 95th percentile for split raster shadows and 23.58 ms for tiled rays. The ray experiment used an earlier renderer and remains useful for diagnosing contact shadows.
+
+Ultra combines doubled dimensions with four-sample coverage on the main pass. Across the [48-frame comparison](Trials/AA/errors.csv), edge luminance error fell from 17.977 without AA to 7.033. Inspect motion as well as stills. Use K to compare the cheaper modes. Keep [live walking measurements](Trials/Performance/v9-lod-walk.csv) separate from [offscreen recording](Trials/Performance/CutThrough-capture.txt) and [CPU benchmarks](Trials/Performance/world9-bench.txt).
+
+## Start with a place
+
+The first thing we want to discover is whether someone would stop walking just to
+look around. The second is whether they would look down, dig into the ground and
+recognise what they just disturbed.
+
+Build one short walk. Frame a distant landmark through something close, give the
+player a reason to turn a corner, then let them reach the ground that caught their
+eye. Spend detail where they slow down. Look back from the destination too.
+
+Beauty has to survive movement, a change in viewing distance and the first shovel
+stroke. Those are useful tests for every architectural choice below.
+
+## Native engine
+
+Target Apple Silicon with Objective-C++, C++20 and Metal. Keep the platform layer narrow so other backends can follow. Blender is optional for offline modelling, material studies and export experiments.
+
+Measure frame time at a fixed drawable resolution along a repeatable walk and
+during digging. Track CPU simulation and submission, GPU execution, memory and
+slow frames. CPU and GPU work can overlap. Report wall-clock frame time separately.
+Keep image readback off the normal frame path. Compare captures and timings before
+accepting an optimization that changes the image.
+
+## What owns what?
+
+Start in one application. These are responsibilities we can separate as needed.
+
+| Responsibility | What it owns | What we can change |
+| --- | --- | --- |
+| Place | Landforms, paths, landmarks, planting and initial material distribution | Hand placement, rules, generation or a mix |
+| Matter | What is where, how it moves, what is joined and what has changed | Representation, solver, active regions |
+| Appearance | Surfaces, light, atmosphere, wind and distant detail | Engine, shaders, art style and level of detail |
+| Interaction | Reach, grip, tool motion and the constraints on each action | Mouse, controller, replay or agent input |
+| Observation | Saved views, measurements, captures and repeatable trials | Debug overlays, scripts and test harnesses |
+
+An authored landscape can supply the initial conditions. Once the player edits a
+patch, preserve that state. Reloading the patch or changing the view must not
+restore a missing leaf, regrow a severed stem or fill in a hole.
+
+## A landscape that makes sense
+
+Compose the big shapes by hand first. Let local rules carry the idea into the
+details. On a river bend, for example, a high-water mark might tie together a
+change in stone colour, a line of driftwood and the lower limit of the grass.
+Leave bare stretches between clusters. A player should be able to guess where
+the ground is damp before touching it.
+
+Try sharing a few inputs between appearance and behaviour. Moisture might affect
+colour, roughness and cohesion. A wood fibre direction can guide both the grain
+on a cut face and the direction of a split. Keep artistic controls over palette,
+light and composition. Test whether the visual cues still tell the truth.
+
+## The first shovel stroke
+
+1. Capture the player's intended handle motion. Limit reach and force. Let contact
+   with the ground influence the actual blade path.
+2. In the worked area, move material according to blade contact, gravity and the
+   material's response. Track mass in the bed, on the blade, in flight and at rest.
+   Include anything that crosses the test boundary.
+3. Update the visible surface, its collision shape and anything resting on it
+   from the changed state. Newly exposed material belongs to the bank. Loose
+   material belongs wherever it settles.
+4. Walk away and come back. Dig into the new pile. Compare mass before and after,
+   and inspect the silhouette, contact shadows and exposed layers at eye level.
+
+A follow-up experiment should compare columns with a locally volumetric bank where a blade can undercut its support. Track the material moved from each representation and verify that the interface preserves contact and mass.
+
+## Surfaces and interiors
+
+The renderer can smooth a silhouette, add fine texture or simplify distant forms.
+Players should still see the lip that stops the blade and the hollow that catches
+the sand. Test grazing angles, moving shadows and the join between edited and
+untouched ground. Watch for texture sliding as matter moves.
+
+A surface shader can hide the intended
+cell geometry. Keep a way to compare the finished image with the geometry and
+contact data underneath. Compare fractures against the actual Voronoi faces.
+Choose how wood, sand and stone look independently. A cosmetic seam
+should never be the only evidence that a fracture happened.
+
+## Working at human scale
+
+Treat a connected branch as something a player can lift in one grip. A cut may
+leave two independently movable objects. Preserve their shapes, composition and
+history. A player can measure one, trim it, fit it into a socket and test the
+joint. This is our first answer to what makes something a component.
+
+Give the player leverage through tools, guides, clamps and repeated motions.
+Preview a length where a saw meets timber. Let an agent query that same
+measurement and move the same tool through the same limits. Keep privileged
+inspection separate from play. A recorded input trace can exercise both paths.
+
+For shared play, start by identifying who owns each edit and which state another
+observer needs to see. Revisit synchronization when two actors can affect the
+same load. Keep networking open. Test equivalent continuations in the local engine before relying on replay across machines.
+
+## How we decide
+
+Keep the camera route, scene seed or authored layout, lighting settings and tool
+gesture with each promising trial. Compare stills and motion on the target Mac.
+Measure live frame time separately from offline capture. When a choice proves
+useful, record the evidence, its cost and what would make us revisit it.
+
+Language, art direction, terrain representation and simulation resolution
+are open. A prototype earns its place by producing a view or interaction worth
+keeping. Its implementation can be replaced.
