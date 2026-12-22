@@ -73,14 +73,15 @@ impl Matrix {
         d3(u.dot(b), v.dot(b), w.dot(b)) * (1. / self.x.dot(u))
     }
 }
-/// Raw zeroth, first and second moments.
+/// Raw zeroth, first and second moments. The second moment is symmetric, so
+/// keep its diagonal and the products yz, zx and xy.
 #[derive(Clone, Copy, Default)]
-struct Moments { mass: f64, first: D, x: D, y: D, z: D }
+struct Moments { mass: f64, first: D, square: D, product: D }
 impl Moments {
     #[inline(always)] fn outer(&mut self, p: D, scale: f64) {
-        self.x += p * (p.x * scale);
-        self.y += p * (p.y * scale);
-        self.z += p * (p.z * scale);
+        let q = p * scale;
+        self.square += d3(p.x * q.x, p.y * q.y, p.z * q.z);
+        self.product += d3(p.y * q.z, p.z * q.x, p.x * q.y);
     }
     /// Signed tetrahedra retain the void left by every excised chip. A
     /// triangular leaf uses area weighting with the same simplex formula.
@@ -98,24 +99,30 @@ impl Moments {
             let scale = amount / if volume { 20. } else { 12. };
             result.mass += amount;
             result.first += sum * (amount / if volume { 4. } else { 3. });
-            for p in [a, b, c, sum] { result.outer(p, scale); }
-            if volume { result.outer(root, scale); }
+            let (mut square, mut product) = (D::default(), D::default());
+            for p in [a, b, c, sum] {
+                square = d3(p.x.mul_add(p.x, square.x), p.y.mul_add(p.y, square.y), p.z.mul_add(p.z, square.z));
+                product = d3(p.y.mul_add(p.z, product.x), p.z.mul_add(p.x, product.y), p.x.mul_add(p.y, product.z));
+            }
+            result.square += square * scale;
+            result.product += product * scale;
         }
         if result.mass.abs() < 1.0e-22 { return false; }
+        if volume { result.outer(root, result.mass / 20.); }
         let density = kg / result.mass;
         self.mass += kg;
         self.first += result.first * density;
-        self.x += result.x * density;
-        self.y += result.y * density;
-        self.z += result.z * density;
+        self.square += result.square * density;
+        self.product += result.product * density;
         true
     }
     fn finish(mut self, body: &mut TimberDynamics, base: V3) -> bool {
         if !(self.mass > 0.) { return false; }
         let com = self.first * (1. / self.mass);
         self.outer(com, -self.mass);
-        let trace = self.x.x + self.y.y + self.z.z + self.mass * 1.0e-12;
-        let (a, b, c) = (d3(trace, 0., 0.) - self.x, d3(0., trace, 0.) - self.y, d3(0., 0., trace) - self.z);
+        let (s, p) = (self.square, self.product);
+        let trace = s.x + s.y + s.z + self.mass * 1.0e-12;
+        let (a, b, c) = (d3(trace - s.x, -p.z, -p.y), d3(-p.z, trace - s.y, -p.x), d3(-p.y, -p.x, trace - s.z));
         let (p, q, r) = (b.cross(c), c.cross(a), a.cross(b));
         let det = a.dot(p);
         if !(det > 0.) { return false; }
@@ -791,9 +798,7 @@ impl TimberDynamics {
             moments.mass += kg;
             moments.first += com * kg;
             moments.outer(com, kg);
-            moments.x.x += kg * across;
-            moments.y.y += kg * across;
-            moments.z.z += kg * across;
+            moments.square += d3(1., 1., 1.) * (kg * across);
             moments.outer(axis, kg * (along - across / axis.dot(axis)));
             self.rings(v, limb, i);
         }

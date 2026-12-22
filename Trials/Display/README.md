@@ -41,9 +41,9 @@ make test-display
 make test-controls
 ```
 
-- [Display.cpp](../../Tests/Display.cpp) covers point conversion, odd sizes, 1× and 2× windows, portrait and ultrawide layouts.
-- [DisplayMetal.mm](../../Tests/DisplayMetal.mm) exercises all seven AA choices and changes resolution with command buffers still in flight. The solid workshop interior contained 2,929,696 identical pixels across the native, 85%, 70% and 50% world settings. Its 12 preview tiles used a 1219 × 598 texture. The test also checks Unicode labels, ellipses, hover text and unchanged world bytes.
-- [Panels.cpp](../../Tests/Panels.cpp) exercises the panel actions and archived pocket layout. [Interaction.mm](Interaction.mm) sends local mouse events to the shipping AppKit view. It moves and swaps objects, cancels a drag during zoom, moves stock in both directions between a basket and pack, and clicks through the visual controls.
+- [display.rs](../../Tests/display.rs) covers point conversion, odd sizes, 1× and 2× windows, portrait and ultrawide layouts.
+- [display_metal.rs](../../Tests/display_metal.rs) exercises all seven AA choices and changes resolution with command buffers still in flight. The solid workshop interior contained 2,929,696 identical pixels across the native, 85%, 70% and 50% world settings. Its 12 preview tiles used a 1219 × 598 texture. The test also checks Unicode labels, ellipses, hover text and unchanged world bytes.
+- [panels.rs](../../Tests/panels.rs) exercises the panel actions and archived pocket layout. [interaction.rs](interaction.rs) sends local mouse events to the shipping AppKit view. It moves and swaps objects, cancels a drag during zoom, moves stock in both directions between a basket and pack, and clicks through the visual controls.
 - The axe run starts empty, uses the gathering actions on three natural sources and then follows the stone, cord and axe recipes. It checks all four component references, pins and equips the assembled axe, then unlashes it and verifies recovery of the selected pieces. Total carried mass stayed at 2,518,000 mg.
 - A version 12 practice landscape from 0.11.0 loaded with its bow and axe intact. Saving added slot data. A second load and save produced byte-identical landscape data and the same game image. Use 0.12.0 to reopen the updated saves.
 
@@ -61,8 +61,8 @@ make all
 The 38-second recording generated below uses the same AppKit event handlers as play. The recording begins when **Practice → Inventory and Crafting** opens with gathered materials. The control test uses the same menu selector, including returning to Survival and checking both archived states. A cursor and a press indicator are drawn into the recorded frames because the system cursor is outside Metal. The recording ends with the assembled axe. The control test also checks disassembly and window changes.
 
 ```sh
-make build/display-controls
-./build/display-controls --shot workshop --size 2560x1440 --aa msaa --ui-scale 110 --save-dir build/DisplayTest --raw - | \
+make build/interaction
+./build/interaction --shot workshop --size 2560x1440 --aa msaa --ui-scale 110 --save-dir build/DisplayTest --raw - | \
   ffmpeg -f rawvideo -pixel_format bgra -video_size 2560x1440 -framerate 30 -i pipe:0 -an \
   -vf scale=in_range=full:out_range=tv:out_color_matrix=bt709 -c:v libx264 -preset veryfast -crf 16 \
   -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +faststart build/crafting.mp4

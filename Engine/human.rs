@@ -157,7 +157,8 @@ impl Human {
             self.fluid.init(circulation(), self.blood, self.internal);
             let strength = self.pump();
             self.circuit.pump(&mut self.fluid, dt, strength, self.effort, &self.lost);
-            for part in 0..PARTS {
+            // Only an open wound can bleed.
+            for part in if self.wounds.is_empty() { 0..0 } else { 0..PARTS } {
                 if self.lost[part].iter().all(|&l| l == 0.) { continue; }
                 for (lane, bed) in [(Circulation::ARTERIAL, VESSEL), (Circulation::VENOUS, VEIN), (Circulation::CAPILLARY, MUSCLE)] {
                     let (cavity, open) = (self.leak_from(part, bed, true), self.leak_from(part, bed, false));

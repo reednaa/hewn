@@ -19,7 +19,7 @@ if [[ "$*" != *--edit* ]]; then
     ffmpeg -v error -y -f rawvideo -pixel_format bgra -video_size 1280x720 -framerate 30 -i build/film.bgra -c:v libx264 -pix_fmt yuv420p -preset veryfast -crf 15 -movflags +faststart "build/${names[i]}.mp4"
   done
 fi
-xcrun clang++ -std=c++20 -fobjc-arc Scripts/Labels.mm -framework Cocoa -o build/labels
+make build/labels
 ./build/labels
 args=()
 links=""

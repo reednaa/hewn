@@ -6,6 +6,8 @@ The current build uses 4 mm for wood and stone. Smaller pitches are useful for e
 
 ## Reproduce
 
+> These measurements compare versions of the engine from before it was ported to Rust. Check out commit `67dd062`, the last one in C++, to run the commands below.
+
 Run from the repository root on an Apple Silicon Mac with the Xcode command line tools and Python 3.
 
 ```sh
@@ -22,7 +24,9 @@ REPEATS=7 bash Trials/FineMatter/run.sh extra
 REPEATS=7 bash Trials/FineMatter/run.sh full
 ```
 
-The script creates a fresh directory under `build/`, prints its path and operates only on copies. [Fine.patch](Fine.patch) contains the 4 mm wood changes and integration tests. The script applies it to the legacy layout or reverses it on a copy of the integrated source for the dense comparison. Benchmark copies alone expose a runtime pitch switch. All world tests use the native build constants. Stone already used a sparse representation and the same stone kernel runs on both sides. [Cliff.patch](Cliff.patch) extends the mineral address space for large outcrops. Both patches are already integrated in the live source.
+The Rust engine keeps the correctness checks. `make build/verify build/cliff build/coverage` builds [verify.rs](verify.rs), [cliff.rs](cliff.rs) and [coverage.rs](coverage.rs).
+
+The script creates a fresh directory under `build/`, prints its path and operates only on copies. `Fine.patch` contains the 4 mm wood changes and integration tests. The script applies it to the legacy layout or reverses it on a copy of the integrated source for the dense comparison. Benchmark copies alone expose a runtime pitch switch. All world tests use the native build constants. Stone already used a sparse representation and the same stone kernel runs on both sides. `Cliff.patch` extends the mineral address space for large outcrops. Both patches are already integrated in the live source.
 
 ## Measurements
 
@@ -48,7 +52,7 @@ Apple M1 Pro, arm64, Apple Clang 21.0.0, C++20, `-O3`. Each cell below reports t
 | 1.5 mm | 6.877 | 1,826 | 384 | 14.844 |
 | 1.25 mm | 10.297 | 2,713 | 555 | 13.056 |
 
-[Bench.cpp](Bench.cpp) uses the crafted flint axe, the sampled edge sweep from the game and a 5.9 m procedurally grown pine with seed 42. The stone case uses a generated boulder with seed 10942 and a re-traced 32 J pick strike. The original comparison point is 10 mm wood and 8 mm stone. The same swing is repeated on the changed surface.
+`Bench.cpp` uses the crafted flint axe, the sampled edge sweep from the game and a 5.9 m procedurally grown pine with seed 42. The stone case uses a generated boulder with seed 10942 and a re-traced 32 J pick strike. The original comparison point is 10 mm wood and 8 mm stone. The same swing is repeated on the changed surface.
 
 Wood initialization measures `wood::activate`. Impact time covers the work from `wood::fracture` through the released meshes and remaining skin, including the actual bond solve. Stone timing covers `StoneDamage::strike`, including local reconstruction, publication and chip launch. Both exclude scene-wide reindexing, subsequent body dynamics and GPU work. These are CPU kernel timings. Grid bytes count vector capacities, row descriptors, transverse column data and allocated pages. The totals exclude allocator bookkeeping, reference-count control blocks, the original tree mesh, transient work arrays and detached debris.
 
@@ -61,15 +65,15 @@ Wood initialization measures `wood::activate`. Impact time covers the work from 
 * Save data stores the source taper, retained axial interval, removed addresses and additional broken links between live sites. A saved pitch guard rejects a differing lattice. The current unreleased v9 layout includes these guards.
 * A blunt timber contact needs sufficient energy to compress the bark at its contact patch. The bearing area has a 100 mm² minimum independent of lattice pitch. A resting contact then produces no spurious fragments as resolution increases.
 
-[Verify.cpp](Verify.cpp) compares 4,608,318 sites across 36 straight, narrowing and flared rods with five rounds of removals and cuts. A separate explicit six-neighbour graph floods the full affected height band. State, every positive bond, released IDs, snapshot isolation, child masks and archive reconstruction must agree. The trial also ran under AddressSanitizer and UndefinedBehaviorSanitizer.
+`Verify.cpp` compares 4,608,318 sites across 36 straight, narrowing and flared rods with five rounds of removals and cuts. A separate explicit six-neighbour graph floods the full affected height band. State, every positive bond, released IDs, snapshot isolation, child masks and archive reconstruction must agree. The trial also ran under AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ## Large outcrops
 
-[Coverage.cpp](Coverage.cpp) constructs all three joined landscapes and scans tree limbs and nearby visible stone components. Ten of 3,612 stone bodies have more possible lattice sites than a signed 32-bit integer can address directly. Nine occur in the cove and one in the third landscape. Two triangles of an open riverbank surface fall outside the walking boundary at Z below −2.24 m. The mineral solver requires a closed shell to assign volume.
+`Coverage.cpp` constructs all three joined landscapes and scans tree limbs and nearby visible stone components. Ten of 3,612 stone bodies have more possible lattice sites than a signed 32-bit integer can address directly. Nine occur in the cove and one in the third landscape. Two triangles of an open riverbank surface fall outside the walking boundary at Z below −2.24 m. The mineral solver requires a closed shell to assign volume.
 
 For an oversized rock the upper bits of each compact chip ID identify an immutable entry in a table of touched 16 × 16 × 16 tiles. The lower 12 bits select a site in that tile. A tile's three source coordinates are stored once. The number of entries scales with the damaged region. Fracture properties use the original coordinates and the source rock identity. Duplicate, out-of-range and high-bit alias entries are rejected by the loader.
 
-[Cliff.cpp](Cliff.cpp) selects the largest rock in the cove, with 6,897,007,899 possible lattice sites. Five direct 32 J pick contacts at triangle centroids released 1,161 sites across 29 touched tiles. The test checks the same source ID on each chip, exact integer mass, address uniqueness and byte-identical surface reconstruction before and after a subsequent strike. It also checks malformed mineral records. Direct triangle contacts exercise the material kernel independently of player reach.
+`Cliff.cpp` selects the largest rock in the cove, with 6,897,007,899 possible lattice sites. Five direct 32 J pick contacts at triangle centroids released 1,161 sites across 29 touched tiles. The test checks the same source ID on each chip, exact integer mass, address uniqueness and byte-identical surface reconstruction before and after a subsequent strike. It also checks malformed mineral records. Direct triangle contacts exercise the material kernel independently of player reach.
 
 The saved timing logs predate the oversized-rock address extension. A subsequent single-run check of the integrated extension reproduced every released group digest and mass in the common-pitch comparison.
 

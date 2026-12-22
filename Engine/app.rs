@@ -602,7 +602,8 @@ define_class!(
     #[unsafe(super(MTKView, NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "HewnIslandView"]
-    #[ivars = RefCell<Play>]
+    // Boxed because an instance variable may be aligned to 8 bytes at most.
+    #[ivars = RefCell<Box<Play>>]
     pub struct IslandView;
 
     unsafe impl NSObjectProtocol for IslandView {}
@@ -817,7 +818,7 @@ impl IslandView {
         let (native, w, h) = (session.options.native_window(), session.options.width as f64, session.options.height as f64);
         let width = f64::min(f64::min(1280., screen.width * 0.88), f64::min(900., screen.height * 0.86) * w / h);
         let device = session.renderer.device.clone();
-        let this = Self::alloc(mtm).set_ivars(RefCell::new(Play::new(session)));
+        let this = Self::alloc(mtm).set_ivars(RefCell::new(Box::new(Play::new(session))));
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: ns_rect(0., 0., width, width * h / w), device: &*device] };
         view.setColorPixelFormat(Renderer::PIXEL);
         view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
@@ -828,7 +829,7 @@ impl IslandView {
         view
     }
     /// The game. Release it before running a dialog or closing the window.
-    pub fn play(&self) -> std::cell::RefMut<'_, Play> { self.ivars().borrow_mut() }
+    pub fn play(&self) -> std::cell::RefMut<'_, Box<Play>> { self.ivars().borrow_mut() }
     pub fn panel_point(&self, e: &NSEvent) -> V2 { self.play().point(self, e.locationInWindow()) }
     fn set_title(&self, title: &str) { if let Some(w) = self.window() { w.setTitle(&NSString::from_str(title)); } }
     fn update_refresh(&self) {

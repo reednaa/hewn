@@ -72,6 +72,8 @@ fell from 2.03 to 0.51 microseconds. These are isolated kernel measurements.
 
 ## Reproduction
 
+> These measurements compare versions of the engine from before it was ported to Rust. Check out commit `67dd062`, the last one in C++, to run the commands below.
+
 Use a macOS shell in the source root with Apple Clang and Python 3.
 The reference directory can also be an existing copy of the original
 source. Both builds must use matching simulation inputs and archive format.

@@ -128,7 +128,11 @@ impl WoodDebris {
         for i in 0..self.chips.len() { self.prepare(i); }
     }
     /// The chips are public. Catch up after a restore or a removal.
-    fn synchronize(&mut self) { if self.cache.len() != self.chips.len() { self.rebuild(); } }
+    /// `chips` is open to its owner, who may have replaced them. Workers rely
+    /// on `flying` naming each chip once.
+    fn synchronize(&mut self) {
+        if self.cache.len() != self.chips.len() || !self.flying.is_sorted_by(|a, b| a < b) { self.rebuild(); }
+    }
     pub fn tick<W: DebrisWorld + ?Sized>(&mut self, world: &W, dt: f32) {
         if !(dt > 0.) || !dt.is_finite() { return; }
         self.synchronize();
@@ -152,7 +156,7 @@ impl WoodDebris {
             let chips = Shared::new(&mut self.chips);
             let (flying, cache, corners) = (&self.flying, &self.cache, &self.corners);
             let advance_block = |job: usize| for &id in &flying[job * BLOCK..flying.len().min((job + 1) * BLOCK)] {
-                // SAFETY: `flying` lists every airborne chip once.
+                // SAFETY: `synchronize` verified that `flying` is strictly ascending.
                 let chip = unsafe { chips.at(id) };
                 for _ in 0..steps {
                     if chip.settled { break; }

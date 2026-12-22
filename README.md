@@ -98,7 +98,7 @@ Hold **Shift** to run, **Control** to crouch and press **Space** to jump. Press 
 
 Hewn checks for earlier saves and recipe books when no new copy exists. Saving writes a new `.hewn` landscape or `.hewnrecipes` library and leaves the original in place.
 
-The [contact study](Trials/Contact/README.md) explains how to generate the practice starts for the four optional command launchers. Keep those launchers beside their matching app and Field directory. The [0.9.1 game checks](Trials/Performance/player-091.txt) cover the practice menu. Current workshop tests cover [dragging and item selection](Tests/Panels.cpp), [material work and free construction](Tests/Workshop.cpp) and [library sharing](Tests/Recipes.mm).
+The [contact study](Trials/Contact/README.md) explains how to generate the practice starts for the four optional command launchers. Keep those launchers beside their matching app and Field directory. The [0.9.1 game checks](Trials/Performance/player-091.txt) cover the practice menu. Current workshop tests cover [dragging and item selection](Tests/panels.rs), [material work and free construction](Tests/workshop.rs) and [library sharing](Tests/recipes.rs).
 
 ## From two stones to a sharpened stick
 
@@ -214,16 +214,15 @@ the practice after confirmation. [View the native trial](Trials/Body/Native.png)
 
 Run `make test` for the simulation and layout tests. On a Mac with an active display, `make test-display` checks Metal rendering and `make test-controls` drives the native window with local mouse events. See [display measurements and replay instructions](Trials/Display/README.md).
 
-Use the Xcode command line tools and macOS frameworks. The engine generates its own geometry. Blender and an MCP connection are optional.
+Install the Xcode command line tools and a stable [Rust toolchain](https://rustup.rs). Cargo fetches bindings for the macOS frameworks. The engine generates its own geometry. Blender and an MCP connection are optional.
 
 ```sh
-make -j4 app
+make app
 make package
 make play
 make practice
-make -j4 test
+make test
 make bench
-make recipe-example
 ./build/hewn --shot workshop --hud --png build/workshop.png
 ./build/hewn --tools
 ./build/hewn --shot cutaway --window-test 430 --hud --fps 60 --report build/live.csv

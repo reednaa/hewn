@@ -86,7 +86,7 @@ pub mod house_art {
         let d = u - l;
         direction((l + u) * 0.5, if length_squared(d) > 1.0e-8 { d } else { Y }, Z)
     }
-    fn span_pose(a: &Artifact, left: V3, right: V3, brush: V3) -> Pole<'_> {
+    pub fn span_pose(a: &Artifact, left: V3, right: V3, brush: V3) -> Pole<'_> {
         let dst = direction((left + right) * 0.5, right - left, brush);
         Pole { source: a, frame: fit_to(&chord(a, distance(left, right)), &dst) }
     }

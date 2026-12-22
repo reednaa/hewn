@@ -61,11 +61,32 @@ pub mod wood {
             Quality { grain: 0.83 + 0.34 * (hash32(seed) & 1023) as f32 / 1023., seed: hash32(limb ^ seed) }
         }
         #[inline(always)] fn at(&self, atom: i32) -> f32 { self.grain * (0.76 + 0.48 / 1023. * (hash32(self.seed ^ atom as u32) & 1023) as f32) }
-        /// A weak region spans several neighbouring fibres. Its position is a
-        /// material property, independent of the strike, pose and order of visits.
-        #[inline] fn toughness(&self, g: &WoodGrid, id: i32) -> f32 {
-            let seed = hash32(g.iy(id) as u32 ^ g.grain);
-            self.at(id) * (0.52 + 0.96 * noise(g.ix(id) as f32 * 0.19, g.iz(id) as f32 * 0.19, seed))
+    }
+    /// A weak region spans several neighbouring fibres. Its position is a
+    /// material property, independent of the strike, pose and order of visits.
+    /// This is `noise` with every lattice corner of the rows in reach resolved.
+    struct Weakness { first: i32, nx: i32, side: usize, corners: Vec<f32>, steps: Vec<(usize, f32)> }
+    impl Weakness {
+        const SCALE: f32 = 0.19;
+        /// Resolve the rows `first..last`.
+        fn new(g: &WoodGrid, first: i32, last: i32) -> Weakness {
+            let steps: Vec<_> = (0..g.nx.max(g.nz)).map(|i| { let x = i as f32 * Self::SCALE; (x as usize, smooth(0., 1., x.fract())) }).collect();
+            let side = steps.last().map_or(0, |s| s.0 + 2);
+            let mut corners = Vec::with_capacity((last - first).max(0) as usize * side * side);
+            for j in first..last {
+                let seed = hash32(j as u32 ^ g.grain);
+                corners.extend((0..side * side).map(|i| random2((i % side) as i32, (i / side) as i32, seed)));
+            }
+            Weakness { first, nx: g.nx, side, corners, steps }
+        }
+        /// The weakness of the atoms in one column, by row.
+        #[inline(always)] fn column(&self, c: i32) -> impl Fn(i32) -> f32 + '_ {
+            let ((i, a), (j, b)) = (self.steps[(c % self.nx) as usize], self.steps[(c / self.nx) as usize]);
+            let (n, corner) = (self.side, j * self.side + i);
+            move |row| {
+                let p = &self.corners[(row - self.first) as usize * n * n + corner..][..n + 2];
+                0.52 + 0.96 * blend(blend(p[0], p[1], a), blend(p[n], p[n + 1], a), b)
+            }
         }
     }
     pub fn quality(tree: u64, limb: u32, atom: i32) -> f32 { Quality::new(tree, limb).at(atom) }
@@ -401,7 +422,8 @@ pub mod wood {
             let core2 = sq((out.radius * (PI / l.sides as f32).cos() - g.pitch).max(0.));
             let mut offset = V3::ZERO;
             for k in 0..g.nz {
-                let delta = Footprint::new(k).centroid() - 0.5;
+                let foot = Footprint::new(k);
+                let delta = foot.centroid() - 0.5;
                 let z = g.pitch * ((k - g.nz / 2) as f32 + delta.y);
                 for i in 0..nx {
                     let col = k as usize * nx + i;
@@ -411,7 +433,10 @@ pub mod wood {
                     let x = g.pitch * ((i as i32 - g.nx / 2) as f32 + delta.x);
                     let (mut d, mut area) = (g.x * x + g.z * z, full);
                     let first = out.outline.len() as u32;
-                    if clipped || end != row || x * x + z * z > core2 {
+                    if end == row && x * x + z * z <= core2 {
+                        // No side of the limb reaches this cell.
+                        if clipped { out.outline.extend(foot.rim.map(|r| r + v2(i as f32, k as f32))); }
+                    } else {
                         let face = self.profile.bond_face(id, clipped.then_some(&mut out.outline));
                         if !(face.area > 0.) { continue; }
                         area = area.min(face.area);
@@ -493,47 +518,39 @@ pub mod wood {
         #[derive(Clone, Copy, PartialEq)]
         enum State { Missing, Intact, Pending, Reached }
         #[derive(Clone, Copy)]
-        struct Site { load: f32, state: State, index: usize }
-        let mut sites = vec![Site { load: 0., state: State::Missing, index: 0 }; stride as usize];
+        struct Site { load: f32, state: State }
+        let mut sites = vec![Site { load: 0., state: State::Missing }; stride as usize];
         // Most overloaded first, then in address order.
         let key = |load: f32, c: i32| ranked(load, !c);
         let mut seed = None;
-        for (index, f) in start.fibres.iter().enumerate() {
+        for f in &start.fibres {
             let c = f.atom % stride;
             let load = demand(&field, f, start, center);
-            sites[c as usize] = Site { load, state: State::Intact, index };
+            sites[c as usize] = Site { load, state: State::Intact };
             seed = seed.max(Some((key(load, c), c)));
         }
         // Bound the search by the local radius and by the ends of this piece.
         let reach = clamp((0.65 * start.radius / g.pitch).ceil() as i32, 3, 16);
         let (begin, end) = g.shaft();
         let (lo, hi) = ((begin + 1).max(row - reach), (end - 1).min(row + reach));
-        // Strength of the bond under a height, and whether it still holds.
-        let probe = |c: i32, h: i32| -> (f32, bool) {
-            let id = (h - 1) * stride + c;
-            if !g.solid(id) || !g.solid(id + stride) { return (0., false); }
-            (quality.toughness(g, id), g.linked(id, 1))
-        };
-        // The fracture order depends on previously chosen neighbours. Only
-        // the material tests are independent. Precompute the viable height
-        // interval for large sections, stopping at the first break as before.
-        let levels = (hi - lo + 1).max(0) as usize;
-        let count = start.fibres.len();
-        let mut resistance: Vec<(f32, bool)> = vec![];
-        if count >= 256 && levels > 0 {
-            resistance.resize(levels * count, (0., false));
-            let per = count.div_ceil((count / 96).min(12));
-            let mut parts: Vec<_> = resistance.chunks_mut(levels * per).zip(start.fibres.chunks(per)).collect();
-            work_each(&mut parts, |_, (out, fibres)| {
-                for (out, f) in out.chunks_exact_mut(levels).zip(*fibres) {
-                    let c = f.atom % stride;
-                    let mut record = |h: i32| { let s = probe(c, h); out[(h - lo) as usize] = s; s.1 };
-                    record(row);
-                    let _ = (row + 1..=hi).all(&mut record);
-                    let _ = (lo..row).rev().all(&mut record);
-                }
-            });
+        // One bit per height and column for the bonds with wood on both
+        // sides, and for those of them that still hold.
+        let columns = stride as usize;
+        let (mut whole, mut intact) = (vec![0u64; columns], vec![0u64; columns]);
+        let (mut below, mut above, mut links) = (vec![0u8; columns], vec![0u8; columns], vec![0u8; columns]);
+        g.state.layer(lo - 1, &mut above);
+        for h in lo..=hi {
+            std::mem::swap(&mut below, &mut above);
+            g.state.layer(h, &mut above);
+            g.bonds.layer(h - 1, &mut links);
+            for c in 0..columns {
+                let both = (below[c] == 1 && above[c] == 1) as u64;
+                whole[c] |= both << (h - lo);
+                intact[c] |= (both & (links[c] >> 1) as u64) << (h - lo);
+            }
         }
+        let grain = Weakness::new(g, lo - 1, hi);
+        let least = 0.999 * 0.76 * 0.52 * quality.grain;
         let mut pending = BinaryHeap::new();
         if let Some((k, c)) = seed { sites[c as usize].state = State::Pending; pending.push(k); }
         let mut next = 0;
@@ -559,19 +576,26 @@ pub mod wood {
                     }
                 }
             }
-            let index = sites[c as usize].index;
+            let (whole, intact, weakness) = (whole[c as usize], intact[c as usize], grain.column(c));
+            let neighbours = &neighbours[..count];
             let (mut best, mut height, mut toughness) = (f32::INFINITY, row, 0.);
+            // Returns whether a height even further out can still be cheaper.
             let mut consider = |h: i32| {
-                let (strength, intact) = if resistance.is_empty() { probe(c, h) } else { resistance[index * levels + (h - lo) as usize] };
-                if strength == 0. { return false; }
+                let bit = 1u64 << (h - lo);
+                if whole & bit == 0 { return false; }
+                let holds = intact & bit != 0;
                 // A longer detour unloads the tip. Each already opened
                 // neighbour also contributes the length of the new side seam.
-                let seam: i32 = neighbours[..count].iter().map(|n| (h - n).abs()).sum();
-                let cost = if intact { strength } else { 0. } + 0.012 * (h - row).abs() as f32 + PEEL * seam as f32;
-                if cost < best { best = cost; height = h; toughness = strength; }
-                intact
+                let seam: i32 = neighbours.iter().map(|n| (h - n).abs()).sum();
+                let detour = 0.012 * (h - row).abs() as f32 + PEEL * seam as f32;
+                if detour + if holds { least } else { 0. } < best {
+                    let strength = quality.at((h - 1) * stride + c) * weakness(h - 1);
+                    let cost = detour + if holds { strength } else { 0. };
+                    if cost < best { best = cost; height = h; toughness = strength; }
+                }
+                holds && (detour < best || neighbours.iter().any(|&n| (n > h) == (h > row) && n != h))
             };
-            consider(row);
+            if row >= lo && row <= hi { consider(row); }
             if count > 0 {
                 let _ = (row + 1..=hi).all(&mut consider);
                 let _ = (lo..row).rev().all(&mut consider);

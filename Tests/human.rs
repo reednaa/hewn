@@ -39,7 +39,7 @@ fn puncture() {
     surface.build(&skin, 0, false);
     let mut hit = V3::ZERO;
     assert!(surface.trace(&skin, Z * 0.01, -Z * 0.01, &mut hit));
-    blood_art::puncture(&mut skin, 0, &Default::default(), &BloodOpening { part: CHEST as i32, n: Z, area: 4., open: 4., ..Default::default() });
+    blood_art::puncture(&mut skin, 0, &Default::default(), &BloodOpening { part: CHEST as i32, n: Z, area: 4., weight: 4., ..Default::default() });
     surface.build(&skin, 0, false);
     assert!(!surface.trace(&skin, Z * 0.01, -Z * 0.01, &mut hit));
     assert!(surface.trace(&skin, x * 0.5 + Z * 0.01, x * 0.5 - Z * 0.01, &mut hit));

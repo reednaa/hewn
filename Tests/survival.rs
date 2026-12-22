@@ -13,7 +13,8 @@ fn same(a: &[ArtifactRef], b: &[ArtifactRef]) -> bool { a.len() == b.len() && a.
 /// A rebuild from saved specimens must agree with the incremental render and
 /// collision geometry, including spent sources and partly gathered clusters.
 fn compare_restore(w: &World, s: &Survival) {
-    let mut copy = Survival { inv: s.inv.clone(), nodes: s.nodes.clone(), ..Default::default() };
+    let mut copy = Survival::default();
+    (copy.inv, copy.nodes) = (s.inv.clone(), s.nodes.clone());
     copy.restore(w);
     assert!(copy.inv == s.inv && milligrams(&copy) == milligrams(s));
     assert!(copy.mesh.v.len() == s.mesh.v.len());

@@ -43,7 +43,7 @@ distance. Let each seed invent the actual geography.
 path here will be the one someone wears into the grass.*
 
 The loop measures about 2.6 km on the plan. At the [current walking
-speed](Engine/Walker.hpp) that's about 18 minutes without stops, detours
+speed](Engine/walker.rs) that's about 18 minutes without stops, detours
 or a load. Keep the first useful discoveries close to the shore. A trip
 to the lake should be a choice on the first day.
 
@@ -105,7 +105,7 @@ generator by the routes people actually choose.
 
 Start with a practical question. Can an empty-handed player find loose
 knappable stone, a hammerstone, a suitable branch and enough fibre to twist
-cord and bind an axe? Run the [actual workshop](Engine/Inventory.hpp) on the
+cord and bind an axe? Run the [actual workshop](Engine/inventory.rs) on the
 specimens. A resource count can pass even when every branch is too short.
 Measure the cost of a second attempt if the first edge breaks.
 
@@ -125,9 +125,9 @@ Leave the buildings, roads and industry to the people who settle here.
 
 ## How the world stays affordable
 
-The [generated bed](Engine/Bed.hpp) addresses 14,745,600 soil columns.
+The [generated bed](Engine/bed.rs) addresses 14,745,600 soil columns.
 A square kilometre at the same density would require **256 million columns**.
-The generator samples untouched sites directly. [Draw pages](Engine/ValleyDraw.hpp)
+The generator samples untouched sites directly. [Draw pages](Engine/valley_draw.rs)
 can come and go while the objects in the valley keep their identities.
 The present simulation keeps activated soil, vegetation, objects and the
 water field resident. The table describes how to take the next step.
@@ -155,7 +155,7 @@ water field resident. The table describes how to take the next step.
   and its new owner in the same recoverable save. Include changes to soil,
   loose fragments, tools, structures, pack layout and in-progress work. Keep
   the original generation rules available for existing worlds. Preserve
-  [classic saves](Engine/Archive.hpp) separately.
+  [classic saves](Engine/archive.rs) separately.
 - **Time away.** Let stable objects sleep. Finish an ongoing collapse. Later,
   running machines and changing water levels need their own active regions,
   even with no player nearby. Never award production just for elapsed time.
@@ -170,7 +170,7 @@ water field resident. The table describes how to take the next step.
    around a dam from both banks. Return from the ridge and check how the
    valley floor has changed.
 3. **Many starts.** Run 100 fixed seeds through a walking agent with ordinary
-   gathering and workshop controls. Disable the [staged camera moves](Engine/FieldRun.hpp).
+   gathering and workshop controls. Disable the [staged camera moves](Engine/field_run.rs).
    Record time to first axe, failed attempts, viable house sites and loaded
    return trips. Keep failed seeds. Review the dullest walks alongside the best.
 

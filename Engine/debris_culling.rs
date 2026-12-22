@@ -101,6 +101,7 @@ impl DebrisCulling {
     pub fn draw(&self, e: &EncoderRef, vertices: &Buffer, view: u32) {
         e.vertex_buffer(Some(vertices), 0, 0);
         let (Some(indices), Some(draws)) = (&self.indices, &self.draws) else { return };
+        if view >= self.views { return; }
         for i in 0..self.groups {
             // SAFETY: prepare() sized both buffers for every group of every view.
             unsafe {

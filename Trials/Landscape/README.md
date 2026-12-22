@@ -18,12 +18,13 @@ On an M1 Pro the packaged seed 7 walk with native 2560 × 1440 and 4× MSAA meas
 Run from the repository root on an Apple Silicon Mac.
 
 ```sh
-make test-valley test-seeds test-expedition
-make build/valley-field
-build/valley-field --seed 7 --shot dam --frames 210 --aa msaa --size 1280x720 --png build/dam
-build/valley-field --seed 7 --shot slots --size 960x540 --png build/slots --save-dir build/SlotTest
+make test ONLY="generated valley_fall"
+make test-seeds test-expedition
+make build/landscape-field
+build/landscape-field --seed 7 --shot dam --frames 210 --aa msaa --size 1280x720 --png build/dam
+build/landscape-field --seed 7 --shot slots --size 960x540 --png build/slots --save-dir build/SlotTest
 ```
 
-The [field harness](Field.mm) also accepts `explore`, `expedition` and `build`. Add `--hud` to show controls. PNG output samples one frame per second. Use `--raw -` for BGRA at 30 frames per second.
+The [field harness](field.rs) also accepts `explore`, `expedition` and `build`. Add `--hud` to show controls. PNG output samples one frame per second. Use `--raw -` for BGRA at 30 frames per second.
 
-[Generated.cpp](../../Tests/Generated.cpp) checks site adjacency, distant contact, bank diversion, gaps, pressure, timber, swimming and a cross-page save with reversed site activation. [ValleyFall.cpp](../../Tests/ValleyFall.cpp) uses the axe from the walking test, stages the cutting position by a distant tree and compares the next 40 simulation steps after a mid-fall reload.
+[generated.rs](../../Tests/generated.rs) checks site adjacency, distant contact, bank diversion, gaps, pressure, timber, swimming and a cross-page save with reversed site activation. [valley_fall.rs](../../Tests/valley_fall.rs) uses the axe from the walking test, stages the cutting position by a distant tree and compares the next 40 simulation steps after a mid-fall reload.

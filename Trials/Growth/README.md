@@ -2,7 +2,7 @@
 
 [Build the frame viewer, film and Mac kit](#reproduce). Open `Output/Field/Growth.html` to replay the film or unpack `Output/Hewn-Field-11.zip` to use the kit.
 
-The viewer runs offline. Keep `Growth.mp4`, `Meadow.png` and `Growth.csv` beside the HTML file. Choose a chapter, pause and use the arrow keys to inspect individual frames. The readout comes from [a second simulation run](Measure.cpp) with the same inputs. It counts material in the whole scene, including pieces outside the camera. Each chapter starts a fresh world. A second replay produced an identical CSV across all 798 frames. The packaging script writes checksums for the archives and film to `Trials/Growth/SHA256.txt`.
+The viewer runs offline. Keep `Growth.mp4`, `Meadow.png` and `Growth.csv` beside the HTML file. Choose a chapter, pause and use the arrow keys to inspect individual frames. The readout comes from [a second simulation run](measure.rs) with the same inputs. It counts material in the whole scene, including pieces outside the camera. Each chapter starts a fresh world. A second replay produced an identical CSV across all 798 frames. The packaging script writes checksums for the archives and film to `Trials/Growth/SHA256.txt`.
 
 ## What to look for
 
@@ -16,11 +16,11 @@ The film runs at 30 frames per second. Both axe shots run at half simulation spe
 
 ## Contact and identity
 
-[All 29 test programs](results.log) passed. [Vegetation](../../Tests/Vegetation.cpp) checks two cuts on one leaf and a miss through the opening. It tests conservation of area and mass, a neighbouring limb's triangle references, flower transport and a loose grass strip cut a second and third time. The two new pieces must still meet at the same seam. After reloading a scene, a further 120 updates reproduce the same archive byte for byte.
+[All 29 test programs](results.log) passed. [Vegetation](../../Tests/vegetation.rs) checks two cuts on one leaf and a miss through the opening. It tests conservation of area and mass, a neighbouring limb's triangle references, flower transport and a loose grass strip cut a second and third time. The two new pieces must still meet at the same seam. After reloading a scene, a further 120 updates reproduce the same archive byte for byte.
 
-[Meadow](../../Tests/Meadow.cpp) drives the rotor through a strip of 6,223 stems. The unpowered pass leaves them intact. A powered pass cuts 3,937 stems, the same and higher passes cut none, and lowering the rotor creates another 3,937 clippings. Source intervals tile each blade without duplication or loss. [Trample](../../Tests/Trample.cpp) checks contact, recovery, permanent set and the release of a pin after lifting the wood.
+[Meadow](../../Tests/meadow.rs) drives the rotor through a strip of 6,223 stems. The unpowered pass leaves them intact. A powered pass cuts 3,937 stems, the same and higher passes cut none, and lowering the rotor creates another 3,937 clippings. Source intervals tile each blade without duplication or loss. [Trample](../../Tests/trample.rs) checks contact, recovery, permanent set and the release of a pin after lifting the wood.
 
-[Voronoi](../../Tests/Voronoi.cpp) checks 5,768 reciprocal faces and 20,000 nearest-site queries. Wood and mineral cells are layered prisms. The terrain remains a field of polygonal columns. Grass and leaves have a line of material sites and flexible surface geometry. Individual needles, independently tearing petals, unrestricted volumetric soil and collisions among every loose particle remain open. The mower is a practice device. Its rotor is driven directly and it uses four height samples for its support plane.
+[Voronoi](../../Tests/voronoi.rs) checks 5,768 reciprocal faces and 20,000 nearest-site queries. Wood and mineral cells are layered prisms. The terrain remains a field of polygonal columns. Grass and leaves have a line of material sites and flexible surface geometry. Individual needles, independently tearing petals, unrestricted volumetric soil and collisions among every loose particle remain open. The mower is a practice device. Its rotor is driven directly and it uses four height samples for its support plane.
 
 ## Measurements
 
@@ -41,14 +41,14 @@ All times are in milliseconds. A comparison of [4× MSAA](mow-msaa.csv) and [MSA
 
 ## Reproduce
 
-Run from the project root with Xcode command line tools, FFmpeg, FFprobe and Node available.
+Run from the project root with a stable Rust toolchain, Xcode command line tools, FFmpeg, FFprobe and Node available.
 
 ```sh
-make -j5 all test
+make all test
 make package
 bash Trials/Growth/Film.sh
-xcrun clang++ -std=c++20 -O3 -IEngine Trials/Growth/Measure.cpp -o build/Growth/Measure
-./build/Growth/Measure > Trials/Growth/measure.csv
+make build/growth-measure
+./build/growth-measure > Trials/Growth/measure.csv
 node Trials/Growth/Review.mjs
 bash Trials/Growth/Pack.sh
 ./build/hewn --shot mow --bench 168 --fps 30 --size 1280x720 --report build/Growth/mow.csv
@@ -56,4 +56,4 @@ bash Trials/Growth/Pack.sh
 ./Output/Hewn.app/Contents/MacOS/hewn --shot mow --window-test 336 --fps 60 --size 1280x720 --report build/Growth/mower-window.csv
 ```
 
-[Practice checks](practice.log) also tested the six hand-tool starting files. The app stages its practice worlds internally and keeps them independent from survival. The separate [play mode checks](../../Tests/PlayModes.cpp) include the powered equipment sandbox.
+[Practice checks](practice.log) also tested the six hand-tool starting files. The app stages its practice worlds internally and keeps them independent from survival. The separate [play mode checks](../../Tests/play_modes.rs) include the powered equipment sandbox.

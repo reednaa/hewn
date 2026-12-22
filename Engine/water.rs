@@ -12,7 +12,7 @@ struct Gate { lane: u32, bottom: f32, top: f32, member: i32 }
 struct Barrier { face: usize, gates: Vec<Gate> }
 /// The obstructed faces. `slot` holds one more than the index of a barrier.
 #[derive(Clone, Default, Debug)]
-struct Barriers { slot: Vec<u32>, faces: Vec<Barrier> }
+pub struct Barriers { slot: Vec<u32>, faces: Vec<Barrier> }
 impl Barriers {
     /// A face sees a union of intervals. Separate sticks leave separate
     /// openings below and above them, even when they occupy one water cell.
@@ -33,7 +33,7 @@ impl Barriers {
     }
     /// Slice a solid triangle along each sub-face centreline. The projection
     /// spans only the actual cross-section, including diagonal members.
-    fn slice(&mut self, tri: [V3; 3], member: i32) {
+    pub fn slice(&mut self, tri: [V3; 3], member: i32) {
         const N: i32 = WaterSystem::N;
         const LANES: i32 = WaterSystem::LANES;
         let grid = |x: f32| (x + WorldSpec::HALF as f32) / WaterSystem::PITCH;
@@ -68,7 +68,7 @@ impl Barriers {
         }
     }
     /// Unobstructed share of a face between two levels.
-    #[inline] fn opening(&self, face: usize, bottom: f32, top: f32) -> f32 {
+    #[inline] pub fn opening(&self, face: usize, bottom: f32, top: f32) -> f32 {
         let slot = self.slot[face];
         if slot == 0 || top <= bottom { return 1.; }
         let (mut cut, mut lane, mut last) = (0., u32::MAX, bottom);
@@ -82,6 +82,119 @@ impl Barriers {
     }
 }
 
+/// The solver's own copy of the cells, one array per quantity so that a row
+/// advances several cells at once. A rim of closed cells surrounds the grid.
+#[derive(Clone, Default, Debug)]
+struct Flow { bed: Vec<f32>, head: Vec<f32>, qx: Vec<f32>, qz: Vec<f32>, share: Vec<f32>, depth: Vec<f64>, rows: Vec<(usize, usize)> }
+impl Flow {
+    const N: usize = WaterSystem::N as usize;
+    const W: usize = Self::N + 2;
+    /// Higher than any water, so nothing crosses the outer edge.
+    const CLOSED: f32 = 1.0e6;
+    #[inline] fn at(i: usize) -> usize { (i / Self::N + 1) * Self::W + i % Self::N + 1 }
+    fn new(cells: &[WaterCell]) -> Flow {
+        let size = Self::W * Self::W;
+        let mut f = Flow { bed: vec![Self::CLOSED; size], head: Vec::new(), qx: vec![0.; size], qz: vec![0.; size],
+            share: vec![1.; size], depth: vec![0.; size], rows: vec![(Self::W, 0); Self::W] };
+        for (i, c) in cells.iter().enumerate() { f.bed[Self::at(i)] = c.bed; }
+        f.head = f.bed.clone();
+        f
+    }
+    /// Include a cell in the wet stretch of its row.
+    fn cover(&mut self, i: i32) {
+        let (x, r) = (i as usize % Self::N + 1, &mut self.rows[i as usize / Self::N + 1]);
+        *r = (r.0.min(x), r.1.max(x + 1));
+    }
+    /// The columns of a row that water can reach within one step.
+    #[inline] fn reach(&self, z: usize) -> std::ops::Range<usize> {
+        let near = &self.rows[z.max(1) - 1..(z + 2).min(Self::W)];
+        let (lo, hi) = near.iter().fold((Self::W, 0), |a, r| (a.0.min(r.0), a.1.max(r.1)));
+        if lo < hi { lo - 1..hi + 1 } else { 0..0 }
+    }
+    /// Visit every cell of the grid within reach, as its index here and there.
+    fn exchange(&mut self, mut visit: impl FnMut(usize, usize, &mut Flow)) {
+        for z in 1..=Self::N {
+            let r = self.reach(z);
+            for x in r.start.max(1)..r.end.min(Self::N + 1) { visit((z - 1) * Self::N + x - 1, z * Self::W + x, self); }
+        }
+    }
+    /// Local inertial flux across one side of a row of cells. A side carries
+    /// nothing while the higher surface is below the higher bed.
+    #[inline] fn flux(q: &mut [f32], head: [&[f32]; 2], bed: [&[f32]; 2], dt: f32) {
+        let n = q.len();
+        let ([h0, h1], [b0, b1]) = (head.map(|h| &h[..n]), bed.map(|b| &b[..n]));
+        for i in 0..n {
+            let fall = h0[i] - h1[i];
+            let h = h0[i].max(h1[i]) - b0[i].max(b1[i]);
+            let (dry, still) = (h <= 0.00001, (q[i] == 0.) & (fall.abs() < 0.000003));
+            let h = h.max(0.);
+            let d = (h * h).max(0.001);
+            let v = (q[i] + dt * 9.81 / WaterSystem::PITCH * h * fall) * d / (d * (1. + 0.34 * dt) + 0.085 * dt * q[i].abs());
+            let limit = h * (9.81 * h).sqrt().min(4.);
+            q[i] = if dry | still { 0. } else { v.max(-limit).min(limit) };
+        }
+    }
+    fn step(&mut self, barriers: &Barriers, dt: f32) {
+        const W: usize = Flow::W;
+        let rows: Vec<(usize, std::ops::Range<usize>)> = (0..W - 1).map(|z| (z * W, self.reach(z))).filter(|r| !r.1.is_empty()).collect();
+        let span = |base: usize, r: &std::ops::Range<usize>| base + r.start..base + r.end.min(W - 1);
+        let Flow { bed, head, qx, qz, share, depth, .. } = self;
+        for (base, r) in &rows {
+            let k = span(*base, r);
+            for ((h, b), d) in head[k.clone()].iter_mut().zip(&bed[k.clone()]).zip(&depth[k]) { *h = b + *d as f32; }
+        }
+        for (base, r) in &rows {
+            let k = span(*base, r);
+            let (e, s) = (k.start + 1..k.end + 1, k.start + W..k.end + W);
+            Self::flux(&mut qx[k.clone()], [&head[k.clone()], &head[e.clone()]], [&bed[k.clone()], &bed[e]], dt);
+            Self::flux(&mut qz[k.clone()], [&head[k.clone()], &head[s.clone()]], [&bed[k], &bed[s]], dt);
+        }
+        for b in &barriers.faces {
+            let i = Self::at(b.face / 2);
+            let (q, next) = if b.face % 2 == 0 { (&mut qx[i], i + 1) } else { (&mut qz[i], i + W) };
+            if *q != 0. { *q *= barriers.opening(b.face, max(bed[i], bed[next]), max(head[i], head[next])); }
+        }
+        // The share of its outflow that each cell can supply.
+        let scale = dt / WaterSystem::PITCH;
+        for (base, r) in rows.iter().filter(|r| r.0 > 0) {
+            let k = base + r.start.max(1)..base + r.end.min(W - 1);
+            let n = k.len();
+            let (out, depth) = (&mut share[k.clone()], &depth[k.clone()]);
+            let (e, w) = (&qx[k.clone()], &qx[k.start - 1..][..n]);
+            let (s, u) = (&qz[k.clone()], &qz[k.start - W..][..n]);
+            for i in 0..n {
+                let o = (e[i].max(0.) - w[i].min(0.) + s[i].max(0.) - u[i].min(0.)) * scale;
+                let d = depth[i] as f32;
+                out[i] = if o > d { d / o * 0.999999 } else { 1. };
+            }
+        }
+        for (base, r) in &rows {
+            let k = span(*base, r);
+            let n = k.len();
+            let (own, e, s) = (&share[k.clone()], &share[k.start + 1..][..n], &share[k.start + W..][..n]);
+            let (qx, qz) = (&mut qx[k.clone()], &mut qz[k]);
+            for i in 0..n {
+                qx[i] *= if qx[i] > 0. { own[i] } else { e[i] };
+                qz[i] *= if qz[i] > 0. { own[i] } else { s[i] };
+            }
+        }
+        let scale = dt as f64 / WaterSystem::PITCH as f64;
+        for (base, r) in rows.iter().filter(|r| r.0 > 0) {
+            let k = base + r.start.max(1)..base + r.end.min(W - 1);
+            let n = k.len();
+            let (e, w) = (&qx[k.clone()], &qx[k.start - 1..][..n]);
+            let (s, u) = (&qz[k.clone()], &qz[k.start - W..][..n]);
+            let depth = &mut depth[k];
+            for i in 0..n { depth[i] += (w[i] as f64 - e[i] as f64 + (u[i] as f64 - s[i] as f64)) * scale; }
+        }
+        for (base, r) in rows.iter().filter(|r| r.0 > 0) {
+            let row = &mut self.rows[base / W];
+            for x in r.clone() { if depth[base + x] > 0. { *row = (row.0.min(x), row.1.max(x + 1)); break; } }
+            for x in r.clone().rev() { if depth[base + x] > 0. { *row = (row.0.min(x), row.1.max(x + 1)); break; } }
+        }
+    }
+}
+
 /// Water is conserved as volume on a fixed horizontal control mesh. One
 /// signed discharge per shared edge, so neighbouring pages never both own it.
 /// Fine soil volumes alter the hydraulic grade. Solid intersections subdivide
@@ -89,12 +202,13 @@ impl Barriers {
 #[derive(Clone, Debug)]
 pub struct WaterSystem {
     pub cells: Vec<WaterCell>,
-    outflow: Vec<f32>,
+    flow: Flow,
     /// Cells which are or were wet, in the order the front reached them.
     pub route: Vec<i32>,
-    boundary: Vec<bool>,
-    wet: Vec<u8>,
-    rock: Barriers, all: Barriers,
+    /// Cells on the outer edge which stay level with the sea.
+    pub boundary: Vec<bool>,
+    wet: Vec<bool>,
+    rock: Barriers, pub all: Barriers,
     inspected: Vec<bool>, projected: Vec<bool>,
     mapped: usize,
     structure: Option<i32>, stone: Option<i32>,
@@ -106,7 +220,7 @@ pub struct WaterSystem {
 }
 impl Default for WaterSystem {
     fn default() -> Self {
-        WaterSystem { cells: Vec::new(), outflow: Vec::new(), route: Vec::new(), boundary: Vec::new(), wet: Vec::new(),
+        WaterSystem { cells: Vec::new(), flow: Flow::default(), route: Vec::new(), boundary: Vec::new(), wet: Vec::new(),
             rock: Barriers::default(), all: Barriers::default(), inspected: Vec::new(), projected: Vec::new(), mapped: 0,
             structure: None, stone: None, remainder: 0., initial: 0., incoming: 0., outgoing: 0., supply: 0., spring: -1, revision: 0,
             surface: Vec::new() }
@@ -150,9 +264,8 @@ impl WaterSystem {
         let count = Self::COUNT as usize;
         self.cells = vec![WaterCell::default(); count];
         self.boundary = vec![false; count];
-        self.wet = vec![0; count];
+        self.wet = vec![false; count];
         self.surface = vec![V2::ZERO; count];
-        self.outflow = vec![0.; count];
         self.all.slot = vec![0; count * 2];
         let (mut high, mut upstream, mut source) = (f32::NEG_INFINITY, f32::NEG_INFINITY, -1);
         for i in 0..Self::COUNT {
@@ -175,8 +288,8 @@ impl WaterSystem {
         self.refresh();
     }
     fn activate(&mut self, i: i32) {
-        if self.wet[i as usize] != 0 { return; }
-        self.wet[i as usize] = 1;
+        self.flow.cover(i);
+        if std::mem::replace(&mut self.wet[i as usize], true) { return; }
         self.route.push(i);
     }
     #[inline] fn show(&mut self, i: i32) { self.surface[i as usize] = v2(self.head(i), self.cells[i as usize].depth as f32); }
@@ -184,7 +297,8 @@ impl WaterSystem {
     pub fn refresh(&mut self) {
         self.mapped = 0;
         self.route.clear();
-        self.wet.fill(0);
+        self.wet.fill(false);
+        self.flow = Flow::new(&self.cells);
         for i in 0..Self::COUNT {
             let c = &self.cells[i as usize];
             if c.depth > 0. || c.qx != 0. || c.qz != 0. || self.boundary[i as usize] || self.spring == i { self.activate(i); }
@@ -232,7 +346,7 @@ impl WaterSystem {
         }
     }
     /// Pressure and drag of the water on standing timber.
-    fn loads(w: &mut World) {
+    pub fn loads(w: &mut World) {
         let World { water, housing, .. } = w;
         let nodes = &mut housing.structure.nodes;
         if nodes.is_empty() { return; }
@@ -262,83 +376,37 @@ impl WaterSystem {
         }
         if loaded { crate::housing::Housing::settle_frame(w); }
     }
-    fn solve(&mut self, dt: f32) {
-        const N: i32 = WaterSystem::N;
-        const COUNT: i32 = WaterSystem::COUNT;
-        const PITCH: f32 = WaterSystem::PITCH;
+    pub fn solve(&mut self, dt: f32) { self.run(dt, 1); }
+    /// Advance the water alone by a number of equal steps.
+    fn run(&mut self, dt: f32, steps: i32) {
+        const N: usize = WaterSystem::N as usize;
         let area = Self::AREA as f64;
-        let WaterSystem { cells, outflow, route, boundary, wet, all, surface, .. } = self;
-        if self.spring >= 0 {
-            let add = self.supply as f64 * dt as f64;
-            self.incoming += add;
-            cells[self.spring as usize].depth += add / area;
-        }
-        let size = route.len();
-        for &i in route.iter() {
-            let i = i as usize;
-            outflow[i] = 0.;
-            if boundary[i] {
-                let c = &mut cells[i];
-                let change = max(0., -c.bed) as f64 - c.depth;
+        let WaterSystem { cells, flow, route, boundary, wet, all, surface, .. } = self;
+        flow.exchange(|i, k, f| {
+            let c = &cells[i];
+            (f.bed[k], f.depth[k], f.qx[k], f.qz[k]) = (c.bed, c.depth, c.qx, c.qz);
+        });
+        for _ in 0..steps {
+            if self.spring >= 0 {
+                let add = self.supply as f64 * dt as f64;
+                self.incoming += add;
+                flow.depth[Flow::at(self.spring as usize)] += add / area;
+            }
+            for i in (0..N).chain(N * (N - 1)..N * N).chain((1..N - 1).flat_map(|z| [z * N, z * N + N - 1])) {
+                if !boundary[i] { continue; }
+                let k = Flow::at(i);
+                let change = max(0., -flow.bed[k]) as f64 - flow.depth[k];
                 if change > 0. { self.incoming += change * area; } else { self.outgoing -= change * area; }
-                c.depth += change;
+                flow.depth[k] += change;
             }
+            flow.step(all, dt);
         }
-        // Local inertial flux with a donor limit. Each edge is visited once
-        // whether the positive or negative side is dry.
-        let mut edge = |i: i32, b: i32, axis: usize, route: &mut Vec<i32>, wet: &mut [u8]| {
-            let (ci, cb) = (cells[i as usize], cells[b as usize]);
-            let mut q = if axis == 0 { ci.qx } else { ci.qz };
-            let (hi, hb) = (ci.bed + ci.depth as f32, cb.bed + cb.depth as f32);
-            let (top, bed) = (max(hi, hb), max(ci.bed, cb.bed));
-            let h = top - bed;
-            if h <= 0.00001 || (q == 0. && (hi - hb).abs() < 0.000003) { q = 0.; }
-            else {
-                let flux = (q + dt * 9.81 * h * (hi - hb) / PITCH) / (1. + dt * (0.34 + 0.085 * q.abs() / max(0.001, h * h)));
-                let limit = h * min(4., (9.81 * h).sqrt());
-                q = clamp(flux, -limit, limit) * all.opening(i as usize * 2 + axis, bed, top);
-            }
-            let c = &mut cells[i as usize];
-            if axis == 0 { c.qx = q; } else { c.qz = q; }
-            if q == 0. { return; }
-            // Delay marking new recipients as processed until every face
-            // of the current frontier has been evaluated.
-            for j in [i, b] {
-                if wet[j as usize] == 0 { wet[j as usize] = 2; route.push(j); outflow[j as usize] = 0.; }
-            }
-            outflow[if q > 0. { i } else { b } as usize] += q.abs() * dt / PITCH;
-        };
-        for a in 0..size {
-            let i = route[a];
-            let x = i % N;
-            if x != N - 1 { edge(i, i + 1, 0, route, wet); }
-            if i < COUNT - N { edge(i, i + N, 1, route, wet); }
-            if x != 0 && wet[i as usize - 1] != 1 { edge(i - 1, i, 0, route, wet); }
-            if i >= N && wet[(i - N) as usize] != 1 { edge(i - N, i, 1, route, wet); }
-        }
-        for &i in &route[size..] { wet[i as usize] = 1; }
-        // Turn the outflow of each cell into the share it can supply.
-        for &i in route.iter() {
-            let (out, depth) = (&mut outflow[i as usize], cells[i as usize].depth);
-            *out = if *out as f64 > depth { (depth / *out as f64) as f32 * 0.999999 } else { 1. };
-        }
-        for &i in route.iter() {
-            let i = i as usize;
-            for axis in 0..2 {
-                let b = i + if axis == 0 { 1 } else { N as usize };
-                let mut q = if axis == 0 { cells[i].qx } else { cells[i].qz };
-                if q == 0. { continue; }
-                q *= outflow[if q > 0. { i } else { b }];
-                if axis == 0 { cells[i].qx = q; } else { cells[i].qz = q; }
-                let depth = q as f64 * dt as f64 / PITCH as f64;
-                cells[i].depth -= depth;
-                cells[b].depth += depth;
-            }
-        }
-        for &i in route.iter() {
-            let c = &cells[i as usize];
-            surface[i as usize] = v2(c.bed + c.depth as f32, c.depth as f32);
-        }
+        flow.exchange(|i, k, f| {
+            let c = &mut cells[i];
+            (c.depth, c.qx, c.qz) = (f.depth[k], f.qx[k], f.qz[k]);
+            surface[i] = v2(c.bed + c.depth as f32, c.depth as f32);
+            if c.depth > 0. && !wet[i] { wet[i] = true; route.push(i as i32); }
+        });
         self.revision += 1;
     }
     /// Bed height changes consume space, never water. Recompute from
@@ -363,7 +431,7 @@ impl WaterSystem {
         }
     }
     /// Buoyancy and drag along every submerged limb.
-    fn float_wood(w: &mut World, dt: f32) {
+    pub fn float_wood(w: &mut World, dt: f32) {
         let mut woke = false;
         let World { water, forest, .. } = w;
         for b in forest.wood.iter_mut().filter(|b| b.hinge < 0) {
@@ -398,7 +466,7 @@ impl WaterSystem {
         while w.water.remainder >= Self::TICK - 1.0e-9 {
             w.water.remainder -= Self::TICK;
             Self::barriers(w);
-            for _ in 0..2 { w.water.solve((Self::TICK * 0.5) as f32); }
+            w.water.run((Self::TICK * 0.5) as f32, 2);
             Self::loads(w);
         }
         Self::float_wood(w, dt as f32);

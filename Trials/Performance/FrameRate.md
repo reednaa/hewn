@@ -79,6 +79,8 @@ The actual refresh rate and thermal conditions can affect delivered frames.
 
 ## Reproduce on macOS
 
+> These measurements compare versions of the engine from before it was ported to Rust. Check out commit `67dd062`, the last one in C++, to run the commands below.
+
 Run from the source root with Xcode command line tools and a Metal device.
 If the reference commit is unavailable, pass a matching source directory
 to `BuildRendering.sh` as its only argument.

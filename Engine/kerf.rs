@@ -119,6 +119,14 @@ pub mod kerf {
             #[inline(always)] fn trim(&mut self, n: V3, land: f32) { self.trim(n, land) }
         }
 
+        /// A sine within 0.001, which is plenty for a colour.
+        #[inline(always)] fn wave(x: f32) -> f32 {
+            let t = x * (1. / TAU);
+            let t = t - t.round();
+            let y = t * (8. - 16. * t.abs());
+            y * (0.775 + 0.225 * y.abs())
+        }
+
         #[derive(Clone, Copy, Debug)]
         struct Wall { n: V3, d: f32 }
         /// The same transverse Voronoi polygon supplies the bond section,
@@ -129,6 +137,8 @@ pub mod kerf {
             pub r0: f32, pub r1: f32,
             wall: [Wall; 16],
             sides: usize,
+            /// Square of the radius within which no wall reaches a cell.
+            core2: f32,
         }
         impl<'a> Solid<'a> {
             pub fn new(l: &TreeLimb, g: &'a WoodGrid) -> Solid<'a> {
@@ -151,11 +161,13 @@ pub mod kerf {
                     n.y = -(dot(n, b - a) + (r1 - r0) * inscribed) / (b.y - a.y);
                     *w = Wall { n, d: dot(n, a) + r0 * inscribed };
                 }
-                Solid { grid: g, a, b, r0, r1, sides, wall }
+                Solid { grid: g, a, b, r0, r1, sides, wall, core2: sq((r0.min(r1) * inscribed - 1.05).max(0.)) }
             }
             #[inline(always)] fn walls(&self) -> &[Wall] { &self.wall[..self.sides] }
+            #[inline(always)] fn inner(&self, mid: V3) -> bool { distance_squared(mid.xz(), self.a.xz()) < self.core2 }
             /// Only walls crossing the source square can change its polygon.
             fn clip_walls(&self, p: &mut Polygon, mid: V3, half: V3) {
+                if self.inner(mid) { return; }
                 for f in self.walls() {
                     if p.count() < 3 { return; }
                     let h = dot(f.n, mid) - f.d;
@@ -228,7 +240,7 @@ pub mod kerf {
                 mid.y = (lo + hi) * 0.5;
                 let ext = v3(0.735, (hi - lo) * 0.5, 0.626);
                 let (mut inside, mut slope) = (true, 0f32);
-                for f in self.walls() {
+                for f in if self.inner(mid) { &[] } else { self.walls() } {
                     let h = dot(f.n, mid) - f.d;
                     let radius = dot(vabs(f.n), ext);
                     if h >= radius { return 0.; }
@@ -267,16 +279,17 @@ pub mod kerf {
                 // Evaluate the new surface at its true material coordinates.
                 // Pale sapwood, amber latewood and a narrow cambium layer remain
                 // aligned on both sides of every fracture as a chip tumbles.
+                let [early, late, sapwood, bark] = [0xb86534, 0xf7c67e, 0xffe3a8, 0x8e482b].map(rgb);
                 let tint = |v: V3| -> C {
                     let t = saturate((v.y - self.a.y) / (self.b.y - self.a.y));
                     let offset = v.xz() - blend(self.a, self.b, t).xz();
                     let radius = length(offset) * grid.pitch;
                     let below = blend(self.r0, self.r1, t) * grid.pitch - radius;
-                    let phase = radius * 345. + 0.38 * (v.y * 0.067 + offset.x * 0.55 + offset.y * 0.33).sin();
-                    let mut grain = mix_color(0xb86534, 0xf7c67e, 0.58 + 0.42 * phase.sin());
-                    grain = mix_color(grain, 0xffe3a8, 0.41 * (1. - smooth(0.0015, 0.032, below)));
-                    grain = mix_color(grain, 0x8e482b, 0.8 * (1. - smooth(0.001, 0.007, below)));
-                    if axis == 1 { shade(grain, 0.87) } else { grain }
+                    let phase = radius * 345. + 0.38 * wave(v.y * 0.067 + offset.x * 0.55 + offset.y * 0.33);
+                    let mut grain = blend(early, late, 0.58 + 0.42 * wave(phase));
+                    grain = blend(grain, sapwood, 0.41 * (1. - smooth(0.0015, 0.032, below)));
+                    grain = blend(grain, bark, 0.8 * (1. - smooth(0.001, 0.007, below)));
+                    hex(if axis == 1 { grain * 0.87 } else { grain })
                 };
                 // Both windings must use the same diagonals on a nonplanar end.
                 // The negative panel enumerates its corners in reverse order.

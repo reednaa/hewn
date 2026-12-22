@@ -530,9 +530,6 @@ impl Housing {
     pub fn restore_frame(&mut self) { self.rebuild(); self.footprint_revision += 1; }
 
     /// Fit `j` to its support. Returns why it cannot stay there, or nothing.
-    pub fn inspect_seat(&self, w: &World, e: Eye, j: &mut work::Joint, inv: &Inventory) -> String {
-        self.seat_issue(w, e, j, inv).unwrap_or_default()
-    }
     fn seat_issue(&self, w: &World, e: Eye, j: &mut work::Joint, inv: &Inventory) -> Option<String> {
         let issue = |text: &str| Some(text.to_string());
         let Some(member) = j.member.clone().filter(|_| self.structure.nodes.len() < 4096) else { return issue("Choose an available member") };

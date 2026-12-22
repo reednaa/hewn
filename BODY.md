@@ -55,11 +55,11 @@ Try an eye shot in first person to see the loss of peripheral vision on that sid
 
 ![An arrow lodged in the left knee reduces stride while both hands retain their grip](Trials/Body/Knee.png)
 
-[Anatomy](Engine/Anatomy.hpp) defines 17 moving regions with tapered
+[Anatomy](Engine/anatomy.rs) defines 17 moving regions with tapered
 cross-sections. The simulation samples skin, fat, muscle, tendons, nerves,
 vessels, bones, both eyes, the brain and cord, airway, lungs, heart, abdominal
-organs and bladder. [Human](Engine/Human.hpp) tracks 2 mm material sites and
-damaged fibres in local space. The [renderer](Engine/HumanArt.hpp) uses
+organs and bladder. [Human](Engine/human.rs) tracks 2 mm material sites and
+damaged fibres in local space. The [renderer](Engine/human_art.rs) uses
 those same frames. Motion, cover, mass and remaining energy decide the outcome.
 The selected target supplies a launch direction. The dark marks in the slice
 show damage near that plane. Wounds elsewhere stay with their original region.
@@ -68,20 +68,20 @@ show damage near that plane. Wounds elsewhere stay with their original region.
 
 ![Arterial flow and venous return with the right thigh selected](Trials/Body/Blood.png)
 
-[The circulation](Engine/Circulation.hpp) moves 7,507 equal-volume packets
+[The circulation](Engine/circulation.rs) moves 7,507 equal-volume packets
 through two pumping chambers, the lungs and 17 regions of the body. Pressure
 differences drive flow. A wound drains the local supply, and vessel damage
 restricts onward flow. The game uses a five-litre scale for the readout.
 Red indicates arterial flow and violet indicates venous return. The bands
 move with the volume transported. **Shift+M** shows rates for both sides.
 
-[The renderer](Engine/HumanVoxels.hpp) samples the body and vessels at 2 mm.
+[The renderer](Engine/human_voxels.rs) samples the body and vessels at 2 mm.
 The packet count determines fluid volume independently of the render grid.
 [Metal](Shaders/Human.metal) skips empty blocks and stops at the first visible
 cell. People with matching body sections share those blocks. Movement updates
 the pose of each section. Wounds change only the affected sections.
 
-[The renderer](Engine/BloodArt.hpp) cuts the skin and clothing where the
+[The renderer](Engine/blood_art.rs) cuts the skin and clothing where the
 arrow breaks the outer layer. Blood in the wound travels with the moving
 section until it reaches an opening. Slower drops run down the surface.
 Faster drops inherit the section's velocity, fall under gravity and collect
@@ -91,7 +91,7 @@ come out of the same reserve.
 
 ![Blood runs down the leg and collects on the path after a thigh shot](Trials/Body/Flow.png)
 
-[Player physics](Engine/PlayerPhysics.hpp) transfers the arrow's lost momentum
+[Player physics](Engine/player_physics.rs) transfers the arrow's lost momentum
 to the regions it crossed. An off-centre hit turns the struck section. The
 joint motors support the player's pose while they can still stand. Loss of
 motor control releases those motors. The rigid bodies fall under gravity,
@@ -106,7 +106,7 @@ limb contact uses simplified shapes and the joints have approximate limits.
 Individual bone fragments, treatment, healing and NPC opponents remain
 future work.
 
-Run `make build/test-Human && ./build/test-Human` for [the body tests](Tests/Human.cpp).
+Run `make test ONLY=human` for [the body tests](Tests/human.rs).
 For reproducible Metal captures use `./build/hewn --shot anatomy --size 1440x900
 --aa msaa --hud --png build/Anatomy.png`. Other captures use `body`, `bodyhit`
 and `bodyview` for the clothed figure, knee shot and first-person view. Use
@@ -239,13 +239,13 @@ button to draw. Right-click to lower the bow without spending an arrow.
 3. **F5** saves this practice and **F9** reloads it. **Shift+R** offers a
    fresh start. Use one fresh arm per comparison or stay and accumulate wounds.
 
-[Archery](Engine/Archery.hpp) sweeps the point and two edge samples through
-the moving [forearm](Engine/Forearm.hpp) at the 120 Hz action step. Local
-2 mm [Voronoi sites](Engine/Voronoi.hpp) retain work spent breaking each
+[Archery](Engine/archery.rs) sweeps the point and two edge samples through
+the moving [forearm](Engine/forearm.rs) at the 120 Hz action step. Local
+2 mm [Voronoi sites](Engine/voronoi.rs) retain work spent breaking each
 tissue. The weakest section along a fibre limits its contribution. The
 remaining grip caps the real bow draw, which changes the outgoing arrow's
 speed. A lodged shaft follows its local attachment until recovered.
-The [archive](Engine/Archive.hpp) preserves the standalone forearm trial and a separate optional record for the full body.
+The [archive](Engine/archive.rs) preserves the standalone forearm trial and a separate optional record for the full body.
 
 The anatomy is a tapered section with simplified longitudinal structures.
 The hand poses visually. Individual finger collisions and healing remain
@@ -254,7 +254,7 @@ It shares the full body's logic for openings, gravity and world deposits.
 The incoming shot uses a staged launch point.
 The standalone forearm has its own practice slot.
 
-Run `make build/test-Forearm && ./build/test-Forearm` for [six shot
-paths](Tests/Forearm.cpp), an occluding plate, a backing plate, recovery
+Run `make test ONLY=forearm` for [six shot
+paths](Tests/forearm.rs), an occluding plate, a backing plate, recovery
 and a replay across a save. Reproduce the Metal view with
 `./build/hewn --shot armhit --size 1440x900 --aa msaa --hud --png build/arm.png`.

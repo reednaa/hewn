@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import shutil
 import statistics
 import subprocess
 from pathlib import Path
@@ -30,19 +31,21 @@ def run(executable, csv_path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("reference", type=Path, help="Folder containing reference Engine/")
+    parser.add_argument("reference", type=Path, help="Folder with a reference checkout of the Rust engine")
     parser.add_argument("--runs", type=int, default=5)
     args = parser.parse_args()
-    if args.runs < 1 or not (args.reference / "Engine/World.hpp").is_file():
+    if args.runs < 1 or not (args.reference / "Engine/world.rs").is_file():
         parser.error("Expected a reference source tree and a positive run count")
     root = Path(__file__).resolve().parents[2]
     out = root / "build/physics-replay"
     out.mkdir(exist_ok=True, parents=True)
     for name, source in [("before", args.reference), ("after", root)]:
+        target = out / f"{name}-target"
         subprocess.run([
-            "xcrun", "clang++", "-std=c++20", "-O3", "-I", source / "Engine",
-            root / "Trials/Contact/Time.cpp", "-o", out / name,
+            "cargo", "build", "--release", "--example", "time",
+            "--manifest-path", source / "Cargo.toml", "--target-dir", target,
         ], check=True)
+        shutil.copy2(target / "release/examples/time", out / name)
 
     results = {"before": [], "after": []}
     reference = None

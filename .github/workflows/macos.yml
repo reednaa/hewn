@@ -26,7 +26,7 @@ jobs:
             exit 1
           fi
       - name: Test and package the Apple Silicon app
-        run: make -j3 test package
+        run: make test package
       - name: Verify the packaged app
         working-directory: Output
         run: |

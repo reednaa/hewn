@@ -12,7 +12,7 @@ fn main() {
     let hatchet = "field.hatchet@1";
     let tower = design("tower", "Tower", "Uses a hatchet", vec![include(hatchet)]);
     b.entries.insert(tower.key(), tower.clone());
-    let portable = b.subset([&tower.key()]).unwrap();
+    let portable = b.subset(&[tower.key()].into()).unwrap();
     assert!(portable.entries.len() == 2);
     let copy = |book: &Book| decode(&encode(book).unwrap()).unwrap();
     let mut forge = portable.clone();
@@ -47,7 +47,7 @@ fn main() {
     let plant = Step { op: Op::Place, target: Role { from: 1, ..role(Item::Stick) }, ..Default::default() };
     let fence = design("fence", "Fence", "Plant a shaped stake", vec![Step { op: Op::Strike, ..Default::default() }, include(stake), plant]);
     b.entries.insert(fence.key(), fence.clone());
-    let mut parts = b.subset([&fence.key()]).unwrap();
+    let mut parts = b.subset(&[fence.key()].into()).unwrap();
     parts.entries.get_mut(stake).unwrap().steps.last_mut().unwrap().effort = 15.;
     let shared = merge(&b, &copy(&parts));
     let (variant, _) = shared.entries.iter().find(|(_, d)| d.parent == fence.key()).unwrap();

@@ -216,7 +216,13 @@ impl Default for Forest {
 struct Shorn { broken: bool, seams: Vec<FoliageSeam> }
 
 impl Forest {
-    fn next_id(&mut self, origin: u64) -> u64 { self.cuts += 1; specimen_id(origin, 0x220000 + self.cuts - 1) }
+    fn next_id(&mut self, origin: u64) -> u64 { Self::cut_id(&mut self.cuts, origin) }
+    /// The counter comes from the save and may wrap.
+    fn cut_id(cuts: &mut u32, origin: u64) -> u64 {
+        let id = specimen_id(origin, cuts.wrapping_add(0x220000));
+        *cuts = cuts.wrapping_add(1);
+        id
+    }
     pub fn prepare(&mut self, contact: &WoodImpact) {
         let tree = self.trees.get(contact.tree as usize).filter(|t| contact.surface == Impact::Tree && contact.valid() && !t.falling());
         let Some(tree) = tree else { self.windup = None; return };
@@ -385,8 +391,7 @@ impl Forest {
         let released = self.last.released;
         if released {
             loose.pose = pose;
-            loose.id = specimen_id(origin, 0x220000 + self.cuts);
-            self.cuts += 1;
+            loose.id = Self::cut_id(&mut self.cuts, origin);
         }
         // Each surviving shoot carries its prior bend and velocity
         // onto the separated limb, matched by source and shoot uid.
@@ -413,7 +418,7 @@ impl Forest {
         // Even when fibres survive, a loose piece can roll or recoil.
         if let Some(b) = &mut body {
             let (push, work) = if released { (0.16, 0.04) } else { (0.37, 0.07) };
-            if released { b.id = specimen_id(origin, 0x220000 + self.cuts); self.cuts += 1; }
+            if released { b.id = Self::cut_id(&mut self.cuts, origin); }
             if b.wake() || released { b.motion.bounded_impulse(&b.pose, contact.point, impulse * push, contact.energy * work); }
         }
         if released {

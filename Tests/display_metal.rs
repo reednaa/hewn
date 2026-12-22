@@ -14,7 +14,7 @@ fn inspect(hud: &HUD) {
     assert!(wanted.len() >= 2);
     for (i, view) in wanted.iter().enumerate() {
         let a = view.tile;
-        assert!(a.x + a.w <= sheet.width() as f32 && a.y + a.h <= sheet.height() as f32);
+        assert!(a.x + a.w <= sheet.width() && a.y + a.h <= sheet.height());
         for other in &wanted[i + 1..] {
             let b = other.tile;
             assert!(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
@@ -65,9 +65,9 @@ fn check() -> Res {
         println!("{q}% world, {total} identical interface pixels");
     }
     let hud = &mut game.renderer.hud;
-    let unicode = hud.lettering.get("Älg · 大きな枝", 0, 16., 0, 160.);
+    let unicode = hud.lettering.get("Älg · 大きな枝", 0, 16., 0., 160.)?;
     assert!(!unicode.shortened && unicode.advance > 0.);
-    let abbreviated = hud.lettering.get("A long title for a user-created workpiece", 0, 18., 0, 98.);
+    let abbreviated = hud.lettering.get("A long title for a user-created workpiece", 0, 18., 0., 98.)?;
     assert!(abbreviated.shortened && abbreviated.advance <= 98. * hud.lettering.scale + 0.1);
     let original = std::mem::replace(&mut game.ui.bench.guide_title, "Hand-fitted workshop hatchet with a very long name".into());
     game.ui.pointer = v2(510., 153.);
@@ -77,7 +77,7 @@ fn check() -> Res {
     game.ui.bench.guide_title = original;
     hud.paint(&game.world, game.player, &game.ui);
     assert!(hud.full_label.is_empty());
-    assert!(hud.lettering.get("Älg · 大きな枝", 0, 16., 0, 160.).start == unicode.start);
+    assert!(hud.lettering.get("Älg · 大きな枝", 0, 16., 0., 160.)?.start == unicode.start);
     // SAFETY: the GPU never writes the glyph buffer.
     let bytes = unsafe { hud.lettering.bytes.as_ref().unwrap().slice::<u8>((unicode.start + unicode.pitch * unicode.height) as usize) };
     assert!(bytes[unicode.start as usize..].iter().filter(|&&b| b > 0).count() > 50);

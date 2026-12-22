@@ -29,6 +29,8 @@ impl Page {
 #[derive(Default)]
 pub struct ValleyDraw { manager: PageManager, pub pages: Vec<Page>, pub eye: V2, center: usize }
 impl ValleyDraw {
+    /// Pages with their full mesh resident.
+    pub fn detailed(&self) -> usize { self.pages.iter().filter(|p| p.full.count > 0).count() }
     pub fn reset(&mut self, device: &DeviceRef, w: &World) -> Res {
         self.pages.clear();
         self.manager = PageManager::default();

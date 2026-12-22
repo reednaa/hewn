@@ -7,9 +7,8 @@ The seat search checks every woody span crossing the aisle. It compares the bran
 Run the check from the project root.
 
 ```sh
-mkdir -p build/housing
-xcrun clang++ -std=c++20 -O3 -IEngine Trials/Housing/Sill.cpp -o build/housing/sill-trial
-./build/housing/sill-trial
+make build/sill
+./build/sill
 ```
 
-The trial checks each naturally available pole on both sides of the starting site in all three landscapes. Sampling only the local soil under each branch cleared 189 of 192 crossings. Sampling across the player's path cleared all 192. This checks the sill geometry in isolation. Tests/Housing.cpp and Tests/Field.cpp cover actual gathering, fitting and entry.
+The trial checks each naturally available pole on both sides of the starting site in all three landscapes. Sampling only the local soil under each branch cleared 189 of 192 crossings. Sampling across the player's path cleared all 192. This checks the sill geometry in isolation. Tests/housing.rs and Tests/field.rs cover actual gathering, fitting and entry.

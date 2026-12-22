@@ -178,7 +178,7 @@ impl<'a> Archive<'a> {
         }
         check(b.conserved(&carried))
     }
-    fn meadow(&mut self, w: &mut World) -> Res {
+    pub fn meadow(&mut self, w: &mut World) -> Res {
         let m = &mut w.meadow;
         self.expect(m.stems.len() as i32)?;
         let before = self.reading.then(|| m.total());
@@ -498,7 +498,7 @@ impl<'a> Archive<'a> {
         fields!(self; chip.pose);
         self.geometry(&mut chip.shape)
     }
-    fn minerals(&mut self, w: &mut World) -> Res {
+    pub fn minerals(&mut self, w: &mut World) -> Res {
         self.list(&mut w.stone_damage.rocks, 100000, |ar, rock| {
             fields!(ar; rock.face, rock.milligrams);
             if ar.version >= 17 { fields!(ar; rock.grid.legacy); } else if ar.reading { rock.grid.legacy = true; }

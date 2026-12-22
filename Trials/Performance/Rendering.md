@@ -42,6 +42,8 @@ such as walk GPU time.
 
 ## Reproduce on macOS
 
+> These measurements compare versions of the engine from before it was ported to Rust. Check out commit `67dd062`, the last one in C++, to run the commands below.
+
 Run from the source root with Xcode command line tools and a local Metal
 device. The script uses `c11c678` and `8b8efc0` to reverse the rendering
 changes in a scratch copy under `build/render-reference`. It keeps the

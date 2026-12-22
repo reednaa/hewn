@@ -2,7 +2,12 @@
 name = "hewn"
 version = "0.12.1"
 edition = "2024"
+rust-version = "1.88"
 publish = false
+autobins = false
+autotests = false
+autoexamples = false
+autobenches = false
 
 [lib]
 path = "Engine/lib.rs"
@@ -11,35 +16,331 @@ path = "Engine/lib.rs"
 name = "hewn"
 path = "Engine/main.rs"
 
-# Generated bindings for Apple's frameworks, the native rendering and windowing path.
 [dependencies]
 serde_json = "1"
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = "0.3"
-objc2-core-foundation = "0.3"
-objc2-core-graphics = "0.3"
-objc2-core-text = "0.3"
-objc2-app-kit = "0.3"
-objc2-metal = "0.3"
-objc2-metal-kit = "0.3"
-objc2-quartz-core = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSDictionary", "NSEnumerator", "NSError", "NSFileManager", "NSGeometry", "NSNotification", "NSObject", "NSPathUtilities", "NSString", "NSURL", "NSUUID", "NSUserDefaults", "bitflags", "block2", "libc", "objc2-core-foundation", "std"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFAttributedString", "CFDictionary", "CFNumber", "bitflags", "block2", "dispatch2", "libc", "objc2", "std"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGError", "CGImage", "CGPath", "CGRemoteOperation", "bitflags", "block2", "dispatch2", "libc", "objc2", "objc2-metal", "std"] }
+objc2-core-text = { version = "0.3", default-features = false, features = ["CTFont", "CTLine", "CTStringAttributes", "bitflags", "block2", "libc", "objc2", "objc2-core-graphics", "std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAlert", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSColorSpace", "NSControl", "NSCursor", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImageRep", "NSLayoutConstraint", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSText", "NSTextField", "NSView", "NSWindow", "bitflags", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "std"] }
+objc2-metal = { version = "0.3", default-features = false, features = ["MTLArgument", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLDepthStencil", "MTLDevice", "MTLDrawable", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes", "bitflags", "block2", "dispatch2", "objc2-core-foundation", "std"] }
+objc2-metal-kit = { version = "0.3", default-features = false, features = ["MTKView", "block2", "objc2-app-kit", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "std"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["CAMetalLayer", "CATransaction", "bitflags", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal", "std"] }
 
 [profile.release]
-opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-debug = 1
 
-# Quick optimised builds while iterating. Results are bit-identical.
-[profile.quick]
+# Optimised, with the engine's own assertions and overflow checks.
+[profile.checked]
 inherits = "release"
 lto = false
 codegen-units = 16
-opt-level = 2
-panic = "unwind"
 debug-assertions = true
+overflow-checks = true
+panic = "unwind"
 
-[profile.test]
-opt-level = 2
+# Every test is a program that also prints what it measured.
+[[test]]
+name = "archive"
+path = "Tests/archive.rs"
+harness = false
+
+[[test]]
+name = "assembly"
+path = "Tests/assembly.rs"
+harness = false
+
+[[test]]
+name = "branch_strain"
+path = "Tests/branch_strain.rs"
+harness = false
+
+[[test]]
+name = "display"
+path = "Tests/display.rs"
+harness = false
+
+[[test]]
+name = "display_metal"
+path = "Tests/display_metal.rs"
+harness = false
+test = false
+
+[[test]]
+name = "edge_wear"
+path = "Tests/edge_wear.rs"
+harness = false
+
+[[test]]
+name = "field"
+path = "Tests/field.rs"
+harness = false
+
+[[test]]
+name = "foliage_contact"
+path = "Tests/foliage_contact.rs"
+harness = false
+
+[[test]]
+name = "forearm"
+path = "Tests/forearm.rs"
+harness = false
+
+[[test]]
+name = "forest"
+path = "Tests/forest.rs"
+harness = false
+
+[[test]]
+name = "generated"
+path = "Tests/generated.rs"
+harness = false
+
+[[test]]
+name = "home"
+path = "Tests/home.rs"
+harness = false
+
+[[test]]
+name = "housing"
+path = "Tests/housing.rs"
+harness = false
+
+[[test]]
+name = "human"
+path = "Tests/human.rs"
+harness = false
+
+[[test]]
+name = "kerf"
+path = "Tests/kerf.rs"
+harness = false
+
+[[test]]
+name = "landing"
+path = "Tests/landing.rs"
+harness = false
+
+[[test]]
+name = "material_cells"
+path = "Tests/material_cells.rs"
+harness = false
+
+[[test]]
+name = "matter"
+path = "Tests/matter.rs"
+harness = false
+
+[[test]]
+name = "meadow"
+path = "Tests/meadow.rs"
+harness = false
+
+[[test]]
+name = "metal_bed"
+path = "Tests/metal_bed.rs"
+harness = false
+test = false
+
+[[test]]
+name = "panels"
+path = "Tests/panels.rs"
+harness = false
+
+[[test]]
+name = "physical"
+path = "Tests/physical.rs"
+harness = false
+
+[[test]]
+name = "physics_kernels"
+path = "Tests/physics_kernels.rs"
+harness = false
+
+[[test]]
+name = "play_modes"
+path = "Tests/play_modes.rs"
+harness = false
+
+[[test]]
+name = "recipes"
+path = "Tests/recipes.rs"
+harness = false
+
+[[test]]
+name = "ruin"
+path = "Tests/ruin.rs"
+harness = false
+
+[[test]]
+name = "stone_damage"
+path = "Tests/stone_damage.rs"
+harness = false
+
+[[test]]
+name = "storage"
+path = "Tests/storage.rs"
+harness = false
+
+[[test]]
+name = "survival"
+path = "Tests/survival.rs"
+harness = false
+
+[[test]]
+name = "throw"
+path = "Tests/throw.rs"
+harness = false
+
+[[test]]
+name = "timber_dynamics"
+path = "Tests/timber_dynamics.rs"
+harness = false
+
+[[test]]
+name = "timber_path"
+path = "Tests/timber_path.rs"
+harness = false
+
+[[test]]
+name = "trample"
+path = "Tests/trample.rs"
+harness = false
+
+[[test]]
+name = "tree_parts"
+path = "Tests/tree_parts.rs"
+harness = false
+
+[[test]]
+name = "valley"
+path = "Tests/valley.rs"
+harness = false
+
+[[test]]
+name = "valley_fall"
+path = "Tests/valley_fall.rs"
+harness = false
+
+[[test]]
+name = "vegetation"
+path = "Tests/vegetation.rs"
+harness = false
+
+[[test]]
+name = "voronoi"
+path = "Tests/voronoi.rs"
+harness = false
+
+[[test]]
+name = "windfall"
+path = "Tests/windfall.rs"
+harness = false
+
+[[test]]
+name = "wood_debris"
+path = "Tests/wood_debris.rs"
+harness = false
+
+[[test]]
+name = "workshop"
+path = "Tests/workshop.rs"
+harness = false
+
+[[bench]]
+name = "bench"
+path = "Tests/bench.rs"
+harness = false
+
+[[bench]]
+name = "forest_bench"
+path = "Tests/forest_bench.rs"
+harness = false
+
+[[example]]
+name = "labels"
+path = "Scripts/labels.rs"
+
+[[example]]
+name = "measure"
+path = "Trials/Contact/measure.rs"
+
+[[example]]
+name = "practice"
+path = "Trials/Contact/practice.rs"
+
+[[example]]
+name = "time"
+path = "Trials/Contact/time.rs"
+
+[[example]]
+name = "interaction"
+path = "Trials/Display/interaction.rs"
+
+[[example]]
+name = "cliff"
+path = "Trials/FineMatter/cliff.rs"
+
+[[example]]
+name = "coverage"
+path = "Trials/FineMatter/coverage.rs"
+
+[[example]]
+name = "verify"
+path = "Trials/FineMatter/verify.rs"
+
+[[example]]
+name = "growth_measure"
+path = "Trials/Growth/measure.rs"
+
+[[example]]
+name = "sill"
+path = "Trials/Housing/sill.rs"
+
+[[example]]
+name = "expedition"
+path = "Trials/Landscape/expedition.rs"
+
+[[example]]
+name = "landscape_field"
+path = "Trials/Landscape/field.rs"
+
+[[example]]
+name = "debris_culling"
+path = "Trials/Performance/debris_culling.rs"
+
+[[example]]
+name = "frame_rate"
+path = "Trials/Performance/frame_rate.rs"
+
+[[example]]
+name = "frame_upload"
+path = "Trials/Performance/frame_upload.rs"
+
+[[example]]
+name = "grain"
+path = "Trials/Performance/grain.rs"
+
+[[example]]
+name = "physics_replay"
+path = "Trials/Performance/physics_replay.rs"
+
+[[example]]
+name = "render_pair"
+path = "Trials/Performance/render_pair.rs"
+
+[[example]]
+name = "survival_recipes"
+path = "Trials/Survival/recipes.rs"
+
+[[example]]
+name = "image_sequence"
+path = "Tests/image_sequence.rs"
+
+[[example]]
+name = "valley_seeds"
+path = "Tests/valley_seeds.rs"

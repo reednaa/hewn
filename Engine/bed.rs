@@ -319,13 +319,15 @@ impl Bed {
             let sites = &self.sites;
             let caps = match &mut source { Some(s) if voronoi => s.finish(), _ => None };
             let (shared, lanes) = (Shared::new(&mut cells), Shared::new(&mut bands));
-            Self::parallel(Self::ROWS as usize, |lane, begin, end| {
+            Self::parallel(Self::DOWN as usize, |lane, begin, end| {
+                let (begin, end) = (begin * Self::TILE as usize, end * Self::TILE as usize);
                 // SAFETY: each lane owns its band and a disjoint range of rows.
                 let (rims, cells) = unsafe { (lanes.at(lane), shared.range(begin * Self::COLS as usize, end * Self::COLS as usize)) };
                 rims.reserve((end - begin) * Self::COLS as usize * if voronoi { 6 } else { 4 } + 256);
-                for (n, cell) in cells.iter_mut().enumerate() {
+                for n in 0..cells.len() {
                     let (i, j) = (n as i32 % Self::COLS, begin as i32 + n as i32 / Self::COLS);
-                    Self::grow_cell(cell, rims, world, layout, i, j, sites, caps);
+                    let (grown, rest) = cells.split_at_mut(n);
+                    Self::grow_cell(&mut rest[0], grown, rims, world, layout, i, j, sites, caps);
                 }
             });
         }
@@ -333,7 +335,7 @@ impl Bed {
         let mut rims = Vec::with_capacity(bands.iter().map(Vec::len).sum());
         let n = bands.len();
         for (lane, band) in bands.into_iter().enumerate() {
-            let (begin, end) = (Self::ROWS as usize * lane / n, Self::ROWS as usize * (lane + 1) / n);
+            let [begin, end] = [lane, lane + 1].map(|k| Self::DOWN as usize * k / n * Self::TILE as usize);
             let base = rims.len() as i32;
             rims.extend_from_slice(&band);
             if base > 0 { for c in &mut cells[begin * Self::COLS as usize..end * Self::COLS as usize] { c.start += base; } }
@@ -354,7 +356,7 @@ impl Bed {
         self.revision += 1;
     }
     #[allow(clippy::too_many_arguments)]
-    fn grow_cell(cell: &mut Column, rims: &mut Vec<Rim>, world: &Landscape, layout: Layout, i: i32, j: i32, sites: &[V2], caps: Option<&[TerrainCap]>) {
+    fn grow_cell(cell: &mut Column, grown: &[Column], rims: &mut Vec<Rim>, world: &Landscape, layout: Layout, i: i32, j: i32, sites: &[V2], caps: Option<&[TerrainCap]>) {
         let id = Self::index(i, j) as usize;
         cell.source = id as u32;
         let poly = match caps.map(|c| &c[id]) {
@@ -371,10 +373,29 @@ impl Bed {
         cell.count = poly.count as i32;
         let mut area = 0f32;
         let mut a = poly.points[poly.count - 1].p;
-        for e in poly.rim() {
+        // Three caps share a corner. Take its height from an earlier cap in the
+        // same row of tiles, which one lane always grows on its own.
+        let base = id - grown.len();
+        let tiles = (j / Self::TILE * Self::TILE * Self::COLS) as usize;
+        let known = |u: i32, v: i32, rims: &[Rim]| {
+            let owner = u.min(v) as usize;
+            if owner < tiles || owner >= id { return None; }
+            let owner = &grown[owner - base];
+            let owned = &rims[owner.start as usize..][..owner.count as usize];
+            let (me, other) = (id as i32, u.max(v));
+            let mut last = owned.last()?;
+            for r in owned {
+                if (last.other, r.other) == (me, other) || (last.other, r.other) == (other, me) { return Some(last.y); }
+                last = r;
+            }
+            None
+        };
+        for (k, e) in poly.rim().iter().enumerate() {
             let b = e.p;
             area += 0.5 * cross2(b - s, a - s);
-            let mut y = world.height(b.x, b.y);
+            let next = poly.points[(k + 1) % poly.count].other;
+            let shared = if e.other >= 0 && next >= 0 && !sites.is_empty() { known(e.other, next, rims) } else { None };
+            let mut y = shared.unwrap_or_else(|| world.height(b.x, b.y));
             if b.x <= Self::X0 + 0.00001 || b.x >= Self::X1 - 0.00001 {
                 let t = (4. * b.y).floor() * 0.25;
                 y = blend(world.height(b.x, t), world.height(b.x, t + 0.25), 4. * (b.y - t));
