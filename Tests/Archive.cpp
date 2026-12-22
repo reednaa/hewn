@@ -38,7 +38,7 @@ static void oldMineral(){
     state->cracks.push_back({atom,.0002f});
     stock->mineralState=state;
     ArtifactRef current=stock;
-    for(int version:{16,17}){
+    for(int version:{13,16,archive::Archive<false>{}.version}){
         archive::Archive<false> writer;
         writer.version=version;writer.specimen(current);
         archive::Archive<true> reader{writer.out};
