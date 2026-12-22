@@ -21,10 +21,16 @@
 #include "Actions.hpp"
 #include "Home.hpp"
 #include "ImpactEstimate.hpp"
+#include "Industry.hpp"
 #include "SurfaceIndex.hpp"
+#include "Valley.hpp"
+#include "Water.hpp"
 
 namespace sw {
 struct World : Landscape {
+    Eye spawn;
+    WaterSystem water;
+    float waterDepth(V2 p)const{return std::max(0.f,(terrain?water.height(p):0.f)-ground(p.x,p.y));}
     Mesh land,props;
     Bed bed;
     Shovel tool;
@@ -38,8 +44,10 @@ struct World : Landscape {
     Survival survival;
     Housing housing;
     Home home;
+    Industry industry;
     Storage storage;
     Forearm arm;
+    anatomy::Human body;
     Actions actions;
     work::Notebook notebook;
     int structureRevision=0;
@@ -101,13 +109,15 @@ struct World : Landscape {
         // excavated. It can sink into the cavity or be buried by deposits.
         // The same shift is used for the tool sweep, falling wood and GPU.
         if(anchorStone[k])return V2{bed.cells[id].offset(),0};
-        return supportMask.empty()?bed.supports[id]:supportMask[id];
+        return size_t(id)>=supportMask.size()?bed.supports[id]:supportMask[id];
     }
     void syncAnchors(){
         rockIndex.shifts.resize(anchorCells.size());
         float lift=0;
         for(size_t k=0;k<anchorCells.size();k++)if(anchorStone[k]){
-            rockIndex.shifts[k]=anchorSupport(uint32_t(k+1)).x;
+            float shift=anchorSupport(uint32_t(k+1)).x;
+            if(terrain&&shift!=rockIndex.shifts[k])++rockRevision;
+            rockIndex.shifts[k]=shift;
             lift=std::max(lift,rockIndex.shifts[k]);
         }
         stoneContact.maxLift(lift);
@@ -155,7 +165,7 @@ struct World : Landscape {
     std::vector<Support> trunks;
     void solid(V2 p,float radius,float collision){
         if(collision>0)trunks.push_back({p,collision});
-        if(p.x<bed.x0-radius||p.y<bed.z0-radius||p.x>bed.x1+radius||p.y>bed.z1+radius)return;
+        if(!terrain&&(p.x<bed.x0-radius||p.y<bed.z0-radius||p.x>bed.x1+radius||p.y>bed.z1+radius))return;
         bed.nearby(p,radius,[&](int,Column& c){
             if(simd_distance(c.site,p)<radius)c.fixed=true;
         });
@@ -177,7 +187,7 @@ struct World : Landscape {
         if(structure){
             structureRevision=housing.footprintRevision;
             covered.clear();
-            if(!housing.houses.empty())for(int i=0;i<Bed::count;i++)
+            if(!housing.houses.empty())for(int i=0;i<int(bed.cells.size());i++)
                 if(housing.occupied(bed.cells[i].site))covered.push_back(i);
             survival.restore(*this);
         }
@@ -201,6 +211,9 @@ struct World : Landscape {
         for(size_t k=start;k<props.v.size();k++){
             props.v[k].attrs|=uint32_t(anchorCells.size())<<16;
             props.v[k].y+=dy;
+            auto& v=props.v[k];
+            if((v.attrs&255)==Stone&&v.y>=ground(v.x,v.z))
+                v.albedo=mixColor(v.albedo,0xc25529,mineral::grade(shaping::xyz(v)));
         }
     }
     // A capsule rolling past rock sees the same anchored and scarred
@@ -262,8 +275,11 @@ struct World : Landscape {
             if(simd_length_squared(d)<radius*radius)
                 p=obj.p+(simd_length_squared(d)<1.e-8f?V2{1,0}:simd_normalize(d))*radius;
         }
-        p.x=std::clamp(p.x,-18.f,18.f);
-        p.y=std::clamp(p.y,-1.7f,22.f);
+        if(terrain)p=simd_clamp(p,-119.7f,119.7f);
+        else{
+            p.x=std::clamp(p.x,-18.f,18.f);
+            p.y=std::clamp(p.y,-1.7f,22.f);
+        }
         float previousHeight=floor(previous)+std::max(0.f,lift);
         p=slideRock(p,previous,previousHeight);
         if(!forest.wood.empty())p=forest.constrain(p,floor(p));
@@ -328,7 +344,7 @@ struct World : Landscape {
         meadow.kick(sweep);
     }
     void stepOnSoil(V2 p,V2 ahead,float pace,float landing){
-        if(!Bed::inside(p))return;
+        if(!bed.contains(p))return;
         float y=ground(p.x,p.y);
         if(floor(p)>y+.003f||woodSupport(*this,p.x,p.y)>y+.012f)return;
         auto& inv=survival.inv;
@@ -364,6 +380,7 @@ struct World : Landscape {
         auto spade=tool.primitive?survival.inv.find(actions.held):ArtifactRef{};
         if(spade&&tool.implement!=spade->id)tool.fit(spade);
         tool.advance(bed,eye,dt);
+        if(terrain)water.advance(*this,dt);
         moving.v.clear();
         storage.update(*this);
         survival.update(*this);
@@ -374,11 +391,13 @@ struct World : Landscape {
             housing.settleFrame(*this);
         }
         home.advance(*this,eye,dt);
+        industry.advance(*this,eye,float(dt));
         meadow.advance(*this,eye,dt);
         housing.update(*this,eye,survival.inv);
         updateCover();
         actions.draw(*this,eye);
         aim.draw(*this,eye);
+        if(dt>0)aim.prepare(*this,eye);
         forest.draw(moving);
         home.draw(*this);
         houseDraw(housing);
@@ -392,6 +411,7 @@ struct World : Landscape {
     BedStyle style=BedStyle::Voronoi;
     float ground(float x,float z)const{
         V2 p{x,z};
+        if(terrain)return bed.ground(p);
         int k=bed.at(p);
         return k<0?height(x,z):bed.sample(k,p);
     }
@@ -402,6 +422,7 @@ struct World : Landscape {
         return Eye{{x,height(x,z)+1.58f,z},0,-.842f};
     }
     Eye camera(float t)const{
+        if(terrain)return spawn;
         float z=14.f-t*12;
         float x=path(z);
         Eye e{{x,height(x,z)+1.58f,z}};
@@ -411,6 +432,7 @@ struct World : Landscape {
         return e;
     }
     void build(TerrainCaps* caps=nullptr){
+        if(terrain){valley(*this);return;}
         float s=.25f;
         for(int j=-200;j<124;j++)for(int i=-160;i<160;i++){
             float x=i*s,z=j*s;

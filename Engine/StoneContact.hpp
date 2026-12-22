@@ -30,7 +30,7 @@ inline float stoneOffset(const W& w,uint32_t anchor) {
 // Support displacement is read at contact time, so excavation doesn't
 // require rebuilding the index or baking the current bed into the mesh.
 class StoneContact {
-    static constexpr int width=192;
+    static constexpr int width=744;
     static constexpr float scale=3.f;
     struct Cell {
         float high=-INFINITY;

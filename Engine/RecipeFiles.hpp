@@ -29,7 +29,7 @@ inline V3 vector(id v){
 }
 inline NSDictionary* role(const Role& r){
     return @{@"kind":ns(itemName(r.kind)),@"length":@(r.length),@"diameter":@(r.diameter),
-        @"tolerance":@(r.tolerance),@"sharp":@(int(r.sharp)),@"from":@(r.from)};
+        @"tolerance":@(r.tolerance),@"sharp":@(int(r.sharp)),@"from":@(r.from),@"material":@(r.substance)};
 }
 inline Role readRole(NSDictionary* d){
     Role r;
@@ -37,6 +37,7 @@ inline Role readRole(NSDictionary* d){
     int i=0;
     while(i<itemCount&&name!=itemName(Item(i)))++i;
     Book::require(i<itemCount);
+    if(d[@"material"])r.substance=integer(d[@"material"]);
     r.kind=Item(i);r.length=number(d[@"length"]);r.diameter=number(d[@"diameter"]);
     r.tolerance=number(d[@"tolerance"]);r.from=integer(d[@"from"]);
     int flag=integer(d[@"sharp"]);Book::require(flag==0||flag==1);r.sharp=flag;
@@ -56,7 +57,7 @@ inline NSData* encode(const Book& b){
     b.validate();
     NSMutableArray* recipes=[NSMutableArray array];
     for(auto& [k,d]:b.entries)[recipes addObject:document(d)];
-    NSData* data=[NSJSONSerialization dataWithJSONObject:@{@"format":@"hewnrecipes",@"version":@1,@"recipes":recipes}
+    NSData* data=[NSJSONSerialization dataWithJSONObject:@{@"format":@"hewnrecipes",@"version":@2,@"recipes":recipes}
         options:NSJSONWritingSortedKeys error:nil];
     Book::require(data&&data.length<=fileLimit);
     return data;
@@ -65,7 +66,7 @@ inline Book decode(NSData* data){
     Book::require(data.length>0&&data.length<=fileLimit);
     NSDictionary* root=dict([NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
     auto format=str(root[@"format"]);
-    Book::require((format=="hewnrecipes"||format=="subwrecipes")&&integer(root[@"version"])==1);
+    Book::require((format=="hewnrecipes"||format=="subwrecipes")&&(integer(root[@"version"])==1||integer(root[@"version"])==2));
     Book b;
     for(id record in array(root[@"recipes"],2048)){
         NSDictionary* d=dict(record);

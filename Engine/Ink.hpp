@@ -6,7 +6,7 @@
 
 namespace sw {
 struct Ink {
-    struct Point { V2 pos,uv; uint32_t tint,start=0,pitch=0; };
+    struct Point { V2 pos,uv; uint32_t tint,start=0,pitch=0,pad=0; };
     static_assert(sizeof(Point)==32);
     enum Face { Body,Book,Mono };
     LabelCache lettering;
@@ -15,6 +15,7 @@ struct Ink {
     std::array<std::vector<Rect>,itemCount+1> icons;
     std::array<std::vector<C>,itemCount+1> colors;
     id<MTLTexture> empty=nil;
+    id<MTLBuffer> points=nil;
     id<MTLRenderPipelineState> pipeline=nil;
     Viewport viewport;
     V2 scale{},offset{};
@@ -114,24 +115,38 @@ struct Ink {
         V2 a=(anchor-viewport.pixels*.5f)*ndc;
         emit(a,a+extent*ndc,color,alpha,{},extent,line.start,line.pitch);
     }
-    void encode(id<MTLDevice> device,id<MTLCommandBuffer> cmd,id<MTLTexture> dst){
-        if(vertices.empty())return;
-        auto buffer=[device newBufferWithBytes:vertices.data() length:vertices.size()*sizeof(Point)
-                  options:MTLResourceStorageModeShared];
-        if(!buffer)throw std::runtime_error("HUD vertex upload failed");
-        auto cards=inspector.render(device,cmd,empty);
+    // A field HUD often emits the same geometry for thousands of frames.
+    // Keep the last immutable upload and replace it only on a change. Any
+    // commands still reading an old upload retain it until completion.
+    id<MTLTexture> prepare(id<MTLDevice> device,id<MTLCommandBuffer> cmd){
+        if(vertices.empty())return nil;
+        size_t bytes=vertices.size()*sizeof(Point);
+        if(!points||points.length!=bytes||std::memcmp(points.contents,vertices.data(),bytes)){
+            points=[device newBufferWithBytes:vertices.data() length:bytes options:MTLResourceStorageModeShared];
+            if(!points)throw std::runtime_error("HUD vertex upload failed");
+        }
         lettering.reserve(1);
+        return inspector.render(device,cmd,empty);
+    }
+    void draw(id<MTLRenderCommandEncoder> pass,id<MTLTexture> cards)const{
+        [pass setRenderPipelineState:pipeline];
+        [pass setVertexBuffer:points offset:0 atIndex:0];
+        [pass setFragmentBuffer:lettering.bytes offset:0 atIndex:0];
+        [pass setFragmentTexture:cards atIndex:1];
+        [pass drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:vertices.size()];
+    }
+    // Temporal resolve also writes history. Keep its second color attachment
+    // out of this single-target pipeline.
+    void encode(id<MTLDevice> device,id<MTLCommandBuffer> cmd,id<MTLTexture> dst){
+        auto cards=prepare(device,cmd);
+        if(!cards)return;
         auto rp=[MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture=dst;
         rp.colorAttachments[0].loadAction=MTLLoadActionLoad;
         rp.colorAttachments[0].storeAction=MTLStoreActionStore;
         auto pass=[cmd renderCommandEncoderWithDescriptor:rp];
         pass.label=@"Field interface";
-        [pass setRenderPipelineState:pipeline];
-        [pass setVertexBuffer:buffer offset:0 atIndex:0];
-        [pass setFragmentBuffer:lettering.bytes offset:0 atIndex:0];
-        [pass setFragmentTexture:cards atIndex:1];
-        [pass drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:vertices.size()];
+        draw(pass,cards);
         [pass endEncoding];
     }
 };

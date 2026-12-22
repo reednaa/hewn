@@ -245,7 +245,7 @@ struct FieldRun {
             float d=simd_distance_squared(body.pose.point(root.a),eye.p);
             if(d>=nearest||body.grams>w.survival.inv.capacity()-w.survival.inv.grams())continue;
             auto obj=body.record?body.record:treeparts::toArtifact(body.shape,body.id);
-            if(!obj||!Housing::fitsBrush(*obj))continue;
+            if(!obj||!Housing::fitsBrush(*obj)||!w.survival.inv.canPut(obj))continue;
             Eye test;
             if(!woodView(j,0,.44f,test)&&!woodView(j,0,.28f,test))continue;
             index=j;nearest=d;

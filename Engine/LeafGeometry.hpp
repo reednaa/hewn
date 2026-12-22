@@ -15,6 +15,61 @@ inline V2 tissue(C tint){
     return {float(tint>>28)/15.f,(float((tint>>24)&15)-8.f)/6.f};
 }
 
+// Vein intervals are addressed from the stalk, including on a previously
+// torn leaf. Each flank branches away from the midrib at its own slope.
+struct Veins {
+    uint32_t seed;
+    int count,end;
+    explicit Veins(const TreeLimb& l):seed(l.uid),
+        count(std::clamp(int(ceilf(simd_distance(l.a,l.b)/.0025f)),1,65536)),
+        end(std::max(1,int(lroundf(l.u1*count)))){}
+    float boundary(int i)const{
+        if(i==0||i==count)return float(i)/count;
+        auto site=[&](int j){return j+.5f+.42f*(random2(j,1,seed)-.5f);};
+        return .5f*(site(i-1)+site(i))/count;
+    }
+    float sideOffset(float side)const{
+        return fabsf(side)*(.32f+.43f*random2(side>0,2,seed))/count;
+    }
+    float coordinate(const TreeLimb& l,const Vertex& v)const{
+        return treeparts::projection(l,treeparts::point(v))-sideOffset(tissue(v.albedo).y);
+    }
+    // Reproject a contact on the moving, folded blade into the original
+    // tissue. Loading and geometry must select exactly the same bond.
+    template<class Shift>
+    int locate(const Mesh& m,const TreeLimb& l,V3 hit,Shift shift)const{
+        float best=INFINITY,along=0;
+        for(uint32_t j=0;j+2<l.count;j+=3){
+            auto v=&m.v[l.first+j];
+            V3 a=treeparts::point(v[0])+shift(j);
+            V3 b=treeparts::point(v[1])+shift(j+1)-a,c=treeparts::point(v[2])+shift(j+2)-a;
+            V3 n=cross(b,c);
+            float h=simd_dot(n,n);
+            if(h<1.e-18f)continue;
+            V3 q=hit-a;
+            float x=saturate(simd_dot(cross(q,c),n)/h);
+            float y=saturate(simd_dot(cross(b,q),n)/h);
+            float sum=std::max(1.f,x+y);
+            x/=sum;y/=sum;
+            float d=simd_length_squared(q-b*x-c*y);
+            if(d>=best)continue;
+            best=d;
+            along=coordinate(l,v[0])*(1-x-y)+coordinate(l,v[1])*x+coordinate(l,v[2])*y;
+        }
+        return weakest(along);
+    }
+    float strength(int i)const{return .68f+.64f*random2(i,3,seed);}
+    int weakest(float along)const{
+        int k=std::clamp(int(floorf(along*count)),0,end-1),best=k;
+        float score=INFINITY;
+        for(int i=std::max(0,k-1);i<=std::min(end-1,k+1);i++){
+            float cost=sq((boundary(i)-along)*count)+.58f*strength(i);
+            if(cost<score){score=cost;best=i;}
+        }
+        return best;
+    }
+};
+
 // Grow a thin plate in material coordinates. The two long sides of its
 // Voronoi cell fold about the vein. The outer four corners and the two ends
 // stay shared by all incident triangles as the lamina twists. Each stalk

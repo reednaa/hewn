@@ -1,6 +1,7 @@
 #pragma once
 #include "TimberDynamics.hpp"
 #include "PlantSweep.hpp"
+#include "LeafGeometry.hpp"
 
 namespace sw {
 
@@ -196,6 +197,7 @@ public:
         PlantSweep::Hit hit;
         V3 flight{},spin{};
         bool tear=false;
+        int bond=-1;
     };
     // A collision can affect several separate leaves. Take all measurements
     // before changing any range, and cut each original junction at most once.
@@ -273,7 +275,12 @@ public:
         // An edge concentrates work at the loaded vein. A broad shoulder
         // bends the plate and loads the stalk over a much longer interval.
         float available=std::max(0.f,sweep.energy-sweep.spent);
-        float sever=area*(sweep.sharp?380.f:1020.f);
+        botany::Veins veins(l);
+        contact.bond=sweep.sharp?veins.locate(m,l,q,[&](uint32_t j){
+            auto& tri=faces[s.face+j/3];
+            return points[j%3==0?tri.a:j%3==1?tri.b:tri.c].shift;
+        }):0;
+        float sever=area*(sweep.sharp?380.f:1020.f)*veins.strength(contact.bond);
         float work=std::min(.5f*kg*v*v,available);
         float launch=std::min(.28f*v,4.8f);
         contact.tear=(demand>1||(sweep.sharp&&v>1.8f))&&work>sever;

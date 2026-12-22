@@ -1,6 +1,6 @@
 # Hewn
 
-A first-person survival prototype for Apple Silicon. Start empty-handed in a wild cove, knap a stone, bind it to a branch and build a home. The pieces keep their shape and history as you work them.
+A first-person survival prototype for Apple Silicon. Start empty-handed in a generated valley, knap a stone, bind it to a branch and build a home. The pieces keep their shape and history as you work them.
 
 [**Download Hewn for macOS**](https://github.com/reednaa/hewn/releases/latest/download/Hewn.app.zip) · [Release notes and checksum](https://github.com/reednaa/hewn/releases/latest) · [Build from source](#build-and-inspect)
 
@@ -14,13 +14,15 @@ A first-person survival prototype for Apple Silicon. Start empty-handed in a wil
 
 On an Apple Silicon Mac running macOS 14 or later, unzip `Hewn.app.zip` and open `Hewn.app` in Finder. The app includes its shaders and practice starts. The release uses an ad hoc signature and has not been notarized by Apple.
 
-You start empty-handed in the cove. Click the landscape to look around and use **WASD** to move. Look at a branch, stone or flax and click with empty hands to gather it. **E** works too. With empty hands, **right-click** to open the [inventory](Output/Display/Inventory.png). You can also click **Inventory** or **Recipes** at the bottom of the screen when the pointer is free. **Esc** releases it.
+You start empty-handed on walkable ground near the origin of a new [valley](WORLD.md). Use **Game → New Valley…** and enter **7** for the [riverbank start](Output/Valley/River.png). Leave the seed blank to explore somewhere new. The first foothold is checked for safety. Supplies depend on the land. Click the landscape to look around and use **WASD** to move. Look at a branch, stone or flax and click with empty hands to gather it. **E** works too. With empty hands, **right-click** to open the [backpack](Output/Crafting/daypack.png). You can also click **Backpack** or **Journal** at the bottom of the screen when the pointer is free. **Esc** releases it.
+
+Find loose stones, flax and a branch. Keep two stones so one can strike the other. Twist two fibres into cord and bind a stone edge to the branch. [Watch the first axe run](Output/Valley/FirstAxe.mp4). In water, use the usual movement controls. You'll slow down in the shallows and swim automatically when you lose your footing.
 
 ### Build your first home
 
 [See the finished cove home](Output/Home/Home.png)
 
-1. Look down along the path. Gather the fallen sticks and blue flax with **E**. Those two pickups are enough to start. The gold dot points to a useful find.
+1. Gather fallen sticks and blue flax with **E**. Look for the gold dot. For the original path with nearby supplies, use **Game → Sea Arch**.
 2. Press **N** and look over a clearing. **Q** searches nearby if the ground is blocked, **R** turns the plan and right-click cancels. Click to set a wind spindle beside the future doorway. It uses three sticks and four flax stems. Up to four more stems go onto the spindle.
 3. Gather loose stones and fallen poles. The first footings take four stones and two poles. Press **N** away from home to find the spindle. Press **N** beside it to deliver what you have. The site keeps partial deliveries and fits each part when ready. The counts include both what you carry and what you’ve delivered.
 4. Watch the spindle twist pairs of flax into cord while you work. Deliveries set aside the raw flax needed for the current part and feed spare pairs to the spindle. Once the gate and back wall are up, fit the roof and finish both sides. Open the gate with **E**, step inside and close it for shelter.
@@ -84,9 +86,9 @@ Press **8** to visit the autumn river. Look down as you walk through the fallen 
 
 ### Moving and saving
 
-Hold **Shift** to run, **Control** to crouch and press **Space** to jump. Press **7**, **8** or **9** to switch landscapes. Switching keeps the previous landscape in memory until you quit.
+Hold **Shift** to run, **Control** to crouch and press **Space** to jump. Press **7**, **8** or **9** to visit the classic landscapes. **Game → Return to Valley** gets you back. **Practice → Return to Survival** restores the survival slot you left.
 
-**Save before quitting.** Use **⌘S** to save the current landscape. To restore it, select the same mode and landscape and press **⌘O**. The function keys **F5** and **F9** also save and load. World saves go in `~/Library/Application Support/Hewn/Saves/v12`. The personal recipe library lives alongside that folder in `Saves/Library.hewnrecipes`. The command-line build uses `Saves` in its working directory unless you pass `--save-dir`.
+**Save before quitting.** Use **⌘S** to save the current landscape. To restore it, select the same mode and landscape and press **⌘O**. The function keys **F5** and **F9** also save and load. **Game → Continue Last Saved Valley** reopens the most recently saved valley. **Game → Open Valley…** lets you pick a different one. New valleys get separate files even if you reuse a seed. Valley saves live in `~/Library/Application Support/Hewn/Saves/Worlds`. Classic saves live in `Saves/v17`. The personal recipe library lives alongside that folder in `Saves/Library.hewnrecipes`. The command-line build uses `Saves` in its working directory unless you pass `--save-dir`.
 
 Hewn checks for earlier saves and recipe books when no new copy exists. Saving writes a new `.hewn` landscape or `.hewnrecipes` library and leaves the original in place.
 
@@ -164,7 +166,17 @@ The [ground replay](Output/Field/Ground.html) opens locally. A [still view](Outp
 
 ## Build a shelter
 
-Press **B** and choose a carried piece with **Q**. For long timber, haul a section with **E**. Aim, adjust distance with the wheel, rotate with **R T Y**, then click to place. **H** switches between a fixed joint and a hinge. Grounded members seat on the terrain. For an elevated piece or hinge, bring it close to a fixed support and have a cord ready. **X** recovers the member you aim at. Unsupported work can fall. **B** or right mouse leaves build mode. Aim at a hinged member and press **E** to swing it.
+Press **B** and choose a carried piece with **Q**, or pick **Place in world** in the pack. Haul long timber with **E**. Aim at a surface, rotate with **R T Y**, then click. Hold **Option** for free aim and scroll to change distance. **Shift** gives finer turns and reach. **B** or right-click exits.
+
+In a valley, **F** cycles through three actions.
+
+| Action | Result |
+| --- | --- |
+| Rest | Release the selected object. It can slide, tip or float. |
+| Embed | Drive an upright end into soil. The displaced soil moves to the rim. |
+| Join | Bring two surfaces close and spend a separate length of cord. **H** fits a hinge instead of a fixed tie. |
+
+Aim at an installed member and press **X** to recover it. Removing a support can bring the rest down. Press **E** to swing a hinged member. Classic landscapes keep their original automatic ground seating.
 
 For a compact example, use the **A-frame shelter** guide on level ground. The first placement fixes the site ahead of you. Bring one long log at a time and reopen **P** to continue. Twelve alternating rafters form the roof. The Sheltered indicator checks overhead coverage. To weave a screen, choose two wooden rails, drag to set the gap and use **+ −** to set the number of fibres. The finished assembly can itself become a wall, door or roof piece.
 

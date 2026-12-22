@@ -133,7 +133,31 @@ struct Inputs {
         move(mid(r)+V2{54,-16},24);
         up();
     }
+    Box room(ArtifactRef a,bool right=false,int turn=0){
+        auto& pack=ui.layout(world,right).packing;
+        PackingLayout::Entry e{a->id,0,turn,PackingLayout::project(*a,turn),a->item};
+        for(int rotation=0;rotation<4;rotation++){
+        e.turn=(turn+rotation)%4;e.shape=PackingLayout::project(*a,e.turn);
+        for(int i=pack.cols*pack.rows-1;i>=0;i--){
+            e.at=i;
+            if(pack.fits(e)&&!pack.top(pack.first(e)))return ui.packCell(pack,pack.first(e),right);
+        }
+        }
+        assert(false);return {};
+    }
     Box find(uint64_t id,bool right=false){
+        if(!ui.bench.open){
+            auto& pack=ui.layout(world,right).packing;
+            auto e=pack.find(id);
+            assert(e);
+            int at=pack.first(*e);
+            auto r=ui.packCell(pack,at,right);
+            if(pack.top(at)!=id){
+                click(r);
+                for(size_t k=0;k<pack.entries.size()&&pack.top(at)!=id;k++)click(ui.packOption(1,right));
+            }
+            assert(pack.top(at)==id);return r;
+        }
         int slot=ui.layout(world,right).locate(id);
         assert(slot>=0&&slot<Pockets::pageSize);
         return ui.cell(slot,right);
@@ -173,17 +197,17 @@ static void assemble(Inputs& x){
         assert([NSApp sendAction:item.action to:item.target from:item]);
     };
     choose(@"Inventory and Crafting");
-    assert(ui.open&&ui.axePractice&&!inv.has(Item::Axe)&&!inv.has(Item::Cord));
+    assert(ui.open&&ui.axePractice&&!inv.has(Item::Assembly)&&!inv.has(Item::Cord));
     assert(x.game.file().filename()=="practice-workshop-0.hewn");
     auto weight=stockMilligrams(inv.stock());
     fprintf(stderr,"Started empty, gathered %zu objects, %lld mg\n",inv.stock().size(),(long long)weight);
     auto twig=inv.of(Item::Stick).back();
     auto rock=inv.of(Item::Stone).back();
     x.pause(40);
-    assert(!inv.pockets.at(19));
-    x.drag(x.find(twig->id),ui.cell(19));
-    assert(inv.pockets.at(19)==twig->id);
-    x.click(ui.cell(19));
+    auto to=x.room(twig,false,inv.pockets.packing.find(twig->id)->turn);
+    x.drag(x.find(twig->id),to);
+    assert(ui.idAt(w,mid(to))==twig->id);
+    x.click(to);
     assert(ui.selected(w)==twig);
     float angle=ui.rotation;
     x.turn(ui.previewBox);
@@ -192,8 +216,8 @@ static void assemble(Inputs& x){
     if(!x.recording){
         auto s=inv.pockets.slots;
         x.drag(x.find(rock->id),x.find(twig->id));
-        assert(inv.pockets.at(19)==rock->id);
-        x.drag(x.find(rock->id),x.find(twig->id));
+        assert(ui.working()&&b.a==twig->id&&b.b==rock->id&&b.cursor.op==work::Op::Scrape);
+        x.click(ui.kitTab);
         assert(s==inv.pockets.slots);
         x.down(mid(x.find(twig->id)));
         x.move(mid(ui.dropButton));
@@ -201,7 +225,7 @@ static void assemble(Inputs& x){
         [x.view adjustZoom:x.game.options.display.zoom==115?-5:5];
         x.up();
         assert(inv.find(twig->id)==twig&&!ui.drag.moving&&s==inv.pockets.slots);
-        fprintf(stderr,"Swapped slots and safely cancelled a drop by changing zoom\n");
+        fprintf(stderr,"Paired stone and wood and safely cancelled a drop by changing zoom\n");
     }
     x.recipe("Stone");
     auto before=inv.find(b.a);
@@ -226,23 +250,23 @@ static void assemble(Inputs& x){
     assert(b.showResult&&inv.find(b.a)->item==Item::Cord);
     auto cord=inv.find(b.a);
     x.pause(20);
-    assert(ui.suggestion()=="field.Axe@1");
+    assert(ui.suggestion()=="field.hatchet@1");
     x.click(ui.nextRecipe);
-    assert(ui.working()&&b.following&&b.key=="field.Axe@1");
+    assert(ui.working()&&b.following&&b.key=="field.hatchet@1");
     x.pause(25);
-    assert(b.inputs.size()==4);
     assert(ui.packPage==0);
-    x.drag(x.find(twig->id),ui.supplyCell(0));
-    x.drag(x.find(sharp->id),ui.supplyCell(1));
-    auto chosen=b.chosen(inv);
-    assert(chosen[0]==twig&&chosen[1]==sharp&&chosen[3]==cord);
+    x.drag(x.find(twig->id),ui.roleCell(0));
+    x.drag(x.find(sharp->id),ui.roleCell(1));
+    Stock chosen{twig,sharp,cord};
+    assert(b.a==twig->id&&b.b==sharp->id);
+    x.click(ui.orbitButton);
     x.turn(ui.viewRect(b));
     x.click(ui.applyButton);
     if(!b.showResult)fprintf(stderr,"Assembling axe failed, %s\n",b.status.c_str());
     auto axe=inv.find(b.a);
-    assert(b.showResult&&axe&&axe->item==Item::Axe&&axe->parts==chosen);
-    fprintf(stderr,"Frame %d, exact axe parts verified, IDs %s %s %s %s\n",x.tick,
-        ui.tag(chosen[0]->id).c_str(),ui.tag(chosen[1]->id).c_str(),ui.tag(chosen[2]->id).c_str(),ui.tag(chosen[3]->id).c_str());
+    assert(b.showResult&&axe&&axe->item==Item::Assembly&&axe->parts==chosen);
+    fprintf(stderr,"Frame %d, exact mount parts verified, IDs %s %s %s\n",x.tick,
+        ui.tag(chosen[0]->id).c_str(),ui.tag(chosen[1]->id).c_str(),ui.tag(chosen[2]->id).c_str());
     x.pause(24);
     x.click(ui.returnButton);
     assert(ui.selected(w)==axe&&!b.open);
@@ -250,7 +274,7 @@ static void assemble(Inputs& x){
     x.drag(x.find(axe->id),ui.quick(1));
     assert(inv.shortcuts[0]==axe->id&&ui.shortcut(inv,1)==axe);
     x.click(ui.quick(1));
-    assert(!ui.open&&w.actions.held==Item::Axe&&inv.find(Item::Axe)==axe);
+    assert(!ui.open&&w.actions.held==Item::Assembly&&inv.find(Item::Assembly)==axe);
     x.pause(20);
     x.click(ui.kitEntry);
     x.click(x.find(axe->id));
@@ -261,7 +285,7 @@ static void assemble(Inputs& x){
     fprintf(stderr,"Frame %d, equipped the assembled axe and preserved all %lld mg\n",x.tick,(long long)weight);
     if(!x.recording){
         x.click(ui.unlashButton);
-        assert(inv.find(twig->id)==twig&&inv.find(sharp->id)==sharp&&!inv.has(Item::Axe));
+        assert(inv.find(twig->id)==twig&&inv.find(sharp->id)==sharp&&!inv.has(Item::Assembly));
         fprintf(stderr,"Unlashed the joint and recovered the exact selected parts\n");
         auto loosened=snapshot();
         choose(@"Return to Survival");
@@ -285,12 +309,15 @@ static void transfer(Inputs& x){
     auto rock=basket.of(Item::Stone).back();
     auto branch=inv.of(Item::Stick).back();
     auto weight=stockMilligrams(inv.stock())+stockMilligrams(basket.contents);
-    x.drag(x.find(branch->id),ui.cell(19,true));
-    assert(!inv.find(branch->id)&&basket.pockets.at(19)==branch->id);
-    x.drag(x.find(rock->id,true),ui.cell(19));
-    assert(inv.find(rock->id)==rock&&inv.pockets.at(19)==rock->id);
-    x.drag(ui.cell(19,true),ui.cell(16,true));
-    assert(basket.pockets.at(16)==branch->id);
+    auto into=x.room(branch,true,inv.pockets.packing.find(branch->id)->turn);
+    x.drag(x.find(branch->id),into);
+    assert(!inv.find(branch->id)&&ui.idAt(w,mid(into),true)==branch->id);
+    auto back=x.room(rock);
+    x.drag(x.find(rock->id,true),back);
+    assert(inv.find(rock->id)==rock&&ui.idAt(w,mid(back))==rock->id);
+    auto to=x.room(branch,true,basket.pockets.packing.find(branch->id)->turn);
+    x.drag(x.find(branch->id,true),to);
+    assert(ui.idAt(w,mid(to),true)==branch->id);
     assert(stockMilligrams(inv.stock())+stockMilligrams(basket.contents)==weight);
     fprintf(stderr,"Basket transfer, reverse transfer, and internal move passed\n");
 }

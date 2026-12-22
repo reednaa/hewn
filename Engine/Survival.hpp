@@ -11,6 +11,18 @@ namespace sw {
 struct Survival {
     Inventory inv;
     std::vector<Resource> nodes;
+    // Unaltered specimens already have a lossless description in the world
+    // seed. A replacement with the same ID (e.g. a chip taken) must be saved.
+    std::vector<std::vector<std::weak_ptr<const Artifact>>> original;
+    void remember(){
+        original.clear();
+        for(auto& n:nodes)original.emplace_back(n.objects.begin(),n.objects.end());
+    }
+    bool untouched(size_t k)const{
+        if(k>=original.size()||original[k].size()!=nodes[k].objects.size())return false;
+        for(size_t i=0;i<original[k].size();i++)if(original[k][i].lock()!=nodes[k].objects[i])return false;
+        return true;
+    }
     Mesh mesh;
     int revision=0;
     static constexpr float reach=2.76f;
@@ -22,7 +34,7 @@ struct Survival {
     V3 focus(int id) const {
         if (!active(id)) return {};
         const Resource& node=nodes[id];
-        return node.p+Y*node.aimHeight();
+        return node.posed?node.p+node.settled.origin:node.p+Y*node.aimHeight();
     }
 
     // Useful for replay and agent queries. A tool filter also admits loose
@@ -67,11 +79,11 @@ struct Survival {
         for (int i=0;i<18;i++) {
             float a=(i%2?-1.f:1.f)*((i+1)/2)*tau/18;
             V2 p=q.xz+V2{sinf(a),cosf(a)}*1.55f;
-            if (fabsf(p.x)>17.95f||p.y< -1.66f||p.y>21.96f) continue;
+            if (w.terrain?!WorldSpec::inside(p,.25f):(fabsf(p.x)>17.95f||p.y< -1.66f||p.y>21.96f)) continue;
             Eye e{up(p,forage::floor(w,p,w.ground(p.x,p.y))+1.58f)};
             e.lookAt(q);
             float penalty=.013f*i+fabsf(e.p.y-q.y-1.48f);
-            penalty+=.058f*std::min(5.f,fabsf(p.x-w.path(p.y)));
+            if(!w.terrain)penalty+=.058f*std::min(5.f,fabsf(p.x-w.path(p.y)));
             if (penalty>=score) continue;
             if constexpr (requires{w.constrain(p,p);}) {
                 if (simd_distance(w.constrain(p,p),p)>.02f) penalty+=5.f;
@@ -89,16 +101,20 @@ struct Survival {
     std::string guidance(Item goal=Item::Count) const {
         using enum Item;
         if (!validItem(goal)) {
-            for (auto next:{Axe,Bow,Arrow,Pack,Pick,Spade})
-                if (!inv.has(next)) {goal=next;break;}
-            if (!validItem(goal)) return "Find intact boughs for a shelter";
+            if(!inv.has(Stone)&&!inv.has(Assembly))return "Pick up a stone to work an outcrop";
+            if(!inv.has(Assembly)){
+                if(!inv.has(Stick))return "Gather a branch for a handle";
+                if(!inv.has(Cord))return "Twist two fibres into cord";
+                return "Drag a branch onto stone to bind it";
+            }
+            return "Turn a tool to use a different face";
         }
         if (goal==Pack && inv.has(Pack)) return "Frame pack already worn";
         if(goal==Stone)return inv.has(Stone,2)?"Work two stones together":"Gather stones with a pale band";
         const auto* recipe=recipeFor(goal);
         if (!recipe) {
             if (inv.grams()>=inv.capacity()) return "Set down supplies to free space";
-            if (goal==Assembly) return "Press P to design a joint";
+            if (goal==Assembly) return "Open the workbench to design a joint";
             if (goal==Stick) return "Pick up forked branches along the path";
             if (goal==Fibre) return "Strip blue flax on golden stems";
             if (goal==Log) return "Collect long fallen poles for shelter";
@@ -112,7 +128,7 @@ struct Survival {
         }
         if (auto why=inv.reason(goal);!why.empty()) {
             if (goal==Arrow||goal==Axe||goal==Bow||goal==Pick||goal==Spade)
-                return "Choose Stick and use [ ] to change it";
+                return "Select a different branch in the pack";
             return why;
         }
         return recipe->action;
@@ -127,7 +143,9 @@ struct Survival {
             available=Inventory::packCapacity*1000LL-stockMilligrams(inv.stock());
         }
         int count=0;
+        auto trial=inv;
         for (auto& a:node.objects) {
+            if(!trial.put(a))break;
             if (a->milligrams()>available) break;
             available-=a->milligrams();
             ++count;
@@ -139,11 +157,10 @@ struct Survival {
         return liftCount(node)>0||(node.item()==Item::Log&&!inv.hauled());
     }
 
-    std::string hint(int id,Item held=Item::Count) const {
+    std::string hint(int id,Item =Item::Count) const {
         if (!active(id)) return {};
         const auto& node=nodes[id];
-        if (validItem(node.tool)&&(!inv.has(node.tool)||held!=node.tool))
-            return std::string(inv.has(node.tool)?"Equip ":"Need ")+itemName(node.tool)+" for embedded stone";
+        if(validItem(node.tool))return node.objects[0]->matter.ore?"Strike the rust band to free iron ore":"Strike the embedded stone to loosen it";
         int amount=liftCount(node);
         auto item=node.item();
         if (item==Item::Log&&(amount||!inv.hauled())) {
@@ -159,7 +176,7 @@ struct Survival {
     bool harvest(int id,Eye eye,Item held=Item::Count) {
         if (!active(id)||target(eye,held)!=id) return false;
         auto& node=nodes[id];
-        if (validItem(node.tool)&&(!inv.has(node.tool)||held!=node.tool)) return false;
+        if(validItem(node.tool))return false; // A real impact must break the ground contact.
         int amount=liftCount(node);
         auto& source=node.objects;
         if (amount>0) {
@@ -212,6 +229,14 @@ struct Survival {
     int drop(V3 p,ArtifactRef object,V2 direction={}) {
         return drop(p,Stock{std::move(object)},direction);
     }
+    int landed(V3 p,const ArtifactRef& object,const shaping::Frame& frame,V2 axis){
+        int k=drop(p,object,axis);
+        if(k>=0){
+            auto& r=nodes[k];r.posed=true;r.settled=frame;
+            r.settled.origin-=p;redraw(k);
+        }
+        return k;
+    }
     bool discard(V3 p,Stack which,V2 direction={}) {
         Inventory next=inv;
         Stock chosen;
@@ -234,6 +259,17 @@ struct Survival {
     void seed(const W& world) {
         inv={};
         forage::populate(world,nodes);
+        // The exposed, wedged nodules supply larger pieces than loose spalls.
+        int seam=0;
+        for(auto& node:nodes)if(validItem(node.tool)&&node.item()==Item::Stone&&++seam%2){
+            for(auto& stone:node.objects){
+                auto rich=std::make_shared<Artifact>(*stone);
+                rich->matter.ore=llround(rich->milligrams()*(.45+.28*random2(rich->seed,2)));
+                for(auto& v:rich->shape.v)
+                    v.albedo=mixColor(v.albedo,0xcb5627,.65f+.31f*sinf(121*v.y+44*v.x));
+                stone=rich;
+            }
+        }
         restore(world);
     }
 
@@ -258,7 +294,7 @@ struct Survival {
             if constexpr (requires{world.bed.x0;world.bed.x1;world.bed.z0;world.bed.z1;}) {
                 const auto& b=world.bed;
                 // Edits cannot affect supports entirely outside the active bed.
-                if (!full&&i<pending&&(x+d<b.x0||x-d>b.x1||z+d<b.z0||z-d>b.z1)) continue;
+                if (!full&&i<pending&&!b.terrain&&(x+d<b.x0||x-d>b.x1||z+d<b.z0||z-d>b.z1)) continue;
             }
             float base=world.ground(x,z);
             float h=validItem(n.tool)?base:forage::floor(world,n.p.xz,base);

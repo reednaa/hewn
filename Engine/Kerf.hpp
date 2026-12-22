@@ -1,5 +1,6 @@
 #pragma once
 #include "TreeParts.hpp"
+#include "WorkRanges.hpp"
 
 namespace sw::kerf {
 
@@ -34,8 +35,8 @@ inline V3 local(const WoodGrid& g,V3 p){
     return q;
 }
 
-struct Polygon {
-    V3 p[24];
+template<int capacity> struct PolygonBuffer {
+    V3 p[capacity];
     int count=0;
     void push(V3 v){
         if(!count||simd_distance_squared(v,p[count-1])>1.e-12f)p[count++]=v;
@@ -51,7 +52,7 @@ struct Polygon {
     // of the limb, including its taper and either previously cut end.
     void trim(V3 n,float limit){
         if(count<3){count=0;return;}
-        Polygon q;
+        PolygonBuffer q;
         V3 a=p[count-1];
         float da=simd_dot(n,a)-limit;
         for(int i=0;i<count;++i){
@@ -65,7 +66,7 @@ struct Polygon {
         count=q.count;
         std::copy_n(q.p,count,p);
     }
-    void divide(int axis,float value,Polygon& low,Polygon& high)const{
+    void divide(int axis,float value,PolygonBuffer& low,PolygonBuffer& high)const{
         V3 a=p[count-1];
         float da=a[axis]-value;
         for(int i=0;i<count;i++){
@@ -83,6 +84,7 @@ struct Polygon {
         low.finish();high.finish();
     }
 };
+using Polygon=PolygonBuffer<24>;
 
 // The same transverse Voronoi polygon supplies the bond section,
 // exposed fracture surfaces, fragment volume and chip contact skin.
@@ -214,7 +216,7 @@ struct Solid {
         }
         return float((integral+extra)*scale);
     }
-    void expose(Mesh& m,const Polygon& p,int axis,int sign,bool reverse=false)const{
+    void expose(Mesh& m,const Polygon& p,int axis,int sign,bool reverse=false,Mesh* other=nullptr)const{
         if(p.count<3)return;
         auto world=[&](V3 v){return grid.world(v*grid.pitch);};
         V3 normal=grid.y*float(sign);
@@ -226,7 +228,6 @@ struct Solid {
             n=unit(n);
             normal=grid.x*n.x+grid.y*n.y+grid.z*n.z;
         }
-        if(reverse)normal=-normal;
         // Evaluate the new surface at its true material coordinates.
         // Pale sapwood, amber latewood and a narrow cambium layer remain
         // aligned on both sides of every fracture as a chip tumbles.
@@ -249,21 +250,29 @@ struct Solid {
             q.y+=grid.offset(q);
             return q;
         };
-        auto vertex=[&](V3 p){return Vertex(world(p),normal,tint(p),Handle);};
+        // A crack creates two surfaces from one fan. Transform and tint
+        // each corner once. Only the packed normal and winding differ.
+        auto vertex=[&](V3 q){return Vertex(world(q),normal,tint(q),Handle);};
         V3 a=corner(0),b=corner(1);
+        auto first=vertex(a),prev=vertex(b);
         for(int i=2;i<p.count;i++){
             V3 c=corner(i);
+            auto next=vertex(c);
             if(axis==1){
                 V3 n=unit(cross(b-a,c-a));
-                normal=(grid.x*n.x+grid.y*n.y+grid.z*n.z)*(reverse?-1.f:1.f);
+                normal=grid.x*n.x+grid.y*n.y+grid.z*n.z;
             }
-            auto first=vertex(a),prev=vertex(b),next=vertex(c);
             if(simd_length_squared(cross(point(prev)-point(first),point(next)-point(first)))>=1.e-25f){
-                m.v.push_back(first);
-                m.v.push_back(reverse?next:prev);
-                m.v.push_back(reverse?prev:next);
+                auto emit=[&](Mesh& out,bool back){
+                    first.normal=prev.normal=next.normal=Vertex::encode(back?-normal:normal);
+                    out.v.push_back(first);
+                    out.v.push_back(back?next:prev);
+                    out.v.push_back(back?prev:next);
+                };
+                emit(m,reverse);
+                if(other)emit(*other,!reverse);
             }
-            b=c;
+            b=c;prev=next;
         }
     }
 };
@@ -472,7 +481,7 @@ struct Damage {
     }
     // Bisect only the portions that cross the damaged cells. A face
     // exactly on a grid plane belongs to the cell behind its winding.
-    bool route(const Skin& skin,const Polygon& p,Mesh& kept){
+    bool route(const Skin& skin,const Polygon& p,Mesh& kept,std::vector<Mesh>& output){
         if(p.count<3)return false;
         V3 lower=p.p[0],upper=p.p[0];
         for(int i=1;i<p.count;i++){
@@ -496,16 +505,16 @@ struct Damage {
                     int id=grid.cell(i,j,k);
                     int target=id<0?-1:owner[id];
                     if(target>=0)touched=true;
-                    skin.emit(target<0?kept:debris[target],clipped);
+                    skin.emit(target<0?kept:output[target],clipped);
                 });
             return touched;
         }
         Polygon left,right;
         p.divide(axis,float(cut),left,right);
-        bool a=route(skin,left,kept),b=route(skin,right,kept);
+        bool a=route(skin,left,kept,output),b=route(skin,right,kept,output);
         return a||b;
     }
-    void transfer(const Skin& skin,Mesh& kept){
+    void transfer(const Skin& skin,Mesh& kept,std::vector<Mesh>& output){
         // Reject old scars outside the changed atom box before reconstructing
         // their owning Voronoi sites. The transverse bounds already include
         // a full cell of padding. Keep the axial boundary on either side of
@@ -525,19 +534,20 @@ struct Damage {
             int id=skin.owner();
             if(id>=0&&(grid.solid(id)||owner[id]>=0)){
                 int k=owner[id];
-                skin.emit(k<0?kept:debris[k],skin.triangle);
+                skin.emit(k<0?kept:output[k],skin.triangle);
                 return;
             }
         }
         size_t before=kept.v.size();
-        if(!route(skin,skin.triangle,kept)){
+        if(!route(skin,skin.triangle,kept,output)){
             // Entirely unbitten: restore the original, unsplit triangle.
             kept.v.erase(kept.v.begin()+before,kept.v.end());
             skin.emit(kept,skin.triangle);
         }
     }
     void fractures(const Solid& solid,Mesh& retained,bool capped){
-        for(size_t i=0;i<chunks.size();i++)for(int id:chunks[i]){
+        auto emit=[&](size_t begin,size_t end,Mesh& retained){
+        for(size_t i=begin;i<end;i++)for(int id:chunks[i]){
             // A growing limb enters its parent without a visible base
             // cap. Cutting through that junction exposes the bottom of
             // each severed atom. Existing cut ends retain their own grain.
@@ -552,10 +562,22 @@ struct Damage {
                 bool kept=grid.solid(next);
                 if(!kept&&owner[next]<0)continue; // Previous scar or outer skin.
                 auto p=solid.face(unitCell(grid,id),axis,sign);
-                solid.expose(debris[i],p,axis,sign);
-                if(kept)solid.expose(retained,p,axis,sign,true);
+                solid.expose(debris[i],p,axis,sign,false,kept?&retained:nullptr);
             }
         }
+        };
+        if(chunks.size()<12){emit(0,chunks.size(),retained);return;}
+        // Each chip has a unique destination. The stump retains faces
+        // from every range, appended below in the original chunk order.
+        constexpr int jobs=8;
+        Mesh patches[jobs];
+        workRanges(jobs,[&](int i){
+            emit(chunks.size()*i/jobs,chunks.size()*(i+1)/jobs,patches[i]);
+        });
+        size_t size=retained.v.size();
+        for(auto& part:patches)size+=part.v.size();
+        retained.v.reserve(size);
+        for(auto& part:patches)retained.v.insert(retained.v.end(),part.v.begin(),part.v.end());
     }
 };
 
@@ -602,7 +624,8 @@ inline bool sever(const Mesh& m,const TreeLimb& l,Choice c,Mesh& low,TreeLimb& a
     if(c.along>0&&fabsf(h-row)>.001f)return false;
     if(split&&(row!=split->row||int(split->height.size())!=g.layer()))return false;
     int first=split?split->first:row,last=split?split->last:row;
-    for(uint32_t i=l.first;i<l.first+l.count;i+=3){
+    auto bark=[&](uint32_t begin,uint32_t end,Mesh& low,Mesh& high){
+    for(uint32_t i=begin;i<end;i+=3){
         const Vertex* v=m.v.data()+i;
         if(!c.along){high.v.insert(high.v.end(),v,v+3);continue;}
         Skin skin(g,v);
@@ -634,22 +657,53 @@ inline bool sever(const Mesh& m,const TreeLimb& l,Choice c,Mesh& low,TreeLimb& a
             skin.emit(low,bottom);skin.emit(high,top);
         }
     }
+    };
     // A broken bond creates two exposed faces. Previous holes already
     // have a surface on the remaining atom and must never be filled in.
-    if(split){
-        for(int col=0;col<g.layer();col++){
+    auto ends=[&](int begin,int end,Mesh& low,Mesh& high){
+        for(int col=begin;col<end;col++){
             split->faces(g,col,[&](int id,int axis,int sign,bool below){
                 auto p=solid.face(unitCell(g,id),axis,sign);
-                solid.expose(low,p,axis,sign,!below);
-                solid.expose(high,p,axis,sign,below);
+                solid.expose(low,p,axis,sign,!below,&high);
             });
         }
-    }else for(int k=0;k<g.nz;k++)for(int i=0;i<g.nx;i++){
+    };
+    if(split&&l.count+size_t(g.layer())*12>=24576){
+        // Independent bark and grain panels share the same immutable
+        // split. Concatenate in two groups to keep triangle order stable.
+        constexpr int jobs=8;
+        struct Pair {Mesh bottom,top;};
+        Pair part[2*jobs];
+        workRanges(2*jobs,[&](int i){
+            auto& dst=part[i];
+            if(i<jobs){
+                auto at=[&](int n){return l.first+3*(l.count/3*n/jobs);};
+                dst.bottom.v.reserve(l.count/jobs);
+                dst.top.v.reserve(l.count/jobs);
+                bark(at(i),at(i+1),dst.bottom,dst.top);
+            }else{
+                int k=i-jobs;
+                dst.bottom.v.reserve(16*g.layer()/jobs);
+                dst.top.v.reserve(16*g.layer()/jobs);
+                ends(g.layer()*k/jobs,g.layer()*(k+1)/jobs,dst.bottom,dst.top);
+            }
+        });
+        size_t nl=low.v.size(),nh=high.v.size();
+        for(auto& p:part){nl+=p.bottom.v.size();nh+=p.top.v.size();}
+        low.v.reserve(nl);high.v.reserve(nh);
+        for(auto& p:part){
+            low.v.insert(low.v.end(),p.bottom.v.begin(),p.bottom.v.end());
+            high.v.insert(high.v.end(),p.top.v.begin(),p.top.v.end());
+        }
+    }else{
+        bark(l.first,l.first+l.count,low,high);
+        if(split)ends(0,g.layer(),low,high);
+    }
+    if(!split)for(int k=0;k<g.nz;k++)for(int i=0;i<g.nx;i++){
         if(!g.solid(g.cell(i,row,k)))continue;
         if(c.along>0&&!g.solid(g.cell(i,row-1,k)))continue;
         auto p=solid.face({float(i),float(row),float(k)},1,-1);
-        solid.expose(high,p,1,-1);
-        if(c.along>0)solid.expose(low,p,1,-1,true);
+        solid.expose(high,p,1,-1,false,c.along>0?&low:nullptr);
     }
     a.faces=a.quads=b.faces=b.quads=0;
     float v=treeparts::volume(l);
@@ -678,11 +732,36 @@ inline bool bite(Mesh& source,int limb,const WoodGrid& g,const std::vector<int>&
     Mesh kept;
     kept.v.reserve(l.count+removed.size()*6);
     bool capped=false;
-    for(uint32_t i=l.first;i<l.first+l.count;i+=3){
-        detail::Skin skin(g,source.v.data()+i);
-        auto& p=skin.triangle.p;
-        if(!capped&&p[0].y==solid.a.y&&p[1].y==solid.a.y&&p[2].y==solid.a.y)capped=true;
-        damage.transfer(skin,kept);
+    auto transfer=[&](uint32_t start,uint32_t end,Mesh& out,std::vector<Mesh>& chips,bool& cap){
+        for(uint32_t i=start;i<end;i+=3){
+            detail::Skin skin(g,source.v.data()+i);
+            auto& p=skin.triangle.p;
+            if(!cap&&p[0].y==solid.a.y&&p[1].y==solid.a.y&&p[2].y==solid.a.y)cap=true;
+            damage.transfer(skin,out,chips);
+        }
+    };
+    if(l.count<12288)transfer(l.first,l.first+l.count,kept,damage.debris,capped);
+    else{
+        constexpr int jobs=8;
+        struct Patch {Mesh outer;std::vector<Mesh> chips;bool capped=false;};
+        Patch part[jobs];
+        workRanges(jobs,[&](int i){
+            auto& p=part[i];
+            p.chips.resize(damage.debris.size());
+            auto at=[&](int n){return l.first+3*(l.count/3*n/jobs);};
+            p.outer.v.reserve(at(i+1)-at(i));
+            transfer(at(i),at(i+1),p.outer,p.chips,p.capped);
+        });
+        for(auto& p:part){
+            capped|=p.capped;
+            kept.v.insert(kept.v.end(),p.outer.v.begin(),p.outer.v.end());
+            for(size_t i=0;i<p.chips.size();i++)if(!p.chips[i].v.empty()){
+                auto& dst=damage.debris[i].v;
+                auto& src=p.chips[i].v;
+                if(dst.empty())dst=std::move(src);
+                else dst.insert(dst.end(),src.begin(),src.end());
+            }
+        }
     }
     damage.fractures(solid,kept,capped);
     if(kept.v.empty())return false;
@@ -743,51 +822,91 @@ inline size_t releaseUnsupported(WoodGrid& g,std::vector<int>& removed){
     if(x1<x0||z1<z0)return 0;
     bool west=x0>0,east=x1+1<g.nx,south=z0>0,north=z1+1<g.nz;
     x0-=west;x1+=east;z0-=south;z1+=north;
-    int width=x1-x0+1,depth=z1-z0+1,plane=width*depth;
-    int count=(last-first+1)*plane;
-    // 1/2/4/8 hold the positive bonds. 16 denotes a live unvisited site.
-    std::vector<uint8_t> links(count);
-    std::vector<int> pending;
-    pending.reserve(plane*2);
-    int p=0;
-    for(int j=first;j<=last;j++)for(int k=z0;k<=z1;k++)for(int i=x0;i<=x1;i++,p++){
-        int col=k*g.nx+i;
-        if(g.state.at(j,col)!=1)continue;
-        auto v=g.bonds.at(j,col);
-        if(i==x1)v&=~1u;
-        if(j==last)v&=~2u;
-        if(k==z1)v&=~12u;
-        if((k&1)?i==x1:i==x0)v&=~8u;
-        if(j==first||j==last||(i==x0&&west)||(i==x1&&east)||(k==z0&&south)||(k==z1&&north))
-            pending.push_back(p);
-        else v|=16;
-        links[p]=v;
+    // A zero border on all six sides lets the sparse search walk either
+    // direction of a staggered link without divisions or boundary tests.
+    constexpr uint8_t live=16,anchored=32,queued=64,loose=128;
+    int width=x1-x0+1,depth=z1-z0+1,pitch=width+2,plane=pitch*(depth+2);
+    int height=last-first+1;
+    std::vector<uint8_t> links((height+2)*plane);
+    std::vector<uint8_t> layer(2*g.layer());
+    auto state=layer.data(),bond=state+g.layer();
+    auto index=[&](int j,int k){return (j-first+1)*plane+(k-z0+1)*pitch+1;};
+    uint8_t seeds=0;
+    for(int j=first;j<=last;j++){
+        g.state.layer(j,state);g.bonds.layer(j,bond);
+        for(int k=z0;k<=z1;k++){
+            int offset=k*g.nx+x0;
+            auto row=links.data()+index(j,k);
+            uint8_t mark=(j==first||j==last||(south&&k==z0)||(north&&k==z1))?live|anchored:live;
+            for(int x=0;x<width;x++)
+                row[x]=state[offset+x]==1?uint8_t(bond[offset+x]|mark):0;
+            if(west&&row[0])row[0]|=anchored;
+            if(east&&row[width-1])row[width-1]|=anchored;
+            if(mark&anchored)for(int x=0;x<width;x++)seeds|=row[x];
+            else seeds|=row[0]|row[width-1];
+        }
     }
-    if(pending.empty())return 0;
-    auto visit=[&](int id){
-        if(links[id]&16){links[id]&=~16u;pending.push_back(id);}
-    };
-    while(!pending.empty()){
-        int i=pending.back();pending.pop_back();
-        auto b=links[i];
-        if(b&1)visit(i+1);
-        if(b&2)visit(i+plane);
-        if(b&4)visit(i+width);
-        // Row parity is local to the grain layer. Odd-depth windows
-        // must restart the same stagger on every successive Y plane.
-        int row=(i/width)%depth;
-        int diagonal=((z0+row)&1)?1:-1;
-        if(b&8)visit(i+width+diagonal);
-        int prior=i-width+diagonal;
-        if(row>0&&unsigned(i%width+diagonal)<unsigned(width)&&(links[prior]&8))visit(prior);
-        if(i>=1&&(links[i-1]&1))visit(i-1);
-        if(i>=plane&&(links[i-plane]&2))visit(i-plane);
-        if(i>=width&&(links[i-width]&4))visit(i-width);
+    if(!(seeds&anchored))return 0;
+    // Prove support along the grain in two contiguous SIMD passes.
+    // Keep both endpoints live even if a masked split ends on this layer.
+    for(int j=2;j<=height;j++){
+        auto row=links.data()+j*plane,prev=row-plane;
+        for(int i=0;i<plane;i++)
+            row[i]|=prev[i]&(prev[i]<<4)&(row[i]<<1)&anchored;
     }
+    for(int j=height-1;j>0;j--){
+        auto row=links.data()+j*plane,next=row+plane;
+        for(int i=0;i<plane;i++)
+            row[i]|=next[i]&(row[i]<<4)&anchored;
+    }
+    // Only isolated spans between cuts remain. An attached component
+    // can stop at its first known path to a support, including any sites
+    // already queued from this same component.
+    std::vector<int> component;
+    bool detached=false;
+    for(int j=first;j<=last;j++)for(int k=z0;k<=z1;k++){
+        int begin=index(j,k);
+        for(int x=0;x<width;x++){
+            int start=begin+x;
+            if((links[start]&(live|anchored|loose))!=live)continue;
+            component.clear();
+            component.push_back(start);
+            links[start]|=queued;
+            bool held=false;
+            auto visit=[&](int id){
+                uint8_t v=links[id];
+                if(v&anchored)held=true;
+                else if((v&(live|queued|loose))==live){
+                    links[id]|=queued;
+                    component.push_back(id);
+                }
+            };
+            for(size_t n=0;n<component.size()&&!held;n++){
+                int i=component[n];
+                uint8_t b=links[i];
+                if(b&1)visit(i+1);
+                if(links[i-1]&1)visit(i-1);
+                if(b&2)visit(i+plane);
+                if(links[i-plane]&2)visit(i-plane);
+                if(b&4)visit(i+pitch);
+                if(links[i-pitch]&4)visit(i-pitch);
+                int diagonal=((z0+(i%plane)/pitch-1)&1)?1:-1;
+                if(b&8)visit(i+pitch+diagonal);
+                if(links[i-pitch+diagonal]&8)visit(i-pitch+diagonal);
+            }
+            for(int i:component)links[i]|=held?anchored:loose;
+            detached|=!held;
+        }
+    }
+    if(!detached)return 0;
     size_t before=removed.size();
-    for(int n=0;n<count;n++)if(links[n]&16){
-        int id=g.cell(x0+n%width,first+n/plane,z0+(n/width)%depth);
-        if(g.erase(id))removed.push_back(id);
+    // Preserve the original layer order for chip formation and mass.
+    for(int j=first;j<=last;j++)for(int k=z0;k<=z1;k++){
+        auto row=links.data()+index(j,k);
+        for(int x=0;x<width;x++)if(row[x]&loose){
+            int id=g.cell(x0+x,j,k);
+            if(g.erase(id))removed.push_back(id);
+        }
     }
     return removed.size()-before;
 }

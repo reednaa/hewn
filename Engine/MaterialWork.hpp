@@ -6,16 +6,26 @@
 namespace sw::work {
 using namespace shaping;
 
-enum class Substance { Rock, Wood, Plant, Mixed };
+using Substance=cells::Kind;
 struct Material {
     Substance kind;
     float density, hardness, fractureEnergy, friction, modulus;
 };
 inline Material material(const Artifact& a){
-    switch(a.item){
-        case Item::Stone:return {Substance::Rock,2500,6.e7f,1260,.61f,60.e9f};
-        case Item::Log:case Item::Stick:return {Substance::Wood,420,4.e6f,460,.48f,9.e9f};
-        case Item::Fibre:case Item::Cord:return {Substance::Plant,220,2.e5f,280,.72f,1.e9f};
+    switch(cells::kind(a)){
+        case Substance::Iron:{
+            float hot=smooth(500,1100,a.matter.temperature);
+            float carbon=saturate(100.f*a.matter.carbon/std::max<int64_t>(1,a.milligrams()));
+            return {Substance::Iron,7850,1.6e8f*(1-.8f*hot)*(1+.45f*carbon),
+                18000*(1+.45f*hot-.35f*carbon),.47f,200.e9f*(1-.5f*hot)};
+        }
+        case Substance::Rock:return {Substance::Rock,2500,6.e7f,1260,.61f,60.e9f};
+        case Substance::Ore:return {Substance::Ore,3900,7.e7f,1480,.61f,80.e9f};
+        case Substance::Slag:return {Substance::Slag,2800,4.e7f,860,.59f,48.e9f};
+        case Substance::Charcoal:return {Substance::Charcoal,290,1.2e6f,125,.52f,1.e9f};
+        case Substance::Wood:return {Substance::Wood,420,4.e6f,460,.48f,9.e9f};
+        case Substance::Plant:return {Substance::Plant,220,2.e5f,280,.72f,1.e9f};
+        case Substance::Cord:return {Substance::Cord,360,3.e5f,560,.72f,1.4e9f};
         default:return {Substance::Mixed,0,0,0,.5f,0};
     }
 }
@@ -84,9 +94,11 @@ inline Stock divide(ArtifactRef src,Split cut){
     int64_t first=llround(src->milligrams()*(a/(a+b)));
     if(first<=0||first>=src->milligrams())return {};
     Stock out;
+    auto left=src->matter;
     for(int k=0;k<2;k++){
         auto p=fragment(src,k?std::move(cut.right):std::move(cut.left),k,src->item,1);
         p->setMass(k?src->milligrams()-first:first);
+        p->matter=k?left:partition(left,src->milligrams(),first);
         p->parts.clear();
         p->ancestors=src->ancestors;
         p->ancestors.push_back(src->id);
@@ -106,11 +118,13 @@ struct Result {
     float spent=0;
     explicit operator bool()const{return !pieces.empty();}
 };
-inline float resistance(const Artifact& a,const Split& cut,V3 normal){
-    float area=float((shaping::area(cut.left)+shaping::area(cut.right)-cut.oldArea)*.5);
-    auto mat=material(a);
-    float grain=mat.kind==Substance::Wood?.36f+.64f*fabsf(normal.y):1.f;
-    return area*mat.fractureEnergy*grain*(.85f+.3f*random2(a.seed,1));
+inline float resistance(const Artifact& a,const Split& cut){
+    return float(cut.bondArea)*material(a).fractureEnergy;
+}
+inline float priorWork(const Artifact& a,V3 mark,V3 n){
+    if(simd_distance(a.anchor,mark)>=.002f)return 0;
+    if(simd_length_squared(a.damageNormal)>0&&fabsf(simd_dot(a.damageNormal,n))<.98f)return 0;
+    return a.damageWork;
 }
 inline Result separate(ArtifactRef src,ArtifactRef tool,V3 normal,float offset,float joules,bool shaving=false){
     Result r;
@@ -120,9 +134,9 @@ inline Result separate(ArtifactRef src,ArtifactRef tool,V3 normal,float offset,f
     auto mat=material(*src);
     if(mat.kind==Substance::Mixed||material(*tool).hardness<=0){r.why="Select a solid working piece";return r;}
     normal=unit(normal);
-    auto cut=cleave(src->shape,normal,offset);
+    auto cut=fracture(*src,src->shape,normal,offset,shaving?Method::Scrape:Method::Strike);
     if(!cut.ok()){r.why="Missed the surface";return r;}
-    float cost=resistance(*src,cut,normal);
+    float cost=resistance(*src,cut);
     if(cost<=0){r.why="No connected section";return r;}
     float efficiency=std::min(1.f,material(*tool).hardness/mat.hardness);
     if(shaving){
@@ -132,11 +146,11 @@ inline Result separate(ArtifactRef src,ArtifactRef tool,V3 normal,float offset,f
     }
     float available=joules*efficiency;
     V3 plane=normal*offset;
-    float prior=simd_distance(src->anchor,plane)<.002f?src->damageWork:0;
-    r.spent=std::min(cost,available);
+    float prior=priorWork(*src,plane,normal);
+    r.spent=std::min(std::max(0.f,cost-prior),available);
     if(available+prior<cost){
         auto cracked=std::make_shared<Artifact>(*src);
-        cracked->damageWork=prior+available;cracked->anchor=plane;
+        cracked->damageWork=prior+available;cracked->anchor=plane;cracked->damageNormal=normal;
         r.pieces={cracked};r.why="Partial cut / repeat at the same place";
     }else{
         r.pieces=divide(src,std::move(cut));
@@ -149,7 +163,7 @@ inline Result separate(ArtifactRef src,ArtifactRef tool,V3 normal,float offset,f
     return r;
 }
 // Keep the reference frame fixed across a series of guided blows.
-// The guide specifies the planes. Work spent on each actual cross section
+// The guide fixes the rim of each section. Work spent on each actual cross section
 // determines how many of them sever, including an incomplete last cut.
 inline Stock knap(ArtifactRef src,ArtifactRef& hammer,std::vector<float> guides={.33f,.67f}){
     if(!src||!hammer||overlaps(src,hammer)||src->ancestors.size()>=256)return {};
@@ -165,20 +179,21 @@ inline Stock knap(ArtifactRef src,ArtifactRef& hammer,std::vector<float> guides=
     V3 mark{};
     for(auto fraction:guides){
         float offset=blend(lo,hi,fraction);
-        auto cut=cleave(rest,axis,offset);
+        auto cut=fracture(*src,rest,axis,offset,Method::Guided);
         if(!cut.ok())break;
-        float cost=resistance(*src,cut,axis);
+        float cost=resistance(*src,cut);
         if(cost<=0)break;
         float energy=std::min(24.f,float(hammer->milligrams())*.000078f);
-        driver->wear=std::min(pi,driver->wear+.001f*std::min(cost,energy));
         mark=axis*offset;
-        if(simd_distance(src->anchor,mark)<.002f)energy+=src->damageWork;
+        float prior=priorWork(*src,mark,axis);
+        driver->wear=std::min(pi,driver->wear+.001f*std::min(std::max(0.f,cost-prior),energy));
+        energy+=prior;
         if(energy<cost){partial=energy;break;}
         freed.push_back(std::move(cut.left));rest=std::move(cut.right);
     }
     hammer=driver;
     if(freed.empty()){
-        auto after=std::make_shared<Artifact>(*src);after->damageWork=partial;after->anchor=mark;
+        auto after=std::make_shared<Artifact>(*src);after->damageWork=partial;after->anchor=mark;after->damageNormal=axis;
         return {after};
     }
     freed.push_back(std::move(rest));
@@ -187,6 +202,7 @@ inline Stock knap(ArtifactRef src,ArtifactRef& hammer,std::vector<float> guides=
     for(auto& mesh:freed){weights.push_back(std::max(1.e-12,volumeEstimate(mesh)));total+=weights.back();}
     Stock pieces;
     int64_t remaining=src->milligrams();
+    auto left=src->matter;
     if(remaining<int64_t(freed.size()))return {};
     // Retain the precision of the original weighing for whole field stock.
     int unit=src->ancestors.empty()&&src->grams>=100&&!src->extraMg?1000:1;
@@ -195,10 +211,10 @@ inline Stock knap(ArtifactRef src,ArtifactRef& hammer,std::vector<float> guides=
         auto mass=later?unit*std::clamp<int64_t>(llround(weights[k]/total*(remaining/unit)),1,remaining/unit-later):remaining;
         auto mid=bounds(freed[k]).mid();
         auto p=fragment(src,std::move(freed[k]),int(k),Item::Stone,1);
-        p->setMass(mass);p->parts.clear();
+        p->setMass(mass);p->matter=partition(left,remaining,mass);p->parts.clear();
         p->ancestors=src->ancestors;p->ancestors.push_back(src->id);
         p->mineralOrigin=src->mineralOrigin;
-        if(!later&&partial>0){p->damageWork=partial;p->anchor=mark-axis*simd_dot(axis,mid);}
+        if(!later&&partial>0){p->damageWork=partial;p->damageNormal=axis;p->anchor=mark-axis*simd_dot(axis,mid);}
         remaining-=mass;total-=weights[k];pieces.push_back(p);
     }
     return pieces;

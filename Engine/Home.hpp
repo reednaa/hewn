@@ -2,6 +2,7 @@
 #include "Housing.hpp"
 #include "PlantSweep.hpp"
 #include "Survival.hpp"
+#include <optional>
 
 namespace sw {
 
@@ -104,7 +105,7 @@ struct Home {
     };
     // Show what can be brought on this trip. Loose flax can serve as
     // thatch OR be paired on the spindle, never both.
-    template<class W>Guide guide(const W& w,Eye eye)const{
+    template<class W>Guide guide(const W& w,Eye eye,std::optional<int> target={})const{
         Guide g;
         auto& s=g.stage;
         auto& inv=w.survival.inv;
@@ -113,7 +114,7 @@ struct Home {
         if(s.finished())return g;
         auto carry=[&](Item item){return count(inv.of(item),item,s.part);};
         g.extraFlax=std::max(0,missing(s,Item::Cord)-carry(Item::Cord)-int(feed.size()/2))*2;
-        int targeted=w.actions.resource(w,eye);
+        int targeted=target?*target:w.actions.resource(w,eye);
         float nearest=INFINITY;
         for(Item item:{Item::Fibre,Item::Stick,Item::Stone,Item::Log}){
             int need=missing(s,item)+(item==Item::Fibre?g.extraFlax:0);
@@ -128,7 +129,7 @@ struct Home {
                 float d=simd_distance_squared(eye.p,w.survival.focus(i));
                 // Favour the two visible bundles on the starting path
                 // while in reach. Once you leave, use local finds.
-                if(!marked()&&i<3&&d<sq(Survival::reach+node.radius()))d*=.1f;
+                if(!w.terrain&&!marked()&&i<3&&d<sq(Survival::reach+node.radius()))d*=.1f;
                 if(i==targeted)d=0;
                 if(d<nearest&&w.survival.canLift(node)){g.node=i;nearest=d;g.want=item;}
             }
@@ -145,7 +146,9 @@ struct Home {
     template<class W>std::string checkSite(const W& w,Eye e,const HousePlan& p,int side)const{
         auto q=position(p,side);
         if(marked())return "You already have a spindle";
-        if(w.ground(q.x,q.y)<.08f||simd_distance(q,e.p.xz)<.58f)return "Leave dry space by the entrance";
+        bool wet=w.ground(q.x,q.y)<.08f;
+        if constexpr(requires{w.waterDepth(q);})if(w.terrain)wet=w.waterDepth(q)>.015f;
+        if(wet||simd_distance(q,e.p.xz)<.58f)return "Leave dry space by the entrance";
         for(auto& n:w.survival.nodes)
             if(n.count()&&simd_distance(n.p.xz,q)<.23f+n.radius())return "Gather the material by the spindle";
         return {};

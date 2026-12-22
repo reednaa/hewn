@@ -17,12 +17,21 @@ constexpr size_t maxSize=192u*1024u*1024u;
 inline void check(bool ok,std::source_location at=std::source_location::current()){
     if(!ok)throw std::runtime_error("Damaged or incompatible save at "+std::to_string(at.line()));
 }
+inline constexpr int generatedMagic=0x48575631;
+inline bool worldSeed(const Bytes& bytes,uint64_t& seed){
+    if(bytes.size()<16)return false;
+    int magic=0;
+    std::memcpy(&magic,bytes.data(),4);
+    if(magic!=generatedMagic)return false;
+    std::memcpy(&seed,bytes.data()+8,8);return true;
+}
 template<bool reading>
 struct Archive {
     std::span<const uint8_t> src{};
     Bytes out;
     size_t cursor=0;
-    int version=13;
+    int version=17;
+    bool generated=false;
     template<class T>
     void scalar(T& t){
         static_assert(std::is_arithmetic_v<T>);
@@ -58,7 +67,7 @@ struct Archive {
         }
         list(mix.portions,1000000,[&](Portion& p){
             (*this)(p.start,p.count,p.source,p.kind);
-            check(p.source<Bed::count&&p.kind<Count&&p.count>0&&uint64_t(p.start)+p.count<=UINT32_MAX);
+            check(p.source<(generated?WorldSpec::sites:Bed::count)&&p.kind<Count&&p.count>0&&uint64_t(p.start)+p.count<=UINT32_MAX);
         });
         check(mix.accounted());
     }
@@ -78,33 +87,45 @@ struct Archive {
         auto& b=w.bed;
         auto& tool=w.tool;
         Mix before;
-        if constexpr(reading)before=b.inventory();
+        if constexpr(reading)if(!generated)before=b.inventory();
         auto changed=[](const Column& c){return c.initial!=c.top+c.subsoil||c.loose.volume()!=0;};
         int n=0;
-        if constexpr(!reading)for(auto& c:b.cells)n+=changed(c);
-        scalar(n);check(n>=0&&n<=Bed::count);
+        int limit=generated?WorldSpec::sites:Bed::count;
+        auto cursor=b.modified.begin();
+        if constexpr(!reading){
+            if(generated)n=int(b.modified.size());
+            else for(auto& c:b.cells)n+=changed(c);
+        }
+        scalar(n);check(n>=0&&n<=limit);
         int id=-1;
         for(int i=0;i<n;i++){
             int next=id+1;
-            if constexpr(!reading)while(next<Bed::count&&!changed(b.cells[next]))next++;
-            scalar(next);check(next>id&&next<Bed::count);
+            if constexpr(!reading){
+                if(generated)next=*cursor++;
+                else while(next<Bed::count&&!changed(b.cells[next]))next++;
+            }
+            scalar(next);check(next>id&&next<limit);
             id=next;
-            auto& c=b.cells[id];
+            int slot=generated?b.activate(id):id;
+            auto& c=b.cells[slot];
             Units top=c.top,subsoil=c.subsoil;
             (*this)(top,subsoil,c.loose);
             if constexpr(reading){
                 check(top>=0&&top<=c.top&&subsoil>=0&&subsoil<=c.subsoil);
                 c.top=top;c.subsoil=subsoil;
                 check(c.loose.volume()<Units(500000000));
-                b.touch(id);
+                b.touch(slot);
             }
         }
         if constexpr(reading){
             b.active.clear();
             std::fill(b.queued.begin(),b.queued.end(),0);
         }
-        list(b.active,Bed::count,[&](int& i){
-            scalar(i);check(i>=0&&i<Bed::count);
+        list(b.active,limit,[&](int& i){
+            int source=i;
+            if constexpr(!reading)if(generated)source=b.cells[i].source;
+            scalar(source);check(source>=0&&source<limit);
+            if constexpr(reading)i=generated?b.activate(source):source;
             if constexpr(reading){check(!b.queued[i]);b.queued[i]=1;}
         });
         (*this)(tool.load,tool.escaped,tool.strokes,tool.ticks,tool.random.seed,tool.target,tool.direction,
@@ -118,7 +139,7 @@ struct Archive {
         });
         if constexpr(reading){
             b.updateMeshes();
-            check(b.inventory()+tool.inventory()==before);
+            if(!generated)check(b.inventory()+tool.inventory()==before);
         }
         check(b.conserved(tool.inventory()));
     }
@@ -145,7 +166,7 @@ struct Archive {
         check(m.conserved());
         if constexpr(reading){
             m.bedRevision=w.bed.revision;
-            for(size_t i=0;i<m.checked.size();i++)m.checked[i]=w.bed.patches[i].revision;
+            for(size_t i=0;i<m.checked.size();i++)m.checked[i]=generated?w.bed.stamps[i]:w.bed.patches[i].revision;
             m.revision++;m.landingRevision++;
             check(m.total()==before);
         }
@@ -256,6 +277,18 @@ struct Archive {
         check(validItem(a->item)&&a->grams>=0&&a->grams<=10000000&&a->length>=0&&a->length<100.f&&
             a->diameter>=0&&a->diameter<50.f&&a->flex>=0&&a->flex<=1.f);
         scalar(a->extraMg);
+        if(version>=17){
+            (*this)(a->cellSeed,a->cellOrigin,a->damageNormal);
+            check(simd_length(a->cellOrigin)<500&&simd_length(a->damageNormal)<1.001f);
+        }
+        if(version>=15){
+            auto& m=a->matter;
+            (*this)(m.ore,m.iron,m.carbon,m.slag,m.temperature);
+            check(m.valid(a->milligrams()));
+            std::vector<char> bytes(a->name.begin(),a->name.end());
+            list(bytes,96,[&](char& c){scalar(c);check(c);});
+            if constexpr(reading)a->name.assign(bytes.begin(),bytes.end());
+        }
         list(a->ancestors,256,[&](uint64_t& parent){scalar(parent);check(parent&&parent!=id);});
         scalar(a->mineralOrigin);
         list(a->sourceCells,1000000,[&](int& cell){scalar(cell);check(cell>=0);});
@@ -268,10 +301,11 @@ struct Archive {
             check(a->item==Item::Stone);
             auto h=a->mineralState?std::make_shared<MineralState>(*a->mineralState):std::make_shared<MineralState>();
             scalar(h->initialMg);
+            if(version>=17)value(h->legacy);else if constexpr(reading)h->legacy=true;
             check(h->initialMg>=a->milligrams());
             geometry(h->original);
             StoneRock rock;
-            check(mineral::source(rock,h->original,int(h->original.v.size()),0,int(a->seed)));
+            check(mineral::source(rock,h->original,int(h->original.v.size()),0,int(a->seed),h->legacy,a.get()));
             check(rock.original.v.size()==h->original.v.size());
             int prev=-1;
             list(h->removed,100000,[&](int& id){
@@ -328,6 +362,7 @@ struct Archive {
             }
         }
         std::unordered_set<int> hinges;
+        if constexpr(reading)f.wood.clear();
         list(f.wood,8192,[&](Downwood& body){
             bool carried=bool(body.record);
             (*this)(body.id,body.grams,body.hinge,body.resting,carried);
@@ -400,7 +435,14 @@ struct Archive {
                 return;
             }
             (*this)(chip.origin,chip.uid,chip.milligrams,chip.velocity,chip.omega,chip.age,chip.settled,chip.foliage,chip.crushed,chip.mineral);
-            check(chip.origin&&chip.milligrams>0&&chip.age>=0);
+            auto& matter=chip.matter;
+            if(version>=17&&chip.mineral){
+                (*this)(matter.ore,matter.iron,matter.carbon,matter.slag,matter.temperature,chip.cellSeed,chip.cellOrigin);
+                check(simd_length(chip.cellOrigin)<500);
+            }else if(version>=15&&version<17){
+                int ore=int(matter.ore);scalar(ore);matter.ore=ore;
+            }
+            check(chip.origin&&chip.milligrams>0&&chip.age>=0&&matter.valid(chip.milligrams));
             list(chip.atoms,1000000,[&](int& id){scalar(id);check(id>=0);});
             check(!chip.atoms.empty());
             pose(chip.pose);
@@ -416,6 +458,7 @@ struct Archive {
     void minerals(World& w){
         list(w.stoneDamage.rocks,100000,[&](StoneRock& rock){
             (*this)(rock.face,rock.milligrams);
+            if(version>=17)value(rock.grid.legacy);else if constexpr(reading)rock.grid.legacy=true;
             check(rock.face>=0&&rock.face%3==0&&rock.milligrams>=0);
             list(rock.grid.pages,mineral::Grid::maxPages,[&](uint64_t& key){scalar(key);});
             list(rock.removed,16000000,[&](int& id){scalar(id);check(id>=0);});
@@ -454,6 +497,36 @@ struct Archive {
             }
         }else for(auto [id,damage]:arm.cuts)(*this)(id,damage);
     }
+    void human(anatomy::Human& body){
+        using namespace anatomy;
+        expect(0x424f4459);expect(1);
+        body.active=true;
+        (*this)(body.practice,body.inspect,body.inside,body.target,body.orbit,body.zoom,
+                body.view.p,body.view.yaw,body.view.pitch,body.view.fov,body.stride,body.moving,
+                body.crouch,body.reach,body.breath,body.blood,body.internal,body.effort,
+                body.lastPart,body.lastTissue,body.priority);
+        check(body.target>=0&&body.target<targetCount&&body.zoom>=.30f&&body.zoom<=1.4f);
+        check(body.lastPart>=-1&&body.lastPart<Parts&&body.lastTissue>=Air&&body.lastTissue<Tissues);
+        check(body.priority>=-1&&body.priority<=5&&body.view.fov>15&&body.view.fov<145);
+        for(float f:{body.blood,body.internal,body.breath,body.reach,body.crouch,body.moving,body.effort})
+            check(f>=0&&f<=1);
+        check(body.blood+body.internal<=1.001f);
+        for(auto& frame:body.pose)pose(frame);
+        if constexpr(reading)body.previous=body.pose;
+        int n=int(body.wounds.size());
+        scalar(n);check(n>=0&&n<=4000000);
+        if constexpr(reading){
+            int previous=-1;
+            while(n--){
+                int id;float loss;
+                (*this)(id,loss);
+                check(id>previous&&(id>>24)<Parts&&loss>0&&loss<=1);
+                auto tissue=sections()[id>>24].at(Human::site(id));
+                check(tissue!=Air);body.damage(id,tissue,loss);
+                previous=id;
+            }
+        }else for(auto [id,loss]:body.wounds)(*this)(id,loss);
+    }
     void life(World& w){
         auto& a=w.actions;
         auto& s=w.survival;
@@ -461,7 +534,9 @@ struct Archive {
         expect(itemCount);
         Stock cargo=s.inv.stock();
         stock(cargo);
-        if constexpr(reading)check(s.inv.put(cargo));
+        if constexpr(reading){
+            check(s.inv.stock().empty()&&Inventory::fits(cargo)&&appendStock(s.inv.carried,cargo));
+        }
         auto object=s.inv.hauled();
         bool hauling=bool(object);
         scalar(hauling);
@@ -472,6 +547,9 @@ struct Archive {
             (*this)(h.id,h.last,h.grip);
             pose(h.pose);
             check(h.id==object->id&&fabsf(h.grip)<object->length);
+        }
+        if(version>=15){
+            (*this)(a.quarter,a.estimates);check(a.quarter>=0&&a.quarter<4);
         }
         (*this)(a.held,bow.shots);
         uint8_t how=uint8_t(a.motion);
@@ -491,10 +569,19 @@ struct Archive {
             (*this)(sh.point,sh.velocity,kind,sh.time,sh.drag);
             specimen(sh.object);
             check(Archery::canShoot(*sh.object)&&sh.drag>0&&sh.drag<.1f);
-            check(kind<=uint8_t(w.arm.active?Impact::Arm:Impact::Basket)&&sh.time>=0&&sh.time<=8.1f);
+            check(kind<=uint8_t(w.body.active?Impact::Person:w.arm.active?Impact::Arm:Impact::Basket)&&sh.time>=0&&sh.time<=8.1f);
             check(simd_length(sh.point)<1000.f&&simd_length(sh.velocity)<500.f);
             sh.impact=Impact(kind);
+            if(sh.impact==Impact::Person){
+                (*this)(sh.part,sh.anchor,sh.axis);
+                check(sh.part>=0&&sh.part<anatomy::Parts&&!w.body.wounds.empty());
+                auto& f=w.body.pose[sh.part];
+                check(!simd_any(simd_abs(sh.anchor)>anatomy::sections()[sh.part].bounds+.008f));
+                check(fabsf(simd_length(sh.axis)-1)<.002f&&simd_distance(sh.point,f.point(sh.anchor))<.0001f);
+                check(simd_distance(sh.velocity,f.direction(sh.axis))<.0001f);
+            }
             if(sh.impact==Impact::Arm){
+                check(w.arm.active);
                 (*this)(sh.anchor,sh.axis);
                 check(!w.arm.cuts.empty()&&fabsf(sh.anchor.y)<.155f&&simd_length(sh.anchor.xz)<.066f);
                 check(fabsf(simd_length(sh.axis)-1)<.002f&&simd_distance(sh.point,w.arm.pose.point(sh.anchor))<.0001f);
@@ -505,10 +592,25 @@ struct Archive {
         woods(w);
         list(s.nodes,12000,[&](Resource& r){
             (*this)(r.p,r.tool,r.seed,r.dropped,r.axis);
-            stock(r.objects);
+            bool implicit=false;
+            if(generated){
+                auto k=size_t(&r-s.nodes.data());
+                if constexpr(!reading)implicit=s.untouched(k);
+                value(implicit);
+                value(r.posed);
+                if(r.posed){
+                    check(r.dropped&&!implicit);
+                    pose(r.settled);
+                }
+                if(implicit){
+                    check(s.untouched(k));
+                    for(auto& obj:r.objects)check(held.insert(obj->id).second);
+                }
+            }
+            if(!implicit)stock(r.objects);
             for(auto& obj:r.objects)check(obj->item==r.item());
             check(r.tool==Item::Count||r.tool==Item::Pick);
-            check(simd_length(r.p)<200&&simd_length(r.axis)<1.01f);
+            check(simd_length(r.p)<(generated?500:200)&&simd_length(r.axis)<1.01f);
         });
         auto plans=w.housing.plans();
         list(plans,100,[&](HousePlan& p){
@@ -529,7 +631,10 @@ struct Archive {
         auto step=[&](work::Step& s){
             auto op=uint8_t(s.op);
             scalar(op);s.op=work::Op(op);
-            for(auto* r:{&s.target,&s.tool})(*this)(r->kind,r->length,r->diameter,r->tolerance,r->sharp,r->from);
+            for(auto* r:{&s.target,&s.tool}){
+                (*this)(r->kind,r->length,r->diameter,r->tolerance,r->sharp,r->from);
+                if(version>=16)scalar(r->substance);
+            }
             (*this)(s.at,s.angles,s.grip,s.effort,s.goal,s.side,s.strands);
             check(s.op!=work::Op::Include);
         };
@@ -586,7 +691,7 @@ struct Archive {
     }
     void pockets(World& w){
         // Earlier v12 landscapes end immediately after motion.
-        if constexpr(reading)if(cursor+sizeof(int)==src.size())return;
+        if constexpr(reading)if(version<15&&cursor+sizeof(int)==src.size())return;
         expect(0x534c4f54);
         auto& inv=w.survival.inv;
         if constexpr(!reading){
@@ -600,6 +705,23 @@ struct Archive {
                 copy.sync(stock,hauled);
                 check(copy.slots==p.slots);
             }
+            bool basket=&p!=&inv.pockets;
+            if(version<15)return;
+            if constexpr(!reading)check(p.packing.reconcile(stock,basket));
+            auto& pack=p.packing;
+            if constexpr(reading){
+                pack=PackingLayout::emptyFor(stock,basket);
+                for(size_t i=0;i<stock.size();i++){
+                    uint64_t id=0;int at=0,turn=0;
+                    (*this)(id,at,turn);
+                    auto found=std::find_if(stock.begin(),stock.end(),[&](auto& a){return a->id==id;});
+                    check(found!=stock.end()&&!pack.find(id)&&turn>=0&&turn<=3&&(!basket||at>=0));
+                    auto& a=**found;
+                    if(!basket)check((at==PackingLayout::worn)==(a.item==Item::Pack));
+                    PackingLayout::Entry row{id,at,turn,PackingLayout::project(a,turn),a.item};
+                    check(pack.fits(row));pack.entries.push_back(std::move(row));
+                }
+            }else for(auto& row:pack.entries)(*this)(row.id,row.at,row.turn);
         };
         layout(inv.pockets,inv.stock(),inv.hauled());
         std::unordered_set<uint64_t> seen;
@@ -609,6 +731,49 @@ struct Archive {
         }
         for(auto& b:w.storage.baskets)layout(b.pockets,b.contents);
     }
+    // Old layouts had unlimited pages. Spill only objects which cannot
+    // physically fit, preserving their identities, order and material.
+    void migratePacks(World& w,Eye eye){
+        auto& s=w.survival;
+        auto& bag=s.inv;
+        auto restore=[&](Pockets& p,Stock& stock,V3 at,bool basket){
+            auto pack=PackingLayout::emptyFor(stock,basket);
+            Stock keep,excess;
+            for(auto& a:stock)(pack.place(*a,basket)?keep:excess).push_back(a);
+            stock=std::move(keep);p.packing=std::move(pack);
+            for(auto& a:excess)check(s.drop(at,a)>=0);
+        };
+        restore(bag.pockets,bag.carried,eye.p,false);
+        bag.arrange();
+        for(auto& b:w.storage.baskets){
+            restore(b.pockets,b.contents,b.p,true);
+            b.pockets.sync(b.contents);
+        }
+        check(w.storage.restore(w));
+        s.restore(w);
+    }
+    void projects(Industry& shop){
+        if(version<16)return;
+        expect(0x464f5247);
+        auto& h=shop.hearth;auto& c=shop.cart;
+        auto site=[&](auto& s){
+            (*this)(s.p,s.yaw);
+            check(simd_length(s.p)<1.e6f);
+            stock(s.parts,s.bill.size());
+            for(size_t i=0;i<s.parts.size();i++)check(s.accepts(i,*s.parts[i]));
+        };
+        site(h);site(c);
+        (*this)(shop.cooling,h.fuel,h.exhaust,h.heat,h.air,h.soak,h.elapsed,h.lit,c.hitched,c.spin[0],c.spin[1]);
+        check(shop.cooling>=0&&shop.cooling<1&&h.fuel>=0&&h.fuel<100000000&&h.exhaust>=0&&h.exhaust<1000000000000LL);
+        check(h.heat>=20&&h.heat<=1310&&h.air>=0&&h.air<=1&&h.soak>=0&&h.soak<=3&&h.elapsed>=0&&h.elapsed<.05f);
+        stock(h.charge,128);stock(c.cargo,64);
+        check(h.complete()||(!h.lit&&!h.fuel&&h.charge.empty()));
+        check(c.complete()||(!c.hitched&&c.cargo.empty()));
+        check(stockMilligrams(c.cargo)<=1000LL*c.limit());
+        if(h.reheating())check(h.charge.size()==1);
+        else for(auto& obj:h.charge)check(obj->matter.ore>0);
+        for(auto id:parents)check(!held.contains(id));
+    }
     void homesite(Home& home){
         // Only marked sites extend a landscape. Older files end after
         // motion or pockets, and both still load with an unmarked site.
@@ -617,7 +782,7 @@ struct Archive {
         expect(0x484f4d45);
         auto& p=home.site;
         (*this)(p.center,p.angle,home.front,home.angle,home.speed,home.turns);
-        check(home.front>=0&&home.front<4&&fabsf(p.center.x)<=17.75f&&p.center.y>=-1.45f&&p.center.y<=21.75f);
+        check(home.front>=0&&home.front<4&&(generated?WorldSpec::inside(p.center):(fabsf(p.center.x)<=17.75f&&p.center.y>=-1.45f&&p.center.y<=21.75f)));
         check(home.angle>=0&&home.angle<tau&&home.speed>=0&&home.speed<100&&home.turns>=0);
         stock(home.spindle,7);stock(home.feed,8);stock(home.supplies,128);
         check(home.spindle.size()==7&&home.feed.size()%2==0);
@@ -630,18 +795,46 @@ struct Archive {
         for(auto& a:home.supplies)check(houseFits(HousePart::Deck,*a));
         for(auto id:parents)check(!held.contains(id));
     }
+    void water(World& w){
+        auto& f=w.water;
+        if constexpr(reading)f.banks(w.bed);
+        expect(0x464c4f57);
+        (*this)(f.remainder,f.initial,f.incoming,f.outgoing);
+        check(f.initial>=0&&f.incoming>=0&&f.outgoing>=0&&std::abs(f.remainder)<WaterSystem::tick+.000001);
+        for(int i=0;i<WaterSystem::count;i++){
+            auto& c=f.cells[i];(*this)(c.depth,c.qx,c.qz);
+            check(c.depth>=0&&c.depth<1000&&std::max(fabsf(c.qx),fabsf(c.qz))<5000);
+            check((i%WaterSystem::n!=WaterSystem::n-1||!c.qx)&&(i<WaterSystem::count-WaterSystem::n||!c.qz));
+        }
+        if constexpr(reading)f.refresh();
+        check(f.conserved());
+    }
     void scene(World& w,Eye& eye,float& clock){
+        generated=bool(w.terrain);
+        if(generated){
+            expect(generatedMagic);expect(WorldSpec::revision);
+            auto seed=w.terrain->seed;scalar(seed);check(seed==w.terrain->seed);
+        }
         expect(0x5357424d); // SWBM
-        if constexpr(!reading)if(w.arm.active)version=14;
+        if constexpr(!reading)if(w.arm.active&&version<15)version=14;
         scalar(version);
-        check(version==12||version==13||version==14);
+        check(version>=12&&version<=17);
         expect(int(lroundf(WoodGrid{}.pitch*1.e6f)));
         expect(int(lroundf(mineral::pitch*1.e6f)));
         expect(w.scene);expect(w.island);expect(int(w.style));expect(w.study);
         (*this)(eye.p,eye.yaw,eye.pitch,eye.fov,clock);
         check(simd_length(eye.p)<500&&fabsf(eye.pitch)<=1.58f&&eye.fov>15&&eye.fov<145&&clock>=0);
-        if(version==14)forearm(w.arm);
-        soil(w);minerals(w);meadow(w);life(w);motion(w);pockets(w);homesite(w.home);
+        if(version>=15)value(w.arm.active);
+        if(version==14||w.arm.active)forearm(w.arm);
+        // Optional BODY record before the soil count. The tag is larger
+        // than either world's maximum possible number of modified sites.
+        if constexpr(reading){
+            int tag=0;
+            if(cursor+sizeof(tag)<=src.size())std::memcpy(&tag,src.data()+cursor,sizeof(tag));
+            if(tag==0x424f4459){check(!w.arm.active);human(w.body);}
+        }else if(w.body.active)human(w.body);
+        soil(w);if(generated)water(w);minerals(w);meadow(w);life(w);motion(w);pockets(w);projects(w.industry);homesite(w.home);
+        if constexpr(reading)if(version<15)migratePacks(w,eye);
         expect(0x53574245);
         if constexpr(reading)check(cursor==src.size());
     }

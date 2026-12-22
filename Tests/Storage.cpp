@@ -159,7 +159,11 @@ static void transfers(World& w) {
         }
         if (inv.has(I::Stone)) break;
         int id=s.nearest(eye.p,I::Stone,I::Pick);
-        assert(s.active(id)&&s.harvest(id,s.approach(w,id),I::Pick));
+        assert(s.active(id));
+        if(validItem(s.nodes[id].tool))assert(!s.harvest(id,s.approach(w,id),I::Pick));
+        // Isolate transfer capacity from the impact simulation tested in Field.
+        s.nodes[id].tool=I::Count;
+        assert(s.harvest(id,s.approach(w,id)));
     }
     assert(b.count(I::Stone)==deposits&&b.grams()<=Storage::capacity);
     assert(inv.find(I::Stone)->grams>Storage::capacity-b.grams());

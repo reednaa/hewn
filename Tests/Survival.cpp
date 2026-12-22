@@ -315,7 +315,9 @@ static void progression(const World& w,Survival s) {
     int outcrop=-1;
     for (int i=0;i<int(s.nodes.size());++i) if (s.nodes[i].tool==I::Pick) {outcrop=i;break;}
     assert(outcrop>=0&&!s.harvest(outcrop,s.approach(w,outcrop),I::Axe));
-    gather(outcrop,I::Pick);
+    assert(!s.harvest(outcrop,s.approach(w,outcrop),I::Pick));
+    s.nodes[outcrop].tool=I::Count;
+    gather(outcrop);
     assert(milligrams(s)==mass);
     Stock built;
     for (auto part:{HousePart::Deck,HousePart::Door,HousePart::Wall,HousePart::Window,

@@ -3,6 +3,9 @@
 #include "Landscape.hpp"
 #include "Tessellation.hpp"
 #include <thread>
+#include <deque>
+#include <unordered_map>
+#include <set>
 
 namespace sw {
 struct Bed:Layout {
@@ -21,17 +24,105 @@ struct Bed:Layout {
         float share=0, shift=0;
     };
     std::vector<Junction> joints;
-    std::vector<Rim> rims;
-    std::vector<Column> cells;
+    mutable std::vector<Rim> rims;
+    // Stable references while a neighbouring interval is activated during settling.
+    mutable std::deque<Column> cells;
     // Immutable XZ addresses stay hot without pulling nine columns of
     // inventory and provenance into the cache for every contact query.
     std::vector<V2> sites;
     // Offset and depth removed, for plants and embedded stones on this cell.
-    std::vector<V2> supports;
+    mutable std::vector<V2> supports;
     std::array<Patch,across*down> patches{};
     std::vector<int> active,processing;
-    std::vector<uint8_t> queued;
+    mutable std::vector<uint8_t> queued;
     int revision=0;
+    // An untouched cell is implicit. Its integer site is permanent. Dense
+    // indices are local handles only and are never serialized in a seeded world.
+    std::shared_ptr<const WorldGenerator> terrain;
+    mutable std::unordered_map<int,int> addresses;
+    std::set<int> modified;
+    std::vector<int> changes;
+    static constexpr int wide=WorldSpec::columns/tile;
+    std::vector<int> stamps;
+    void open(std::shared_ptr<const WorldGenerator> g){
+        terrain=std::move(g);revision=1;
+        addresses.reserve(65536);
+        stamps.resize(wide*wide);
+    }
+    bool contains(V2 p)const{return terrain?WorldSpec::inside(p):inside(p);}
+    static int patchOf(int source){
+        return (source%WorldSpec::columns)/tile+(source/WorldSpec::columns)/tile*wide;
+    }
+    static int adjacent(int source,int edge){
+        int i=WorldSpec::x(source),j=WorldSpec::z(source);
+        int side=(j&1)?1:-1;
+        static constexpr int dx[]={-1,0,0,1,0,0},dz[]={0,1,1,0,-1,-1};
+        i+=dx[edge]+((side>0?(edge==2||edge==4):(edge==1||edge==5))?side:0);
+        j+=dz[edge];
+        if(i< -WorldSpec::columns/2||j< -WorldSpec::columns/2||
+           i>=WorldSpec::columns/2||j>=WorldSpec::columns/2)return -1;
+        return WorldSpec::key(i,j);
+    }
+    int activate(int source)const{
+        if(source<0)return -1;
+        auto [it,added]=addresses.try_emplace(source,int(cells.size()));
+        if(!added)return it->second;
+        int id=it->second;
+        auto& c=cells.emplace_back();
+        c.site=WorldSpec::centre(source);
+        c.base=terrain->height(c.site);c.area=pitch*pitch;c.source=source;
+        c.moisture=terrain->moisture(c.site,c.base);
+        c.skin=c.base<terrain->level(c.site)+.55f?Sand:Loam;
+        if(terrain->stratum(c.site,c.base)>.8f)c.skin=Gravel;
+        c.color=terrain->tint(c.site,c.base);
+        c.top=c.units(.052f+.137f*terrain->field(c.site*.52f,65));
+        c.subsoil=c.units(.95f);c.initial=c.volume();
+        c.count=6;c.start=int(rims.size());
+        int x=WorldSpec::x(source),z=WorldSpec::z(source);
+        voronoi::Footprint f(z);
+        for(int k=0;k<6;k++){
+            V2 p=(V2{float(x),float(z)}+f.rim[k])*pitch;
+            rims.push_back({p,terrain->height(p),-1});
+        }
+        supports.push_back({});queued.push_back(0);
+        return id;
+    }
+    // Connect only the patch undergoing work, including its one-ring halo.
+    void connect(int id){
+        auto& c=cells[id];
+        for(int k=0;k<6;k++){
+            int slot=c.start+(k+1)%6;
+            if(rims[slot].other<0){
+                int other=activate(adjacent(c.source,k));
+                rims[slot].other=other;
+            }
+        }
+    }
+    float offsetAt(int source)const{
+        auto i=addresses.find(source);
+        return i==addresses.end()?0.f:cells[i->second].offset();
+    }
+    float ground(V2 p)const{
+        if(!terrain)return sample(at(p),p);
+        if(!WorldSpec::inside(p))return terrain->height(p);
+        int source=WorldSpec::siteAt(p);
+        auto found=addresses.find(source);
+        if(found!=addresses.end())return sample(found->second,p);
+        // Same fan as an active cap, evaluated without materialising it.
+        int i=WorldSpec::x(source),j=WorldSpec::z(source);
+        V2 center=WorldSpec::centre(source),q=p-center;
+        float h=terrain->height(center);
+        voronoi::Footprint f(j);
+        V2 a=(V2{float(i),float(j)}+f.rim[5])*pitch;
+        for(auto v:f.rim){
+            V2 b=(V2{float(i),float(j)}+v)*pitch;
+            float det=cross2(a-center,b-center),u=cross2(q,b-center),w=cross2(a-center,q);
+            if(std::max(u,w)<=-.00011f*det&&std::min(u/det,w/det)>=-.0001f)
+                return h+u/det*(terrain->height(a)-h)+w/det*(terrain->height(b)-h);
+            a=b;
+        }
+        return h;
+    }
     // Static row assignment and deterministic concatenation keep material
     // addresses and polygon order independent of thread scheduling.
     template<class F> static void parallel(int size,F task){
@@ -187,6 +278,7 @@ struct Bed:Layout {
 #endif
     }
     int at(V2 p)const{
+        if(terrain)return contains(p)?activate(WorldSpec::siteAt(p)):-1;
         if(!inside(p))return -1;
         int i=std::min(int((p.x-x0)*perMetre),cols-1),j=std::min(int((p.y-z0)*perMetre),rows-1);
         int best=index(i,j);
@@ -310,6 +402,7 @@ struct Bed:Layout {
         patches[patch].dirty=true;
     }
     void updateMeshes(){
+        if(terrain){if(!pending.empty()){++revision;pending.clear();}return;}
         if(pending.empty())return;
         for(int n:pending)refreshPatch(n);
         pending.clear();
@@ -321,6 +414,22 @@ struct Bed:Layout {
         active.push_back(id);
     }
     void touch(int id){
+        if(terrain){
+            connect(id);
+            auto& c=cells[id];
+            modified.insert(c.source);
+            changes.push_back(c.source);
+            supports[id]={std::min(0.f,c.offset()),c.metres(c.initial-c.top-c.subsoil)};
+            auto dirty=[&](int n){
+                if(n<0)return;
+                int patch=patchOf(cells[n].source);
+                if(stamps[patch]!=revision+1){stamps[patch]=revision+1;pending.push_back(patch);}
+                wake(n);
+            };
+            dirty(id);
+            for(int k=0;k<6;k++)dirty(rims[c.start+k].other);
+            return;
+        }
         int x=id%cols,y=id/cols;
         mark(block(x,y));
         wake(id);
@@ -338,7 +447,17 @@ struct Bed:Layout {
                 if(index(x+dx,y+dy)>=0)mark(block(x+dx,y+dy));
     }
     template<class F>
-    void nearby(V2 point,float radius,F visit){
+    void nearby(V2 point,float radius,F visit)const{
+        if(terrain){
+            int x=int(floorf(point.x*perMetre)),z=int(floorf(point.y*perMetre));
+            int s=2+int(radius*perMetre),lim=WorldSpec::columns/2;
+            for(int j=std::max(z-s,-lim);j<=std::min(z+s,lim-1);j++)
+                for(int i=std::max(x-s,-lim);i<=std::min(x+s,lim-1);i++){
+                    int id=activate(WorldSpec::key(i,j));
+                    if(!cells[id].fixed)visit(id,cells[id]);
+                }
+            return;
+        }
         int x=int((point.x-x0)*perMetre),y=int((point.y-z0)*perMetre);
         int span=1+int(radius*perMetre);
         for(int j=std::max(0,y-span);j<=std::min(rows-1,y+span);j++)
@@ -373,6 +492,14 @@ struct Bed:Layout {
     int receivingCell(V2 p)const{
         int id=at(p);
         if(id<0||!cells[id].fixed)return id;
+        if(terrain){
+            int best=-1;float dist=INFINITY;
+            nearby(p,1.25f,[&](int n,const Column& c){
+                float q=simd_distance_squared(c.site,p);
+                if(q<dist){dist=q;best=n;}
+            });
+            return best;
+        }
         // A clod that hits a protected root comes to rest at its nearest
         // free perimeter. Only material leaving the rectangle crosses out.
         int i=id%cols,j=id/cols,best=-1;
@@ -428,6 +555,7 @@ struct Bed:Layout {
         processing.swap(active);
         for(int id:processing)queued[id]=0;
         for(int id:processing){
+            if(terrain)connect(id);
             Column& a=cells[id];
             float limit=a.repose(),loss=.0016f;
             int downhill=-1;
@@ -469,7 +597,11 @@ struct Bed:Layout {
             return a.start<b.start;
         });
         size_t j=0;
-        for(const auto& c:cells){
+        std::vector<const Column*> order;
+        if(terrain)for(int source:modified)order.push_back(&cells[addresses.at(source)]);
+        size_t n=0;
+        while(n<(terrain?order.size():cells.size())){
+            const auto& c=terrain?*order[n]:cells[n];++n;
             Units top=c.top,subsoil=c.subsoil;
             while(j<parts.size()&&parts[j].source==c.source){
                 const auto& p=parts[j++];

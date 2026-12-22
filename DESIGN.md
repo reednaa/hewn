@@ -121,6 +121,17 @@ make a place worth exploring before anyone arrives. There are no houses, roads,
 ruins or existing industries to inherit. People build civilisation from what
 they find.
 
+Choose the nearest safe walkable land around the origin with a view of the
+surroundings. Check headroom, dry footing and a way forward. Leave resources
+where the landscape put them. A start can be isolated. It can take a real
+journey to find the right stone, a long enough fibre or a suitable branch.
+
+A player can set a piece down freely, seat it in the earth or bind it to
+another piece. Shape, ground contact and the strength of the joint decide
+what stays up. A gap in a wall lets water through. Pressure on its timbers
+can break the weakest connection. A living river can change the value of
+a crossing, a dry bank or a protected workshop.
+
 A home is one of the first lasting changes a player can make. Choose a site,
 prepare the ground, bring materials, make supports, span openings and put a roof
 over a dry space. A lean-to can shelter one person while they work on a house.

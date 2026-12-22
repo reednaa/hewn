@@ -21,6 +21,14 @@ struct Options {
     float start=0,end=1;
     int look=3,inspect=0,island=1,aa=6;
     bool loop=false, study=false,cull=true,hud=false,tools=false;
+    bool generated=false,explicitWorld=false;
+    uint64_t worldSeed=0;
+    static uint64_t parseSeed(const std::string& text){
+        if(text.empty()||text.size()>20||text.find_first_not_of("0123456789")!=std::string::npos)
+            throw std::runtime_error("A seed needs up to 20 decimal digits");
+        return std::stoull(text);
+    }
+    static uint64_t randomSeed(){uint64_t seed;arc4random_buf(&seed,sizeof(seed));return seed;}
     V3 sun{};
     std::string output, raw, shot="walk", report, resume, save;
     std::filesystem::path saveRoot="Saves", previousSaveRoot;
@@ -35,6 +43,7 @@ struct Options {
         return previous;
     }
     Options(int argc,char** argv){
+        bool explicitFPS=false;
         for(int i=1;i<argc;i++){
             std::string a=argv[i];
             auto next=[&]()->const char*{
@@ -67,7 +76,15 @@ struct Options {
                     throw std::runtime_error("Use --sun x,y,z");
                 sun=unit(V3{x,y,z});
             }else if(a=="--shot")shot=next();
-            else if(a=="--scene")scene=atoi(next());
+            else if(a=="--scene"){scene=atoi(next());explicitWorld=true;generated=false;}
+            else if(a=="--seed"){worldSeed=parseSeed(next());generated=true;explicitWorld=true;}
+            else if(a=="--world-mode"){
+                std::string kind=next();
+                if(kind!="generated"&&kind!="classic")throw std::runtime_error("Choose generated or classic");
+                generated=kind=="generated";explicitWorld=true;
+            }else if(a=="--world-size"){
+                if(std::string(next())!="240")throw std::runtime_error("This build supports 240 metres");
+            }
             else if(a=="--look")look=atoi(next());
             else if(a=="--inspect")inspect=atoi(next());
             else if(a=="--island")island=atoi(next());
@@ -75,7 +92,7 @@ struct Options {
             else if(a=="--time")start=atof(next());
             else if(a=="--end")end=atof(next());
             else if(a=="--frames")frames=atoi(next());
-            else if(a=="--fps")fps=atoi(next());
+            else if(a=="--fps"){fps=atoi(next());explicitFPS=true;}
             else if(a=="--png")output=next();
             else if(a=="--raw")raw=next();
             else if(a=="--resume")resume=next();
@@ -91,10 +108,14 @@ struct Options {
             else if(a=="--no-cull")cull=false;
             else throw std::runtime_error("Unrecognised option "+a);
         }
+        if(liveTest&&!explicitFPS)fps=60;
         if(scene<0||scene>2||look<0||look>3||inspect<0||inspect>3||style<0||style>3||fps<1||fps>240||frames<0||benchmark<0||liveTest<0)
             throw std::runtime_error("Invalid scene, style or timing");
         // Film captures and explicitly sized window benchmarks retain
         // their old defaults. In play, spend the same samples on real pixels.
+        if(!explicitWorld&&nativeWindow()&&!study&&!tools&&!liveTest&&!loop&&resume.empty()&&shot=="walk"){
+            generated=true;worldSeed=randomSeed();
+        }
         if(nativeWindow()&&!explicitAA)aa=Renderer::MSAA;
         if(!nativeWindow()&&!explicitZoom)display.zoom=100;
     }
@@ -133,6 +154,26 @@ struct Session {
     float time=0;
     Times times;
     PlaySlots slots;
+    std::filesystem::path valleyFile;
+    std::filesystem::path worlds()const{return options.saveRoot/"Worlds";}
+    std::filesystem::path newFile(uint64_t seed)const{
+        std::string stem=(options.tools?"tools-":"valley-")+std::to_string(seed);
+        for(int i=1;;++i){
+            auto path=worlds()/(stem+(i==1?"":"-"+std::to_string(i))+".hewn");
+            if(path!=valleyFile&&!std::filesystem::exists(path))return path;
+        }
+    }
+    std::filesystem::path latest()const{
+        std::filesystem::path result;
+        if(std::filesystem::exists(worlds()))
+            for(auto& entry:std::filesystem::directory_iterator(worlds())){
+                auto p=entry.path();
+                if(!entry.is_regular_file()||p.extension()!=".hewn"||!p.filename().string().starts_with("valley-"))continue;
+                if(result.empty()||entry.last_write_time()>std::filesystem::last_write_time(result))result=p;
+            }
+        if(result.empty())throw std::runtime_error("No saved valley yet");
+        return result;
+    }
     work::Book library=work::starters();
     std::filesystem::path libraryPath()const{return options.saveRoot/"Library.hewnrecipes";}
     bool libraryReadable=true;
@@ -145,12 +186,25 @@ struct Session {
     explicit Session(Options args):options(args){
         if(!options.nativeWindow())
             renderer.configure(args.width,args.height,args.aa,args.display);
+        if(options.shot=="body"||options.shot=="anatomy"||options.shot=="bodyhit"||options.shot=="bodyview"){
+            if(options.study||options.scene!=0)throw std::runtime_error("Use the cove for body practice");
+            for(int i=1;i<int(std::size(playModes));i++)if(playModes[i].human())slots.mode=i;
+        }
         if(options.shot=="arm"||options.shot=="armhit"){
             if(options.study||options.scene!=0)throw std::runtime_error("Use the cove for the arm practice");
             for(int i=1;i<int(std::size(playModes));i++)if(playModes[i].arm())slots.mode=i;
         }
-        if(options.resume.empty())load(options.scene,{},slots.mode);
+        if(options.resume.empty())load(options.generated?3:options.scene,{},slots.mode);
         else load(options.scene,archive::load(options.resume));
+        if(world.body.practice&&options.resume.empty()){
+            world.body.inside=options.shot=="anatomy";
+            if(options.shot=="bodyview"){world.body.inspect=false;player.pitch=-1.24f;}
+            if(options.shot=="bodyhit"){
+                world.body.target=20;
+                if(!world.actions.bow.incoming(world))throw std::runtime_error("Could not stage a body shot");
+            }
+            for(int i=0;i<22;i++)world.step(player,1./120.);
+        }
         if(options.shot=="armhit"&&options.resume.empty()){
             if(!world.actions.bow.incoming(world))throw std::runtime_error("Could not stage an arrow");
             for(int i=0;i<18;i++)world.step(player,1./120.);
@@ -165,13 +219,19 @@ struct Session {
     void load(int scene,const archive::Bytes& data={},int start=0,int destination=-1){
         double begin=seconds();
         auto next=std::make_unique<World>();
-        next->scene=scene;
+        uint64_t seed=options.worldSeed;
+        if(!data.empty()&&archive::worldSeed(data,seed))scene=3;
+        if(scene==3){
+            if(start||destination>0)throw std::runtime_error("Open a valley in survival");
+            next->generate(seed);
+        }
+        next->scene=scene==3?0:scene;
         next->study=options.study;
         next->island=options.island;
         next->style=BedStyle(options.style);
         {
-            MetalBed caps(renderer.queue,next->style);
-            next->build(&caps);
+            if(next->terrain)next->build();
+            else{MetalBed caps(renderer.queue,next->style);next->build(&caps);}
         }
         if(options.sun.y>0)next->sun=options.sun;
         auto position=start?practiceStart(*next,start):next->camera(0);
@@ -184,6 +244,11 @@ struct Session {
                 throw std::runtime_error("Open this save in the tools sandbox");
         }
         options.scene=scene;
+        options.generated=scene==3;
+        if(options.generated){
+            options.worldSeed=seed;
+            if(valleyFile.empty())valleyFile=newFile(seed);
+        }
         world=std::move(*next);
         time=clock;
         player=position;
@@ -194,6 +259,12 @@ struct Session {
         ui={};ui.bench.book=&library;walker={};
         ui.survival=(destination<0?slots.mode:destination)==0&&!options.tools&&!options.study;
         ui.axePractice=scene==0&&playModes[destination<0?slots.mode:destination].workshop();
+        if(ui.survival&&options.nativeWindow()&&!options.liveTest&&!options.loop&&!world.body.active&&!world.arm.active)
+            world.body.start(player,false);
+        if(world.body.active){
+            walker.stride=world.body.stride;
+            walker.crouch=world.body.crouch;
+        }
         if(start&&ui.axePractice)ui.show(world);
         auto size=renderer.frame.size;
         std::string output=size.width?std::to_string(size.width)+"x"+std::to_string(size.height):"native window";
@@ -203,18 +274,45 @@ struct Session {
               double(renderer.device.currentAllocatedSize)/1048576.);
     }
     std::filesystem::path file()const{
+        if(world.terrain)return valleyFile;
         std::string prefix=options.study?"study":options.tools?"tools":slots.prefix();
-        return options.saveRoot/"v12"/(prefix+"-"+std::to_string(options.scene)+".hewn");
+        return options.saveRoot/"v17"/(prefix+"-"+std::to_string(options.scene)+".hewn");
     }
     void changeWorld(int mode,int scene){
         try{
             slots.select(mode,scene,world,player,time,[&](int id,const archive::Bytes& data,int start){
                 load(id,data,start,mode);
             });
-            const char* names[]={"Sea arch","Amber river","Twilight tarn"};
+            const char* names[]={"Sea arch","Amber river","Twilight tarn","Generated valley"};
             if(mode&&scene==0)world.actions.flash(playModes[mode].hint,7.f);
             else world.actions.flash(names[scene]);
         }catch(const std::exception& e){world.actions.flash(e.what());}
+    }
+    // Keep the previous landscape reachable. Opening a second valley saves
+    // the one in play before replacing its slot. Never overwrite the file
+    // being read or overwrite an older game when reusing a seed.
+    void valley(uint64_t seed,std::filesystem::path path={}){
+        auto& group=slots.groups[0];
+        auto oldSeed=options.worldSeed;
+        auto oldFile=valleyFile;
+        int from=world.terrain?3:world.scene;
+        auto& active=slots.groups.at(slots.mode);
+        auto bytes=path.empty()?archive::Bytes{}:archive::load(path);
+        if(!path.empty()&&!archive::worldSeed(bytes,seed))throw std::runtime_error("Select a generated world save");
+        auto snapshot=archive::capture(world,player,time);
+        auto& previous=from==3?snapshot:group.scenes[3];
+        if(!previous.empty()&&!oldFile.empty()&&path!=oldFile)archive::store(oldFile,previous);
+        valleyFile=path.empty()?newFile(seed):path;
+        options.worldSeed=seed;
+        try{load(3,bytes,0,0);}
+        catch(...){valleyFile=oldFile;options.worldSeed=oldSeed;throw;}
+        if(from!=3){
+            active.lastScene=from;
+            active.scenes[from]=std::move(snapshot);
+        }
+        archive::Bytes{}.swap(group.scenes[3]);
+        group.lastScene=3;slots.mode=0;
+        world.actions.flash("Valley  "+std::to_string(seed));
     }
     void switchTo(int scene){
         if(scene!=options.scene)changeWorld(slots.mode,scene);
@@ -227,7 +325,9 @@ struct Session {
     }
     void restore(){
         try{
-            load(options.scene,archive::load(options.forReading(file())));
+            auto path=world.terrain?file():options.forReading(file());
+            for(auto version:{"v16","v15","v12"})if(!world.terrain&&!std::filesystem::exists(path))path=options.forReading(options.saveRoot/version/file().filename());
+            load(options.scene,archive::load(path));
             world.actions.flash("Landscape restored");
         }catch(const std::exception& e){world.actions.flash(e.what());}
     }
@@ -285,13 +385,25 @@ struct Session {
             eye=world.camera(.53f);eye.pitch=-1.47f;
             return eye;
         }
-        if(shot=="walk"||shot=="workshop")return eye;
+        if((shot=="walk"&&!world.terrain)||shot=="workshop"||shot=="daypack"||shot=="projects"||shot=="shape")return eye;
+        if(world.body.practice)return player;
         if(shot=="player"||shot=="arrival"||shot=="arm"||shot=="armhit")return player;
         if(shot=="macro"){
             float z=3.41f,x=world.path(z);
             eye.p=V3{x,world.height(x,z)+.55f,z};
             eye.pitch=-.93f;
             return eye;
+        }
+        if(world.terrain){
+            Eye e=world.spawn;
+            if(shot=="spin")e.yaw+=tau*t;
+            if(shot=="ground")e.pitch=-1.06f;
+            if(shot=="walk"){
+                auto dir=e.forward().xz;
+                auto p=e.p.xz+dir*(t*2.9f);
+                e.p=up(p,world.floor(p)+1.58f);
+            }
+            return e;
         }
         if(shot=="ground"){eye=world.camera(.92f);eye.pitch=-1.06f;return eye;}
         if(shot=="back"){eye=world.camera(1);eye.yaw+=pi;eye.pitch=.16f;return eye;}
@@ -301,6 +413,11 @@ struct Session {
     }
     Eye animate(float t,float dt){
         const auto& shot=options.shot;
+        if(shot=="idle"){
+            walker.advance(world,player,V2{},false,false,dt);
+            world.step(player,dt);
+            return player;
+        }
         if(Exhibit::has(shot))return exhibit.animate(world,shot,t,dt);
         if(shot=="mow"||shot=="mowside"){
             float f=smooth(.085f,.708f,t);
@@ -390,6 +507,12 @@ struct Session {
             auto eye=opt.shot=="sunlight"||looks?viewSun(i):animate(t,(i<0||(i==0&&!opt.resume.empty()))?0.f:1.f/opt.fps);
             if(i==frames-1&&!opt.save.empty())archive::store(opt.save,archive::capture(world,eye,time));
             ui.locked=opt.shot!="arrival";
+            if((opt.shot=="daypack"||opt.shot=="projects"||opt.shot=="shape")&&!ui.open){
+                FieldRun route(world);route.start();world.actions.notice=0;
+                ui.show(world);ui.select(world,world.survival.inv.find(Item::Stone)->id);
+                if(opt.shot=="shape")ui.newWork(world,ui.selected(world));
+                if(opt.shot=="projects")ui.projects=true;
+            }
             if(opt.shot=="workshop"&&!ui.open){
                 FieldRun f(world);f.start();f.craft(Item::Stone);f.craft(Item::Cord);
                 world.actions.notice=0;
@@ -399,7 +522,7 @@ struct Session {
             }
             if(opt.shot=="pack"||opt.shot=="craft"){
                 ui.show(world);
-                if(opt.shot=="craft"){ui.bench.key="field.Axe@1";ui.library(world);}
+                if(opt.shot=="craft"){ui.bench.key="field.hatchet@1";ui.library(world);}
             }
             if(opt.shot=="specimen"||opt.shot=="select"||opt.shot=="inspectbow"||opt.shot=="store"){
                 ui.show(world,opt.shot=="store"?0:-1);

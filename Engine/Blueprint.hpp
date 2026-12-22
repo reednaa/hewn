@@ -14,12 +14,17 @@ struct Role {
     float length=0,diameter=0,tolerance=.35f;
     bool sharp=false;
     int from=-1;
+    // Zero is an unconstrained model from a sketch or older journal.
+    int substance=0;
+    static int match(const Artifact& a){
+        return a.item==Item::Stone?1+int(cells::kind(a)):0;
+    }
     bool fits(const Artifact& a)const{
         auto within=[&](float want,float have){return !want||fabsf(want-have)<=want*tolerance+.0001f;};
         return (kind==a.item||((kind==Item::Stick||kind==Item::Log)&&material(a).kind==Substance::Wood))
-            &&within(length,a.length)&&within(diameter,a.diameter)&&(!sharp||measure(a).sharp());
+            &&(!substance||substance==match(a))&&within(length,a.length)&&within(diameter,a.diameter)&&(!sharp||measure(a).sharp());
     }
-    static Role observed(const Artifact& a){return {a.item,a.length,a.diameter,.45f};}
+    static Role observed(const Artifact& a){return {a.item,a.length,a.diameter,.45f,false,-1,match(a)};}
 };
 struct Step {
     Op op=Op::Strike;
@@ -34,7 +39,7 @@ struct Step {
     bool valid(int i)const{
         auto role=[&](const Role& r){
             return validItem(r.kind)&&r.length>=0&&r.length<=30&&r.diameter>=0&&r.diameter<=5&&
-                r.tolerance>=0&&r.tolerance<=2&&r.from>=-1&&r.from<i;
+                r.substance>=0&&r.substance<=int(cells::Kind::Mixed)+1&&r.tolerance>=0&&r.tolerance<=2&&r.from>=-1&&r.from<i;
         };
         auto vector=[](V3 v){return simd_all(simd_abs(v)<=100.f);};
         return strands>=2&&strands<=40&&op<Op::Count&&role(target)&&role(tool)&&vector(at)&&vector(angles)&&vector(grip)&&
@@ -122,8 +127,8 @@ inline Book starters(){
     }
     add("stake","Sharpened stake",passes);
     Step lash{Op::Bind,{Item::Stick},{Item::Stone}};
-    lash.tool.sharp=true;lash.at={.02f,.27f,0};lash.angles.z=-pi*.5f;lash.grip=-Y*.19f;
-    add("hatchet","Single edge hatchet",{lash});
+    lash.tool.sharp=false;lash.at={.02f,.27f,0};lash.angles.z=-pi*.5f;lash.grip=-Y*.19f;
+    add("hatchet","Bind a stone to a handle",{lash});
     std::vector<Step> roof;
     for(int k=0;k<12;k++){
         int side=(k%2)?1:-1;

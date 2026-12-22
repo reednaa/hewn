@@ -78,6 +78,7 @@ struct Result {
 struct CrackFront {
     WoodSplit split;
     struct Fibre {
+        V3 offset{};
         float strength=0,sideWork=0;
         bool live=false;
     };
@@ -310,7 +311,7 @@ inline Supported load(const Mesh& m,int limb,V3 at){
 // An axe supplies an edge force. During a fall the elastic solver supplies
 // the transmitted sectional force and moment directly.
 inline Slice sectionAt(const Mesh& m,int limb,const WoodGrid& g,int row,V3 force,V3 moment,
-                       bool clipped=false,const CrackFront* front=nullptr){
+                       bool clipped=false,CrackFront* front=nullptr){
     auto& l=m.limbs[limb];
     Slice slice;
     slice.row=row;
@@ -365,6 +366,7 @@ inline Slice sectionAt(const Mesh& m,int limb,const WoodGrid& g,int row,V3 force
             exposure=std::max(exposure,float(steps));
         }
         float intensity=1.f+1.75f*sqrtf(exposure);
+        if(front)front->fibres[col].offset=d;
         float strength=front?front->fibres[col].strength:quality(m.treeId,g.uid,id);
         slice.fibres.push_back({id,start,uint32_t(slice.outline.size()),slice.p+d,a,strength/intensity});
         offset+=d*a;slice.area+=a;
@@ -461,18 +463,46 @@ inline CrackFront traceCrack(const Mesh& m,const WoodGrid& g,const Slice& start,
     auto field=stress(start,g);
     V2 center=g.local(field.centroid).xz/g.pitch;
     enum State {Missing,Intact,Pending,Reached};
-    struct Site {float load=0;State state=Missing;};
+    struct Site {float load=0;State state=Missing;int index=0;};
     std::vector<Site> sites(stride);
-    int seed=-1;
+    int seed=-1,ordinal=0;
     for(auto& f:start.fibres){
         int c=f.atom%stride;
-        sites[c]={demand(field,f,start,center),Intact};
+        sites[c]={demand(field,f,start,center),Intact,ordinal++};
         if(seed<0||sites[c].load>sites[seed].load)seed=c;
     }
     // Bound the search by the local radius and by the ends of this piece.
     int reach=std::clamp(int(ceilf(.65f*start.radius/g.pitch)),3,16);
     auto [begin,end]=g.shaft();
     int lo=std::max(begin+1,row-reach),hi=std::min(end-1,row+reach);
+    // The fracture order depends on previously chosen neighbours. Only
+    // the material tests are independent. Precompute the viable height
+    // interval for large sections, stopping at the first break as before.
+    struct Sample {float strength=0;bool intact=false;};
+    auto probe=[&](int c,int h){
+        int id=(h-1)*stride+c;
+        if(!g.solid(id)||!g.solid(id+stride))return Sample{};
+        return Sample{toughness(m.treeId,g,id),g.linked(id,1)};
+    };
+    int levels=hi-lo+1;
+    std::vector<Sample> resistance;
+    if(ordinal>=256&&levels>0){
+        resistance.resize(size_t(levels)*ordinal);
+        int jobs=std::min(12,ordinal/96);
+        workRanges(jobs,[&](int job){
+            for(int i=ordinal*job/jobs;i<ordinal*(job+1)/jobs;i++){
+                int c=start.fibres[i].atom%stride;
+                auto record=[&](int h){
+                    auto& sample=resistance[i*levels+(h-lo)];
+                    sample=probe(c,h);
+                    return sample.intact;
+                };
+                record(row);
+                for(int h=row+1;h<=hi;h++)if(!record(h))break;
+                for(int h=row-1;h>=lo;h--)if(!record(h))break;
+            }
+        });
+    }
     constexpr float peel=.044f;
     auto weaker=[&](int a,int b){
         return sites[a].load==sites[b].load?a>b:sites[a].load<sites[b].load;
@@ -503,10 +533,8 @@ inline CrackFront traceCrack(const Mesh& m,const WoodGrid& g,const Slice& start,
         }
         float best=INFINITY;
         auto consider=[&](int h){
-            int id=(h-1)*stride+c;
-            if(!g.solid(id)||!g.solid(id+stride))return false;
-            bool intact=g.linked(id,1);
-            float strength=toughness(m.treeId,g,id);
+            auto [strength,intact]=resistance.empty()?probe(c,h):resistance[sites[c].index*levels+(h-lo)];
+            if(!strength)return false;
             float cost=intact?strength:0;
             // A longer detour unloads the tip. Each already opened
             // neighbour also contributes the length of the new side seam.
@@ -542,6 +570,53 @@ inline CrackFront traceCrack(const Mesh& m,const WoodGrid& g,const Slice& start,
     return front;
 }
 
+// Once a path is chosen, peeling only removes fibres. Their clipped
+// polygons, areas and lever arms in the original beam never move. Compact
+// in the same order and recompute the crack-tip exposure and the neutral
+// axis after each round. A dry bark edge contributes no exposure.
+inline void redistribute(const WoodGrid& g,const CrackFront& front,const Slice& prior,
+                         V3 moment,Slice& next,std::vector<uint8_t>& gaps){
+    const int stride=g.layer(),nx=g.nx;
+    if(gaps.empty()){
+        gaps.resize(stride+2*nx);
+        std::vector<uint8_t> layers(2*stride);
+        g.state.layer(prior.row-1,layers.data());
+        g.state.layer(prior.row,layers.data()+stride);
+        for(int i=0;i<stride;i++){
+            auto a=layers[i],b=layers[i+stride];
+            gaps[nx+i]=!front.fibres[i].live&&(a==2||b==2||(a==1&&b==1));
+        }
+    }
+    next.row=prior.row;next.p=prior.p;next.radius=prior.radius;
+    next.load=prior.load;next.area=0;
+    next.fibres.clear();next.outline.clear();
+    next.fibres.reserve(prior.fibres.size());
+    auto gap=gaps.data()+nx;
+    V3 offset{};
+    for(auto f:prior.fibres){
+        int col=f.atom%stride;
+        auto& cell=front.fibres[col];
+        if(!cell.live)continue;
+        int exposure=0;
+        for(int shift:{1,-1,nx,-nx}){
+            int n=col+shift,steps=0;
+            while(steps<26&&gap[n]){++steps;n+=shift;}
+            exposure=std::max(exposure,steps);
+        }
+        f.limit=cell.strength/(1.f+1.75f*sqrtf(float(exposure)));
+        if(f.end!=f.first){
+            uint32_t first=uint32_t(next.outline.size());
+            next.outline.insert(next.outline.end(),prior.outline.begin()+f.first,prior.outline.begin()+f.end);
+            f.first=first;f.end=uint32_t(next.outline.size());
+        }
+        next.fibres.push_back(f);
+        offset+=cell.offset*f.area;next.area+=f.area;
+    }
+    if(next.area>0)offset/=next.area;
+    next.center=next.p+offset;
+    next.moment=moment-cross(offset,next.load);
+}
+
 // Project the uneven front onto the beam for each redistribution of
 // load. Opening a fibre requires both its end and every intervening side
 // bond. The exact failed links persist even if the crack arrests.
@@ -551,8 +626,9 @@ inline bool tear(const Mesh& m,int limb,WoodGrid& g,Result& result,Slice start,
     auto front=traceCrack(m,g,start,demand);
     V3 moment=start.moment+cross(start.center-start.p,start.load);
     result.hinge=std::move(start);
+    auto slice=sectionAt(m,limb,g,front.split.row,result.hinge.load,moment,clipped,&front);
+    std::vector<uint8_t> gaps;
     for(;;){
-        auto slice=sectionAt(m,limb,g,front.split.row,result.hinge.load,moment,clipped,&front);
         if(slice.fibres.empty()){
             // Roundoff can leave a topological edge with zero clipped
             // area at a bark tangent. Never hand a live bridge to detach.
@@ -580,11 +656,13 @@ inline bool tear(const Mesh& m,int limb,WoodGrid& g,Result& result,Slice start,
                 result.failed+=g.sever(bondOrigin(g,id,axis,sign),axis);
             });
             fibre.live=false;
+            if(!gaps.empty())gaps[c+g.nx]=1;
             advanced=true;
             budget-=cost;
         }
         if(!advanced)return false;
-        result.hinge=std::move(slice);
+        std::swap(result.hinge,slice);
+        redistribute(g,front,result.hinge,moment,slice,gaps);
     }
 }
 
@@ -593,18 +671,27 @@ inline bool solve(const Mesh& m,int limb,WoodGrid& grid,Result& result,V3 gravit
     auto& l=m.limbs[limb];
     auto [begin,end]=grid.shaft();
     int minRow=std::max(begin+1,result.low),maxRow=std::min(end-1,result.high+1);
-    Slice weakest;
-    float greatest=-1;
-    for(int row=minRow;row<=maxRow;row++){
-        float elevation=row*grid.pitch;
-        if(elevation-grid.local(l.a).y<.012f||grid.local(l.b).y-elevation<.012f)continue;
-        auto s=section(m,limb,grid,row,gravity,hit,rooted);
-        auto solution=stress(s,grid);
-        float demand=s.fibres.empty()?INFINITY:0.f;
-        for(auto& f:s.fibres)demand=std::max(demand,solution.demand(f));
-        if(demand<=greatest)continue;
-        greatest=demand;weakest=std::move(s);
-    }
+    struct Candidate {Slice slice;float score=-1;};
+    Candidate choice[6];
+    int rows=std::max(0,maxRow-minRow+1);
+    int jobs=rows*grid.layer()>=18000?std::min(rows,6):1;
+    workRanges(jobs,[&](int job){
+        auto& best=choice[job];
+        for(int row=minRow+rows*job/jobs;row<minRow+rows*(job+1)/jobs;row++){
+            float elevation=row*grid.pitch;
+            if(elevation-grid.local(l.a).y<.012f||grid.local(l.b).y-elevation<.012f)continue;
+            auto s=section(m,limb,grid,row,gravity,hit,rooted);
+            auto solution=stress(s,grid);
+            float demand=s.fibres.empty()?INFINITY:0.f;
+            for(auto& f:s.fibres)demand=std::max(demand,solution.demand(f));
+            if(demand<=best.score)continue;
+            best.score=demand;best.slice=std::move(s);
+        }
+    });
+    int best=0;
+    for(int i=1;i<jobs;i++)if(choice[i].score>choice[best].score)best=i;
+    auto& weakest=choice[best].slice;
+    float greatest=choice[best].score;
     if(!weakest.row||greatest<1){result.hinge=std::move(weakest);return false;}
     // Contact work spent crushing the notch cannot be spent again to
     // break every remaining longitudinal bond in the same section. A
@@ -667,43 +754,62 @@ struct Bridge {
     }
 };
 
-inline Result fracture(Mesh& m,const WoodImpact& hit,V3 gravity,bool rooted){
+// A stroke can do this work in separate fixed-order passes during its
+// wind-up. Direct contacts use the very same passes synchronously.
+struct FractureWork {
     Result result;
-    int limb=selectedLimb(m,hit.face);
-    if(limb<0||hit.energy<=0)return result;
-    auto& l=m.limbs[limb];
-    result.limb=limb;
-    // Tiny terminal twigs carry their load at the parent joint. Shear
-    // there can release the intact twig without fabricating a wood chip.
-    if(l.grams<3||simd_distance(l.a,l.b)<.034f){
-        if(l.parent>=0&&hit.energy>pi*sq(l.r0)*680.f){
-            result.separated=true;
-            result.hinge.p=result.hinge.center=l.a;
+    std::vector<int> removed;
+    WoodField oldBonds,oldState;
+    void sweep(Mesh& m,const WoodImpact& hit){
+        int limb=selectedLimb(m,hit.face);
+        if(limb<0||hit.energy<=0)return;
+        auto& l=m.limbs[limb];
+        result.limb=limb;
+        // Terminal twigs can shear at the joint without creating a chip.
+        if(l.grams<3||simd_distance(l.a,l.b)<.034f){
+            if(l.parent>=0&&hit.energy>pi*sq(l.r0)*680.f){
+                result.separated=true;
+                result.hinge.p=result.hinge.center=l.a;
+            }
+            return;
         }
-        return result;
+        auto& grid=activate(m,limb);
+        removed=hit.stone?crush(m,limb,grid,hit,result):penetrate(m,limb,grid,hit,result);
+        if(removed.empty())return;
+        oldBonds=grid.bonds;oldState=grid.state;
+        for(int id:removed)grid.erase(id);
+        kerf::releaseUnsupported(grid,removed);
     }
-    auto& grid=activate(m,limb);
-    auto removed=hit.stone?crush(m,limb,grid,hit,result):penetrate(m,limb,grid,hit,result);
-    if(removed.empty())return result;
-    // Prepare the changed lattice before modifying the actual skin.
-    // A failed geometric operation never consumes material.
-    auto oldBonds=grid.bonds,oldState=grid.state;
-    for(int id:removed)grid.erase(id);
-    kerf::releaseUnsupported(grid,removed);
-    float before=treeparts::volume(l);
-    result.separated=solve(m,limb,grid,result,gravity,hit,rooted);
-    if(result.failed)kerf::releaseUnsupported(grid,removed);
-    if(!kerf::bite(m,limb,grid,removed,result.fragments,&result.addresses,&oldBonds,&hit.contacts)){
-        result.separated=false;
-        grid.state=std::move(oldState);
-        grid.bonds=std::move(oldBonds);
-        return result;
+    void resolve(Mesh& m,const WoodImpact& hit,V3 gravity,bool rooted){
+        if(removed.empty())return;
+        auto& grid=activate(m,result.limb);
+        result.separated=solve(m,result.limb,grid,result,gravity,hit,rooted);
+        if(result.failed)kerf::releaseUnsupported(grid,removed);
     }
-    result.removed=std::move(removed);
-    float loss=std::max(0.f,before-treeparts::volume(l));
-    result.grams=std::clamp(int(lroundf(loss/before*l.grams)),1,std::max(1,int(l.grams)-2));
-    l.grams-=result.grams;
-    return result;
+    void skin(Mesh& m,const WoodImpact& hit){
+        if(removed.empty())return;
+        auto& l=m.limbs[result.limb];
+        auto& grid=activate(m,result.limb);
+        float before=treeparts::volume(l);
+        if(!kerf::bite(m,result.limb,grid,removed,result.fragments,&result.addresses,&oldBonds,&hit.contacts)){
+            result.separated=false;
+            grid.state=std::move(oldState);
+            grid.bonds=std::move(oldBonds);
+            return;
+        }
+        result.removed=std::move(removed);
+        float loss=std::max(0.f,before-treeparts::volume(l));
+        result.grams=std::clamp(int(lroundf(loss/before*l.grams)),1,std::max(1,int(l.grams)-2));
+        l.grams-=result.grams;
+    }
+};
+
+inline Result fracture(Mesh& m,const WoodImpact& hit,V3 gravity,bool rooted){
+    FractureWork work;
+    work.sweep(m,hit);
+    work.resolve(m,hit,gravity,rooted);
+    work.skin(m,hit);
+    return std::move(work.result);
 }
 inline bool detach(Mesh& source,const Result& result,Mesh& high){
     if(!result.separated)return false;

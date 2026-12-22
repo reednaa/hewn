@@ -18,7 +18,32 @@ struct Pointer {
     Pointer(World& w,Eye eye,int storage=-1):w(w),e(eye){
         ui.bench.book=&guides;ui.show(w,storage);
     }
+    Rect room(ArtifactRef a,bool right=false,int turn=0){
+        auto& pack=ui.layout(w,right).packing;
+        PackingLayout::Entry e{a->id,0,turn,PackingLayout::project(*a,turn),a->item};
+        for(int rotation=0;rotation<4;rotation++){
+        e.turn=(turn+rotation)%4;e.shape=PackingLayout::project(*a,e.turn);
+        for(int i=pack.cols*pack.rows-1;i>=0;i--){
+            e.at=i;
+            if(pack.fits(e)&&!pack.top(pack.first(e)))return ui.packCell(pack,pack.first(e),right);
+        }
+        }
+        fprintf(stderr,"No space for %s turn %d %dx%d in %dx%d, %zu entries\n",itemName(a->item),turn,e.shape.w,e.shape.h,pack.cols,pack.rows,pack.entries.size());
+        assert(false);return {};
+    }
     Rect find(uint64_t id,bool right=false){
+        if(!ui.bench.open){
+            auto& pack=ui.layout(w,right).packing;
+            auto e=pack.find(id);
+            assert(e);
+            int at=pack.first(*e);
+            auto r=ui.packCell(pack,at,right);
+            if(pack.top(at)!=id){
+                click(r);
+                for(size_t k=0;k<pack.entries.size()&&pack.top(at)!=id;k++)click(ui.packOption(1,right));
+            }
+            assert(pack.top(at)==id);return r;
+        }
         int slot=ui.layout(w,right).locate(id);
         assert(slot>=0);
         (right?ui.storagePage:ui.packPage)=slot/Pockets::pageSize;
@@ -57,15 +82,15 @@ static void pack(){
     auto& inv=w.survival.inv;auto before=inv;
     Pointer pointer(w,field.buildingView());
     auto& ui=pointer.ui;
-    auto first=inv.pockets.at(0),other=inv.pockets.at(1);
-    assert(first&&other&&!inv.pockets.at(19));
-    pointer.drag(ui.cell(0),ui.cell(19));
-    assert(!inv.pockets.at(0)&&inv.pockets.at(19)==first);
-    pointer.drag(ui.cell(1),ui.cell(19));
-    assert(inv.pockets.at(1)==first&&inv.pockets.at(19)==other);
-    pointer.drag(ui.cell(1),{0,0,5,5});
-    assert(inv.pockets.at(1)==first&&inv==before);
-    ui.press(w,pointer.e,middle(ui.cell(1)));
+    auto first=inv.of(Item::Stone).front();
+    auto end=pointer.room(first);
+    pointer.drag(pointer.find(first->id),end);
+    assert(ui.idAt(w,middle(end))==first->id);
+    pointer.click(ui.packOption(0));
+    assert(inv.pockets.packing.find(first->id)->turn==1);
+    pointer.drag(pointer.find(first->id),{0,0,5,5});
+    assert(inv==before);
+    ui.press(w,pointer.e,middle(pointer.find(first->id)));
     ui.cancel();ui.release(w,pointer.e,middle(ui.dropButton));
     assert(inv==before);
     auto stone=inv.of(Item::Stone).back();
@@ -139,19 +164,19 @@ static void group(){
     auto& w=*scene;FieldRun f(w);f.start();f.craft(Item::Stone);f.craft(Item::Cord);
     Pointer p(w,f.eye);auto& ui=p.ui;auto& b=ui.bench;
     auto& inv=w.survival.inv;
-    p.recipe("Axe");
+    p.recipe("hatchet");
     auto branch=inv.of(Item::Stick).back();
     auto stone=inv.of(Item::Stone).back();
-    p.drag(p.find(branch->id),ui.supplyCell(0));
-    p.drag(p.find(stone->id),ui.supplyCell(1));
-    auto selected=b.chosen(inv);
-    assert(selected[0]==branch&&selected[1]==stone);
+    p.drag(p.find(branch->id),ui.roleCell(0));
+    p.drag(p.find(stone->id),ui.roleCell(1));
+    Stock selected{branch,stone,inv.find(Item::Cord)};
+    assert(b.a==branch->id&&b.b==stone->id);
     p.click(ui.applyButton);
-    assert(b.showResult&&inv.find(b.a)->item==Item::Axe&&inv.find(b.a)->parts==selected);
+    assert(b.showResult&&inv.find(b.a)->item==Item::Assembly&&inv.find(b.a)->parts==selected);
     p.click(ui.returnButton);
-    assert(ui.selected(w)==inv.find(Item::Axe)&&!ui.bench.open);
+    assert(ui.selected(w)==inv.find(Item::Assembly)&&!ui.bench.open);
     p.click(ui.unlashButton);
-    assert(!inv.has(Item::Axe)&&inv.find(branch->id)==branch);
+    assert(!inv.has(Item::Assembly)&&inv.find(branch->id)==branch);
 }
 static void basket(){
     auto scene=start();auto& w=*scene;
@@ -163,14 +188,18 @@ static void basket(){
     auto stone=b.of(Item::Stone).back();
     auto stick=inv.of(Item::Stick).back();
     auto old=b.contents;
-    p.drag(p.find(stick->id),ui.cell(0,true));
+    p.drag(p.find(stick->id),p.find(stone->id,true));
     assert(old==b.contents&&inv.find(stick->id)==stick);
-    p.drag(p.find(stick->id),ui.cell(19,true));
-    assert(b.pockets.at(19)==stick->id&&!inv.find(stick->id));
-    p.drag(p.find(stone->id,true),ui.cell(19));
-    assert(inv.pockets.at(19)==stone->id&&inv.find(stone->id)==stone&&b.count(Item::Stone)==1);
-    p.drag(ui.cell(19,true),ui.cell(16,true));
-    assert(b.pockets.at(16)==stick->id&&total==stockMilligrams(inv.stock())+stockMilligrams(b.contents));
+    auto into=p.room(stick,true,inv.pockets.packing.find(stick->id)->turn);
+    p.drag(p.find(stick->id),into);
+    if(inv.find(stick->id))fprintf(stderr,"transfer failed %s\n",w.actions.message.c_str());
+    assert(ui.idAt(w,middle(into),true)==stick->id&&!inv.find(stick->id));
+    auto back=p.room(stone);
+    p.drag(p.find(stone->id,true),back);
+    assert(ui.idAt(w,middle(back))==stone->id&&inv.find(stone->id)==stone&&b.count(Item::Stone)==1);
+    auto move=p.room(stick,true,b.pockets.packing.find(stick->id)->turn);
+    p.drag(p.find(stick->id,true),move);
+    assert(ui.idAt(w,middle(move),true)==stick->id&&total==stockMilligrams(inv.stock())+stockMilligrams(b.contents));
     inv.pin(2,stone->id);
     auto bytes=archive::capture(w,eye,1);
     auto restored=start();float clock=0;
@@ -180,6 +209,9 @@ static void basket(){
     assert(restored->storage.baskets[0].pockets.slots==b.pockets.slots);
     assert(archive::capture(*restored,eye,clock)==bytes);
     // Earlier v12 archives ended directly with the end marker and checksum.
+    archive::Archive<false> legacy;
+    legacy.version=13;legacy.scene(w,eye,clock);
+    bytes=std::move(legacy.out);bytes.resize(bytes.size()+4);
     auto extra=4+4+8*inv.pockets.slots.size()+4*8+4+8*b.pockets.slots.size();
     bytes.erase(bytes.end()-8-extra,bytes.end()-8);
     auto sum=archive::checksum(std::span(bytes).first(bytes.size()-4));

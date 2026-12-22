@@ -4,6 +4,7 @@
 #include "Display.hpp"
 #include "World.hpp"
 #include "Visibility.hpp"
+#include "Reflection.hpp"
 #include "FrameUpload.hpp"
 #include "DebrisCulling.hpp"
 #include "DistantGround.hpp"
@@ -20,52 +21,49 @@ struct Uniforms {
     V4 eye, right, top, axis;
     V4 sun, screen, lightX, lightY;
     std::array<V3,6> lights;
-    V4 observer,paint,quality;
+    V4 observer,paint,quality,hydro,basin;
 };
 struct Geometry {
     id<MTLBuffer> vertices=nil;
+    id<MTLCommandBuffer> reader=nil;
     int count=0;
     int revision=0;
     Bounds bounds;
     Batches batches;
     std::vector<std::pair<int,int>> bent;
-    void group(id<MTLDevice> device,const Mesh& mesh,bool anchored=false){
-        count=int(mesh.v.size());
-        if(!count){vertices=nil;batches.groups.clear();return;}
+    Vertex* allocate(id<MTLDevice> device,int n){
+        count=n;
+        if(!count){vertices=nil;return nullptr;}
         vertices=[device newBufferWithLength:size_t(count)*sizeof(Vertex) options:MTLResourceStorageModeShared];
         if(!vertices)throw std::runtime_error("Geometry allocation failed");
-        batches.group(mesh,static_cast<Vertex*>(vertices.contents),anchored);
+        return static_cast<Vertex*>(vertices.contents);
     }
-    void append(id<MTLDevice> device,const Mesh& mesh,int generation){
+    void append(id<MTLDevice> device,const Mesh& mesh,int generation,id<MTLCommandBuffer> cmd){
         int next=int(mesh.v.size());
-        if(revision==generation&&count==next)return;
+        bool replace=revision!=generation||count>next;
+        // All readers are submitted in order on the renderer's one queue.
+        bool busy=replace&&reader&&reader.status<MTLCommandBufferStatusCompleted;
+        reader=cmd;
+        if(!replace&&count==next)return;
         if(!next){count=0;revision=generation;vertices=nil;return;}
         size_t limit=size_t(next)*sizeof(Vertex);
-        if(revision!=generation||!vertices||vertices.length<limit||count>next){
+        if(busy||!vertices||vertices.length<limit){
             vertices=[device newBufferWithLength:std::max<size_t>(65536,2*limit) options:MTLResourceStorageModeShared];
             if(!vertices)throw std::runtime_error("Debris allocation failed");
             count=0;
         }
-        // Commands already submitted address only [0,count).
-        memcpy(static_cast<Vertex*>(vertices.contents)+count,mesh.v.data()+count,(next-count)*sizeof(Vertex));
+        // A generation reset may reuse an idle allocation. An ordinary
+        // append only writes beyond the prefix visible to earlier commands.
+        if(replace)count=0;
+        auto* dst=static_cast<Vertex*>(vertices.contents);
+        size_t jobs=std::min<size_t>(8,1+((next-count)*sizeof(Vertex))/(2*1024*1024));
+        Batches::parallel(jobs,[&](size_t i){
+            size_t start=count+(next-count)*i/jobs;
+            size_t end=count+(next-count)*(i+1)/jobs;
+            std::memcpy(dst+start,mesh.v.data()+start,(end-start)*sizeof(Vertex));
+        });
         revision=generation;
         count=next;
-    }
-    void trees(id<MTLDevice> device,const Forest& forest,bool rooted){
-        int first=rooted?0:forest.rootVertices;
-        int end=rooted?forest.rootVertices:int(forest.standing.v.size());
-        const auto& mesh=forest.standing;
-        count=end-first;
-        batches.groups.clear();
-        if(!count){vertices=nil;return;}
-        vertices=[device newBufferWithBytes:mesh.v.data()+first length:count*sizeof(Vertex)
-                  options:MTLResourceStorageModeShared];
-        if(!vertices)throw std::runtime_error("Tree allocation failed");
-        for(auto& span:forest.spans)if((span.tree>=0)==rooted){
-            Bounds box;
-            for(int k=span.first;k<span.end;k++)box.include(mesh.v[k]);
-            batches.groups.push_back({box,span.first-first,span.end-span.first});
-        }
     }
     void set(id<MTLDevice> device,const Mesh& mesh){
         count=int(mesh.v.size());
@@ -94,7 +92,173 @@ struct Geometry {
         else visible(0,count);
     }
 };
+}
+#include "ValleyDraw.hpp"
+namespace sw {
+// A notch changes one tree and shifts every later vertex in the stream.
+// Split at fixed span boundaries, not vertex offsets. Unchanged stretches
+// keep their GPU storage, bounds and draw order even when the prefix shrinks.
+struct TreeBuffers {
+    static constexpr int spansPerBlock=12;
+    std::vector<Geometry> blocks;
+    int firstSpan=0,count=0,revision=0;
+
+    void sync(id<MTLDevice> device,const Forest& forest,bool rooted){
+        firstSpan=rooted?0:forest.rootSpans;
+        int end=rooted?forest.rootSpans:int(forest.spans.size());
+        blocks.resize((end-firstSpan+spansPerBlock-1)/spansPerBlock);
+        count=0;
+        int first=firstSpan;
+        for(auto& block:blocks){
+            int last=std::min(first+spansPerBlock,end);
+            int start=forest.spans[first].first;
+            int n=forest.spans[last-1].end-start;
+            count+=n;
+            auto& ranges=block.batches.groups;
+            auto* src=n?forest.standing.v.data()+start:nullptr;
+            bool same=block.count==n&&int(ranges.size())==last-first;
+            for(int i=first;same&&i<last;i++){
+                auto& span=forest.spans[i];
+                same=ranges[i-first].count==span.end-span.first;
+            }
+            // Compare even equal-length blocks. A crack can move vertices
+            // without changing the number of triangles.
+            if(!same||(n&&std::memcmp(src,block.vertices.contents,n*sizeof(Vertex)))){
+                auto* dst=block.allocate(device,n);
+                if(n)std::memcpy(dst,src,n*sizeof(Vertex));
+                ranges.clear();
+                for(int i=first;i<last;i++){
+                    auto& span=forest.spans[i];
+                    Bounds box;
+                    for(int k=span.first;k<span.end;k++)box.include(forest.standing.v[k]);
+                    ranges.push_back({box,span.first-start,span.end-span.first});
+                }
+            }
+            first=last;
+        }
+    }
+    void pose(const Forest& forest){
+        int span=firstSpan;
+        for(auto& block:blocks){
+            block.bent.clear();
+            for(auto& range:block.batches.groups)
+                if(forest.stirring(forest.spans[span++]))
+                    block.bent.emplace_back(range.start,range.start+range.count);
+        }
+    }
+    void draw(id<MTLRenderCommandEncoder> e,const Frustum* view,bool dynamic)const{
+        for(auto& block:blocks)block.draw(e,view,dynamic);
+    }
+};
 struct Renderer {
+    ValleyDraw valleyDraw;
+    id<MTLRenderPipelineState> channelPS=nil;
+    id<MTLBuffer> heights=nil,wetCells=nil;
+    int levelRevision=-1,wetCount=0;
+    ReflectionWindow::Camera riverCamera{};
+    V2 riverOffset{};
+    float riverLevel=0;
+    std::vector<Bounds> riverTiles;
+    void boundRiver(const WaterSystem& surface,const std::vector<int>& wet){
+        // Every corner in waterLevel() averages up to four wet neighbours.
+        // The vertical range of a tile and its eight neighbours encloses
+        // every projected triangle, also when a bank has just changed.
+        constexpr int tile=8,n=WaterSystem::n,side=n/tile;
+        static_assert(side*tile==n);
+        std::array<V2,side*side> levels;
+        levels.fill({INFINITY,INFINITY});
+        for(int id:wet){
+            auto& range=levels[(id/n/tile)*side+id%n/tile];
+            auto h=surface.surface[id];
+            float y=h.y>.001f?h.x:0.f;
+            range=simd_min(range,V2{y,-y});
+        }
+        riverTiles.clear();
+        for(int j=0;j<side;j++)for(int i=0;i<side;i++){
+            auto h=levels[j*side+i];
+            if(!std::isfinite(h.x))continue;
+            for(int y=std::max(j-1,0);y<=std::min(j+1,side-1);y++)
+                for(int x=std::max(i-1,0);x<=std::min(i+1,side-1);x++)
+                    h=simd_min(h,levels[y*side+x]);
+            V2 lo=(V2{float(i),float(j)}-side*.5f)*(tile*WaterSystem::pitch);
+            V2 hi=lo+tile*WaterSystem::pitch;
+            riverTiles.push_back({up(lo,h.x)-.01f,up(hi,-h.y)+.01f});
+        }
+    }
+    void reflectRiver(const Uniforms& u){
+        // Bound the projected rectangle by dividing both extrema by the
+        // nearest and farthest depths of each tile. Clamp at 4 cm, just
+        // before the 4.5 cm Metal near plane, to include clipped triangles.
+        V3 x=u.right.xyz*u.right.w,y=-u.top.xyz*u.top.w,z=u.axis.xyz;
+        V2 lo{1,1},hi{-1,-1};
+        for(auto& box:riverTiles){
+            V3 d=(box.lo+box.hi)*.5f-u.eye.xyz,r=(box.hi-box.lo)*.5f;
+            float depth=simd_dot(z,d),dz=simd_dot(simd_abs(z),r);
+            if(depth+dz<.04f)continue;
+            float nearZ=std::max(.04f,depth-dz),farZ=depth+dz;
+            V2 center{simd_dot(x,d),simd_dot(y,d)};
+            V2 radius{simd_dot(simd_abs(x),r),simd_dot(simd_abs(y),r)};
+            V2 a=simd_min((center-radius)/nearZ,(center-radius)/farZ);
+            V2 b=simd_max((center+radius)/nearZ,(center+radius)/farZ);
+            if(simd_any(a>1.001f)||simd_any(b< -1.001f))continue;
+            lo=simd_min(lo,a);hi=simd_max(hi,b);
+        }
+        water.ready=true;
+        if(simd_any(lo>hi)){water.rect={};return;}
+        V2 size=u.screen.xy;
+        V2 a=simd_max(V2{},(lo+1.f)*.5f*size-2.f),b=simd_min(size,(hi+1.f)*.5f*size+2.f);
+        water.constrain(size,{unsigned(a.x),unsigned(a.y),unsigned(b.x),unsigned(b.y)});
+    }
+    void drawWater(id<MTLCommandBuffer> cmd,Uniforms& u,const World& w){
+        if(!w.terrain)return;
+        auto& water=w.water;
+        u.hydro={1,riverLevel,WaterSystem::n,WaterSystem::pitch};
+        u.basin={shadowHeight,w.terrain->warmth,w.terrain->rain,float(w.terrain->region)};
+        // The depth-only channel pass depends on projection and water data.
+        // It has no time or lighting inputs. Reuse its stored depth until
+        // either changes, while shading waves and reflections every frame.
+        ReflectionWindow::Camera camera{u.eye.xyz,u.right,u.top,u.axis,w.bed.revision};
+        if(levelRevision==water.revision&&camera==riverCamera&&simd_equal(u.screen.zw,riverOffset))return;
+        riverCamera=camera;riverOffset=u.screen.zw;
+        auto level=water.height(u.eye.xz);
+        if(level< -900){
+            float nearest=INFINITY;
+            V2 target=u.eye.xz+u.axis.xz*6.f;
+            for(int i:water.route){
+                if(water.cells[i].depth<.01)continue;
+                float d=simd_distance_squared(WaterSystem::position(i),target);
+                if(d<nearest){nearest=d;level=water.head(i);}
+            }
+        }
+        u.hydro.y=riverLevel=level< -900?0:level;
+        if(levelRevision!=water.revision){
+            levelRevision=water.revision;
+            std::vector<int> wet;wet.reserve(water.route.size());
+            for(auto i:water.route)if(water.cells[i].depth>.001f)wet.push_back(i);
+            wetCount=int(wet.size());
+            boundRiver(water,wet);
+            if(wetCount){
+                heights=[device newBufferWithBytes:water.surface.data() length:water.surface.size()*sizeof(V2) options:MTLResourceStorageModeShared];
+                wetCells=[device newBufferWithBytes:wet.data() length:wet.size()*sizeof(int) options:MTLResourceStorageModeShared];
+                if(!heights||!wetCells)throw std::runtime_error("Water allocation failed");
+            }
+        }
+        auto rp=[MTLRenderPassDescriptor renderPassDescriptor];
+        rp.depthAttachment.texture=frame.river;
+        rp.depthAttachment.loadAction=MTLLoadActionClear;
+        rp.depthAttachment.clearDepth=1;
+        rp.depthAttachment.storeAction=MTLStoreActionStore;
+        auto e=[cmd renderCommandEncoderWithDescriptor:rp];
+        e.label=@"Water surface";
+        if(wetCount){
+            [e setDepthStencilState:less];[e setRenderPipelineState:channelPS];
+            [e setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [e setVertexBuffer:heights offset:0 atIndex:0];
+            [e setVertexBuffer:wetCells offset:0 atIndex:2];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:wetCount];
+        }
+        [e endEncoding];
+    }
     HUD hud;
     id<MTLDevice> device=MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue=nil;
@@ -107,19 +271,17 @@ struct Renderer {
     V3 lastSun{};
     static constexpr MTLPixelFormat hdr=MTLPixelFormatRGBA16Float;
     id<MTLDepthStencilState> less=nil;
-    Geometry terrain,objects,anchored,moving,litter,forest,downwood,fragments,pickups,structures,baskets;
+    Geometry terrain,objects,anchored,moving,litter,fragments,pickups,structures,baskets;
+    TreeBuffers forest,downwood;
     int lastStructure=-1,lastStone=-1;
     void syncMineral(const World& w){
         if(lastStone==w.stoneDamage.revision)return;
-        Mesh fixed,attached;
-        fixed.v.reserve(w.props.v.size());
-        for(auto& v:w.props.v){
+        // Each triangle has one material and one anchor ID.
+        Batches::group(w.props,objects.batches,&anchored.batches,[&](const Vertex& v){
             uint32_t anchor=v.attrs>>16;
-            if(anchor&&w.meadow.flowers.stem(anchor)>=0)continue;
-            (anchor?attached:fixed).v.push_back(v);
-        }
-        objects.group(device,fixed);
-        anchored.group(device,attached,true);
+            if(!anchor)return 0;
+            return w.meadow.flowers.stem(anchor)>=0?-1:1;
+        },[&](int kind,int count){return (kind?anchored:objects).allocate(device,count);});
         lastStone=w.stoneDamage.revision;
         fixedDirty=shadowDirty=true;
     }
@@ -128,7 +290,9 @@ struct Renderer {
     FrameUploads uploads;
     DebrisCulling debris,active;
     std::vector<int> stemSlot;
-    id<MTLComputePipelineState> brightPS=nil;
+    id<MTLComputePipelineState> brightPS=nil,waterPS=nil;
+    id<MTLRenderPipelineState> terrainDepth=nil,msTerrainDepth=nil;
+    ReflectionWindow water;
     int look=1,inspect=0;
     id<MTLBuffer> stems=nil,retained=nil;
     id<MTLRenderPipelineState> meadowPS=nil,meadowLightPS=nil;
@@ -139,6 +303,7 @@ struct Renderer {
     std::array<Cluster,patchCount> farPatch{};
     std::array<bool,patchCount> detail{};
     V2 shadowCenter{};
+    float shadowHeight=1;
     void baseGround(const Bed& bed){
         std::array<Mesh,6> bands;
         Bed::parallel(patchCount,[&](int slot,int start,int end){
@@ -172,7 +337,12 @@ struct Renderer {
     void focusGround(const World& w,V3 eye){
         // Keep the detailed sun map centred on play even at valley edges.
         V2 focus{roundf(eye.x/4)*4.f,roundf(eye.z/4)*4.f};
-        if(!simd_equal(shadowCenter,focus)){shadowCenter=focus;shadowDirty=true;}
+        float height=w.terrain?roundf(eye.y/4)*4.f:1.f;
+        if(!simd_equal(shadowCenter,focus)||height!=shadowHeight){
+            shadowCenter=focus;shadowHeight=height;shadowDirty=true;
+            if(w.terrain)fixedDirty=true;
+        }
+        if(w.terrain){valleyDraw.focus(device,w.bed,eye.xz);return;}
         for(int j=0;j<patchCount;j++){
             auto& patch=w.bed.patches[j];
             auto& g=edits[j];
@@ -189,6 +359,7 @@ struct Renderer {
         }
     }
     void drawGround(id<MTLRenderCommandEncoder> e,const Frustum* view)const{
+        if(!valleyDraw.pages.empty()){valleyDraw.draw(e,view);return;}
         if(horizon.count){
             [e setVertexBuffer:horizon.vertices offset:0 atIndex:0];
             int start=0,count=0;
@@ -216,33 +387,32 @@ struct Renderer {
     }
     void sync(const World& w,FrameUpload& upload){
         syncMineral(w);
-        litter.append(device,w.litter.mesh,w.litter.revision);
+        litter.append(device,w.litter.mesh,w.litter.revision,upload.submitted);
         auto refresh=[&](Geometry& g,const Mesh& mesh,int revision){
             if(g.revision!=revision){
-                g.set(device,mesh);
+                if(w.terrain && &g==&pickups)
+                    Batches::group(mesh,g.batches,nullptr,[](const Vertex&){return 0;},
+                                   [&](int,int count){return g.allocate(device,count);});
+                else {g.batches.groups.clear();g.set(device,mesh);}
                 g.revision=revision;
                 fixedDirty=true;
             }
         };
         if(forest.revision!=w.forest.rootRevision){
-            forest.trees(device,w.forest,true);
+            forest.sync(device,w.forest,true);
             forest.revision=w.forest.rootRevision;
             fixedDirty=true;
         }
         if(downwood.revision!=w.forest.revision){
-            downwood.trees(device,w.forest,false);
+            downwood.sync(device,w.forest,false);
             downwood.revision=w.forest.revision;
             fixedDirty=true;
         }
         // Suppress the still copy of a touched crown while its actual
         // bent vertices are submitted through the dynamic geometry pass.
-        forest.bent.clear();downwood.bent.clear();
-        for(auto& s:w.forest.spans)if(w.forest.stirring(s)){
-            bool rooted=s.tree>=0;
-            int base=rooted?0:w.forest.rootVertices;
-            (rooted?forest:downwood).bent.emplace_back(s.first-base,s.end-base);
-        }
-        fragments.append(device,w.forest.debris.landed,w.forest.debris.generation);
+        forest.pose(w.forest);
+        downwood.pose(w.forest);
+        fragments.append(device,w.forest.debris.landed,w.forest.debris.generation,upload.submitted);
         refresh(pickups,w.survival.mesh,w.survival.revision);
         refresh(baskets,w.storage.mesh,w.storage.revision);
         refresh(structures,w.housing.solids,w.housing.revision);
@@ -266,7 +436,7 @@ struct Renderer {
             objects.draw(e,view);
             forest.draw(e,view,pass==Pass::Opaque);
             downwood.draw(e,view,pass==Pass::Opaque);
-            pickups.draw(e);
+            pickups.draw(e,view);
             structures.draw(e);
             baskets.draw(e);
         }
@@ -294,14 +464,25 @@ struct Renderer {
                 else [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:18 indexType:MTLIndexTypeUInt16
                               indexBuffer:bladeIndices indexBufferOffset:0 instanceCount:count baseVertex:0 baseInstance:first];
             };
-            if(view)grassBatches.visit(*view,draw);else draw(0,stemCount);
+            if(!valleyDraw.pages.empty()){
+                int start=0,n=0;
+                for(auto& span:grassBatches.groups){
+                    auto mid=(span.bounds.lo.xz+span.bounds.hi.xz)*.5f;
+                    if(simd_distance_squared(mid,valleyDraw.eye)>sq(32.f)||(view&&!view->sees(span.bounds))){
+                        if(n)draw(start,n);n=0;continue;
+                    }
+                    if(!n)start=span.start;
+                    n+=span.count;
+                }
+                if(n)draw(start,n);
+            }else if(view)grassBatches.visit(*view,draw);else draw(0,stemCount);
         }
     }
     enum AA { Off,FXAA,MSAA,SSAA,TAA,Hybrid,Ultra };
     struct Targets {
         FrameSize size;
         int aa=Off;
-        id<MTLTexture> reflection=nil,mirrorDepth=nil,color=nil,depth=nil,glow=nil;
+        id<MTLTexture> reflection=nil,river=nil,mirrorDepth=nil,color=nil,depth=nil,glow=nil;
         id<MTLTexture> msColor=nil,msDepth=nil,finished=nil,history[2]={nil,nil};
         bool multisample()const{return aa==MSAA||aa==Hybrid||aa==Ultra;}
         bool temporal()const{return aa==TAA||aa==Hybrid;}
@@ -311,14 +492,13 @@ struct Renderer {
     Uniforms previous{};
     int sequence=0;
     id<MTLRenderPipelineState> msSky=nil,msSurface=nil,msMeadow=nil;
-    id<MTLTexture> multiTexture(int w,int h,MTLPixelFormat format){
+    id<MTLTexture> transient(int w,int h,MTLPixelFormat format,bool ms){
         auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
-        td.textureType=MTLTextureType2DMultisample;
-        td.sampleCount=4;
+        if(ms){td.textureType=MTLTextureType2DMultisample;td.sampleCount=4;}
         td.storageMode=MTLStorageModeMemoryless;
         td.usage=MTLTextureUsageRenderTarget;
         auto t=[device newTextureWithDescriptor:td];
-        if(!t)throw std::runtime_error("Could not allocate multisample buffer");
+        if(!t)throw std::runtime_error("Could not allocate transient render target");
         return t;
     }
     static constexpr MTLPixelFormat pixel=MTLPixelFormatBGRA8Unorm;
@@ -371,11 +551,14 @@ struct Renderer {
         if(!bladeIndices)throw std::runtime_error("Meadow index allocation failed");
         skyPS=pipeline(@"full",@"sky");
         surfacePS=pipeline(@"geometry",@"surface");
+        channelPS=pipeline(@"waterLevel",nil,MTLPixelFormatInvalid);
         shadowPS=pipeline(@"lightSpace",nil,MTLPixelFormatInvalid);
         localPS=pipeline(@"nearSpace",nil,MTLPixelFormatInvalid);
         directPS=pipeline(@"full",@"composite",pixel,false);
         brightPS=[device newComputePipelineStateWithFunction:[shaders newFunctionWithName:@"extractLight"] error:&err];
         if(!brightPS)throw std::runtime_error(err.localizedDescription.UTF8String);
+        waterPS=[device newComputePipelineStateWithFunction:[shaders newFunctionWithName:@"findWater"] error:nil];
+        if(waterPS)terrainDepth=pipeline(@"geometry",nil,MTLPixelFormatInvalid);
         auto ds=[MTLDepthStencilDescriptor new];
         ds.depthCompareFunction=MTLCompareFunctionLessEqual;
         ds.depthWriteEnabled=YES;
@@ -401,11 +584,12 @@ struct Renderer {
         next.size=size;
         if(next.multisample()){
             if(![device supportsTextureSampleCount:4])throw std::runtime_error("4x MSAA unavailable");
+            if(waterPS&&!msTerrainDepth)msTerrainDepth=pipeline(@"geometry",nil,MTLPixelFormatInvalid,true,4);
             if(!msSky)msSky=pipeline(@"full",@"sky",hdr,true,4);
             if(!msSurface)msSurface=pipeline(@"geometry",@"surface",hdr,true,4);
             if(!msMeadow)msMeadow=pipeline(@"meadow",@"surface",hdr,true,4);
-            next.msColor=multiTexture(w,h,hdr);
-            next.msDepth=multiTexture(w,h,MTLPixelFormatDepth32Float);
+            next.msColor=transient(w,h,hdr,true);
+            next.msDepth=transient(w,h,MTLPixelFormatDepth32Float,true);
         }
         if(!next.direct()){
             if(!compositePS)compositePS=pipeline(@"full",@"composite",hdr,false);
@@ -421,28 +605,35 @@ struct Renderer {
         next.glow=[device newTextureWithDescriptor:bloom];
         if(!next.glow)throw std::runtime_error("Could not allocate highlight texture");
         next.depth=texture(w,h,MTLPixelFormatDepth32Float);
+        next.river=texture(w,h,MTLPixelFormatDepth32Float);
         next.color=texture(w,h,hdr);
         next.reflection=texture(w/2,h/2,hdr);
-        next.mirrorDepth=texture(w/2,h/2,MTLPixelFormatDepth32Float);
+        next.mirrorDepth=transient(w/2,h/2,MTLPixelFormatDepth32Float,false);
         frame=std::move(next);
+        levelRevision=-1;
+        water={};
         hud.resize(viewport);
         sequence=0;
         previous={};
     }
     void upload(World& w){
+        levelRevision=-1;heights=nil;wetCells=nil;wetCount=0;
+        hud.aim={};
         sequence=0;
         shadowDirty=true;
         fixedDirty=true;
         litter=Geometry{};
         lastStructure=forest.revision=downwood.revision=fragments.revision=pickups.revision=structures.revision=baskets.revision=-1;
-        terrain.group(device,w.land);
+        Batches::group(w.land,terrain.batches,nullptr,[](const Vertex&){return 0;},
+                       [&](int,int count){return terrain.allocate(device,count);});
         lastStone=-1;
-        baseGround(w.bed);
+        valleyDraw.reset(device,w);
+        if(!w.terrain)baseGround(w.bed);
         focusGround(w,w.camera(0).p);
         lastBed=lastGrass=-1;
         stemCount=int(w.meadow.stems.size());
         grassBatches.groups.clear();
-        uploads={};
+        uploads={};water={};
         debris.reset();active.reset();
         stemSlot.resize(stemCount);
         if(stemCount){
@@ -475,9 +666,39 @@ struct Renderer {
                 vec4(w.sun,float(w.scene)),V4{float(rw),float(rh),0,0},
                 vec4(lx/39.f,shadowCenter.x),vec4(ly/39.f,shadowCenter.y),w.lights,vec4(eye.p,float(moving.count>0)),V4{float(look),float(inspect),w.meadow.clock,float(w.study)},V4{float(frame.aa),float(sequence),0,0}};
     }
+    void findWater(id<MTLCommandBuffer> cmd,const Uniforms& u){
+        // The opaque pass will fully replace depth later in the command.
+        // Use the same projection and MSAA sample positions as that pass.
+        bool ms=frame.multisample();
+        auto rp=[MTLRenderPassDescriptor renderPassDescriptor];
+        rp.depthAttachment.texture=ms?frame.msDepth:frame.depth;
+        rp.depthAttachment.loadAction=MTLLoadActionClear;
+        rp.depthAttachment.clearDepth=1;
+        rp.depthAttachment.storeAction=ms?MTLStoreActionMultisampleResolve:MTLStoreActionStore;
+        if(ms)rp.depthAttachment.resolveTexture=frame.depth;
+        auto e=[cmd renderCommandEncoderWithDescriptor:rp];
+        e.label=@"Water occluders";
+        [e setVertexBytes:&u length:sizeof(u) atIndex:1];
+        [e setVertexBuffer:supports offset:0 atIndex:2];
+        [e setDepthStencilState:less];
+        [e setRenderPipelineState:ms?msTerrainDepth:terrainDepth];
+        Frustum camera(u.eye.xyz,u.axis.xyz,u.right.xyz*u.right.w,u.top.xyz*u.top.w);
+        terrain.draw(e,&camera);
+        drawGround(e,&camera);
+        [e endEncoding];
+        auto scan=[cmd computeCommandEncoder];
+        scan.label=@"Water bounds";
+        [scan setComputePipelineState:waterPS];
+        [scan setTexture:frame.depth atIndex:0];
+        [scan setBuffer:water.range offset:0 atIndex:0];
+        [scan setBytes:&u length:sizeof(u) atIndex:1];
+        [scan dispatchThreads:MTLSizeMake(frame.depth.width,frame.depth.height,1)
+                 threadsPerThreadgroup:MTLSizeMake(32,8,1)];
+        [scan endEncoding];
+    }
     void drawScene(id<MTLCommandBuffer> cmd,Uniforms u,bool mirror){
         if(mirror){
-            u.eye.y*=-1; u.top.y*=-1; u.axis.y*=-1;
+            u.eye.y=2*u.hydro.y-u.eye.y; u.top.y*=-1; u.axis.y*=-1;
             u.axis.w=1;
         }
         auto rp=[MTLRenderPassDescriptor renderPassDescriptor];
@@ -499,6 +720,7 @@ struct Renderer {
         }
         auto e=[cmd renderCommandEncoderWithDescriptor:rp];
         e.label=mirror?@"Reflection":@"Opaque";
+        if(mirror&&water.ready)[e setScissorRect:water.rect];
         [e setVertexBytes:&u length:sizeof(u) atIndex:1];
         [e setFragmentBytes:&u length:sizeof(u) atIndex:1];
         [e setFragmentTexture:shadow atIndex:0];
@@ -506,7 +728,8 @@ struct Renderer {
         [e setFragmentTexture:localShadow atIndex:4];
         [e setDepthStencilState:less];
         [e setRenderPipelineState:ms?msSurface:surfacePS];
-        Frustum view(u.eye.xyz,u.axis.xyz,u.right.xyz*u.right.w,u.top.xyz*u.top.w);
+        V3 right=u.right.xyz*u.right.w,top=u.top.xyz*u.top.w;
+        auto view=mirror?water.view(u.eye.xyz,u.axis.xyz,right,top):Frustum(u.eye.xyz,u.axis.xyz,right,top);
         sceneDraw(e,Pass::Opaque,ms,culling?&view:nullptr,mirror);
         [e setRenderPipelineState:ms?msSky:skyPS];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -517,6 +740,8 @@ struct Renderer {
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
         auto& upload=uploads.acquire(cmd);
         sync(w,upload);
+        Eye player=eye;
+        if(w.body.active&&w.body.inspect)eye=w.body.camera();
         focusGround(w,eye.p);
         upload.geometry(device,w.moving);
         moving.vertices=upload.moving;
@@ -531,6 +756,7 @@ struct Renderer {
             if(sequence)u.screen.zw=2.f*offsets[(sequence-1)%8]/u.screen.xy;
             if(!sequence)previous=u;
         }
+        drawWater(cmd,u,w);
         if(!simd_equal(w.sun,lastSun)){fixedDirty=shadowDirty=true;lastSun=w.sun;}
         for(int pass=0;pass<2;pass++){
             bool fixed=pass==0;
@@ -548,17 +774,20 @@ struct Renderer {
             light.quality.z=pass;
             [e setVertexBytes:&light length:sizeof(light) atIndex:1];
             [e setDepthBias:pass?.000005f:.000024f slopeScale:pass?.83f:1.15f clamp:.0015f];
-            auto sunlight=Frustum::sunlight(up(shadowCenter,1.f),u.lightX.xyz*(39.f/12.f),u.lightY.xyz*(39.f/12.f));
+            auto sunlight=Frustum::sunlight(up(shadowCenter,shadowHeight),u.lightX.xyz*(39.f/12.f),u.lightY.xyz*(39.f/12.f));
             sceneDraw(e,pass?Pass::Editable:Pass::Static,false,pass&&culling?&sunlight:nullptr);
             [e endEncoding];
             if(fixed)fixedDirty=false;else shadowDirty=false;
         }
+        if(!culling||inspect||temporal()||!waterPS)water={};
+        else if(w.terrain)reflectRiver(u);
+        else if(water.request(cmd,u,w.bed.revision))findWater(cmd,u);
         debris.groups=active.groups=0;
         if(culling&&std::max(fragments.count,moving.count)>=int(4*DebrisCulling::span)){
             V3 right=u.right.xyz*u.right.w,top=u.top.xyz*u.top.w;
             V3 flip={1,-1,1};
             Frustum camera(u.eye.xyz,u.axis.xyz,right,top);
-            Frustum mirror(u.eye.xyz*flip,u.axis.xyz*flip,right,top*flip);
+            auto mirror=water.view(u.eye.xyz*flip+Y*(2*u.hydro.y),u.axis.xyz*flip,right,top*flip);
             auto near=Frustum::sunlight(u.observer.xyz,u.lightX.xyz*11.f,u.lightY.xyz*11.f);
             debris.prepare(cmd,fragments.vertices,fragments.count,fragments.revision,camera,mirror);
             active.prepare(cmd,moving.vertices,moving.count,0,camera,mirror,&near);
@@ -579,7 +808,7 @@ struct Renderer {
             else moving.draw(e);
             [e endEncoding];
         }
-        if(!inspect)drawScene(cmd,u,true);
+        if(!inspect&&water.visible()&&(!w.terrain||wetCount))drawScene(cmd,u,true);
         drawScene(cmd,u,false);
         if(look>=2&&!inspect){
             auto compute=[cmd computeCommandEncoder];
@@ -593,6 +822,12 @@ struct Renderer {
             [blit generateMipmapsForTexture:frame.glow];
             [blit endEncoding];
         }
+        // Keep the final pixels on the tile while blending the interface.
+        // Prepare inspection tiles before opening the destination encoder.
+        bool impaired=w.body.active&&!w.body.inspect&&w.body.vision()<1;
+        const bool overlay=ui&&(!ui->hidden||impaired);
+        if(overlay)hud.paint(w,player,*ui);
+        id<MTLTexture> cards=overlay&&!temporal()?hud.prepare(device,cmd):nil;
         auto rp=[MTLRenderPassDescriptor renderPassDescriptor];
         auto a=rp.colorAttachments[0];
         a.texture=frame.direct()?dst:frame.finished;
@@ -607,9 +842,11 @@ struct Renderer {
         [e setFragmentTexture:localShadow atIndex:4];
         [e setFragmentTexture:frame.color atIndex:1];
         [e setFragmentTexture:frame.depth atIndex:2];
+        [e setFragmentTexture:w.terrain?frame.river:frame.depth atIndex:7];
         [e setFragmentTexture:frame.reflection atIndex:3];
         [e setFragmentTexture:frame.glow atIndex:5];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        if(cards&&frame.direct())hud.draw(e,cards);
         [e endEncoding];
         if(!frame.direct()){
             auto finalPass=[MTLRenderPassDescriptor renderPassDescriptor];
@@ -630,17 +867,16 @@ struct Renderer {
             if(temporal()){
                 [resolve setFragmentBytes:&previous length:sizeof(previous) atIndex:2];
                 [resolve setFragmentTexture:frame.depth atIndex:1];
+                [resolve setFragmentTexture:w.terrain?frame.river:frame.depth atIndex:3];
                 [resolve setFragmentTexture:frame.history[1-next] atIndex:2];
                 previous=u;
                 sequence++;
             }
             [resolve drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            if(cards)hud.draw(resolve,cards);
             [resolve endEncoding];
         }
-        if(ui&&!ui->hidden){
-            hud.paint(w,eye,*ui);
-            hud.encode(device,cmd,dst);
-        }
+        if(overlay&&temporal())hud.encode(device,cmd,dst);
         return cmd;
     }
     std::vector<unsigned char> read(id<MTLTexture> t)const{

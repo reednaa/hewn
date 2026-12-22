@@ -19,14 +19,28 @@ struct PanelLayout {
         storageTab{553,75,126,38},newButton{801,75,132,38},shareButton{939,75,121,38};
     static constexpr Rect kitEntry{450,601,178,46},workEntry{638,601,190,46};
     static constexpr Rect tryButton{795,138,78,36};
+    static Rect siteTab(bool cart){return {cart?822.f:489.f,139,326,42};}
+    static Rect siteAction(int i){
+        if(i==0)return {489,313,659,43};
+        if(i==5)return {933,589,215,43};
+        if(i==6)return {489,589,215,43};
+        return {489+333.f*((i-1)%2),477+51.f*((i-1)/2),326,43};
+    }
     static Rect workPager(bool next){return {next?425.f:129.f,136,39,31};}
     static Rect cell(int i,bool right=false){
         return {float((right?817:129)+68*(i%5)),float(191+78*(i/5)),63,73};
     }
+    static Rect packCell(const PackingLayout& pack,int at,bool right=false){
+        float x=right?817:129,pitch=335.f/pack.cols;
+        if(at<0)return {x+(-at-1)*68,447,63,51};
+        return {x+pitch*(at%pack.cols),187+pitch*(at/pack.cols),pitch,pitch};
+    }
+    static Rect packOption(int i,bool right=false){return {float((right?817:129)+114*i),507,107,33};}
     static Rect pager(bool next,bool right=false){
         return {float((right?817:129)+(next?291:0)),510,44,31};
     }
     static Rect quick(int i){return {129+68.f*i,579,63,59};}
+    static constexpr Rect combineToggle{687,75,106,38};
     static constexpr Rect previewBox{498,192,640,172};
     static Rect partCell(int i){return {489+110.f*i,457,104,67};}
     static constexpr Rect previousObject{489,139,43,40},nextObject{1109,139,43,40},
@@ -43,6 +57,7 @@ struct PanelLayout {
     static Rect roleCell(int i){return {489+195.f*i,185,189,63};}
     static Rect supplyCell(int i){return {489+55.f*(i%7),185+62.f*(i/7),50,57};}
     static Rect operationCell(int i){return {896+87.f*(i%3),171+37.f*(i/3),82,32};}
+    static constexpr Rect effortBar{896,373,256,29};
     static constexpr Rect adjustButton{896,588,256,50},leaveButton{896,530,256,42},
         workMore{129,511,335,38},nextRecipe{129,555,335,38};
     static constexpr Rect gripButton{896,173,125,39},flipButton{1027,173,125,39};

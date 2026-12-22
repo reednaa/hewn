@@ -7,7 +7,7 @@ namespace sw {
 // solids and trunk wood enter the index. Every hit is tested against the
 // same triangles the player sees, including empty space between branches.
 struct ContactIndex {
-    static constexpr int n=44;
+    static constexpr int n=248;
     std::vector<std::vector<int>> bins=std::vector<std::vector<int>>(n*n);
     // Neighbouring faces in mesh order usually belong to one branch or
     // one fracture. A short ray can skip a whole run without changing the
@@ -40,7 +40,7 @@ struct ContactIndex {
             if((m.v[k].attrs>>16)&&!(includeAnchoredStone&&material==Stone))continue;
             auto a=point(m.v[k]),b=point(m.v[k+1]),c=point(m.v[k+2]);
             V3 lo=simd_min(a,simd_min(b,c)),hi=simd_max(a,simd_max(b,c));
-            if(lo.x>20||hi.x< -20||lo.z>24||hi.z< -4)continue;
+            if(lo.x>n/2||hi.x< -n/2||lo.z>n/2||hi.z< -n/2)continue;
             for(int i=cell(lo.z);i<=cell(hi.z);i++)for(int j=cell(lo.x);j<=cell(hi.x);j++)
                 bins[i*n+j].push_back(k);
         }
@@ -83,7 +83,7 @@ struct ContactIndex {
         }
     };
     template<bool narrow=false,class Visit>void nearby(V3 lo,V3 hi,Visit&& test)const{
-        if(lo.x>20||hi.x< -20||lo.z>24||hi.z< -4)return;
+        if(lo.x>n/2||hi.x< -n/2||lo.z>n/2||hi.z< -n/2)return;
         for(int i=cell(lo.z);i<=cell(hi.z);i++)for(int j=cell(lo.x);j<=cell(hi.x);j++){
             auto& b=bins[i*n+j];
             if constexpr(narrow){
@@ -133,7 +133,7 @@ struct ContactIndex {
     }
 };
 
-enum class Impact : uint8_t { Flight,Soil,Rock,Tree,House,Source,Basket,Arm };
+enum class Impact : uint8_t { Flight,Soil,Rock,Tree,House,Source,Basket,Arm,Person };
 template<class WorldType>
 inline Impact sweepContact(const WorldType& w,V3 from,V3 to,V3& hit){
     Impact kind=Impact::Flight;

@@ -44,7 +44,7 @@ struct BowHold {
     V3 nock,aim;
 };
 inline BowHold bowHold(Eye eye,const Artifact& weapon,float draw,float recoil,float clock,
-                       const ArtifactRef& arrowhead,bool drawHand,Mesh* bent=nullptr){
+                       const ArtifactRef& arrowhead,bool drawHand,Mesh* bent=nullptr,bool fullBody=false){
     V3 f=eye.forward(),r=eye.right(),u=eye.top();
     float tilt=.36f-.17f*draw+.035f*sinf(clock*1.8f);
     V3 along=u*cosf(tilt)+r*sinf(tilt);
@@ -53,6 +53,10 @@ inline BowHold bowHold(Eye eye,const Artifact& weapon,float draw,float recoil,fl
               +r*(-.232f+.159f*draw)+u*(-.149f+.086f*draw+.007f*sinf(clock*2.1f));
     // Leave room under the sight line for the knuckles at full draw.
     if(drawHand)grip+=(f*.125f-u*.072f-r*.040f)*draw;
+    if(fullBody){
+        // A shoulder is approximately one arm length from the bow grip.
+        grip=eye.p+f*(.495f+.084f*draw+.013f*recoil)+r*(-.18f+.11f*draw)-u*(.20f-.085f*draw);
+    }
     shaping::Frame pose{grip,side,along,-f};
     auto profile=workshop::profile(weapon.parts);
     float stroke=arrowhead?std::min(arrowhead->length*.78f,profile.capacity):profile.capacity;
@@ -61,12 +65,12 @@ inline BowHold bowHold(Eye eye,const Artifact& weapon,float draw,float recoil,fl
     return {pose,pose.point(local.nock),unit(pose.direction(local.rest-local.nock))};
 }
 inline void bow(Mesh& g,Eye eye,const Artifact& weapon,float draw,float recoil,float clock,ArtifactRef arrowhead,
-                bool drawHand=false){
+                bool drawHand=false,bool showHand=true){
     Mesh bent;
-    auto hold=bowHold(eye,weapon,draw,recoil,clock,arrowhead,drawHand,&bent);
+    auto hold=bowHold(eye,weapon,draw,recoil,clock,arrowhead,drawHand,&bent,!showHand);
     shaping::rigid(g,bent,hold.frame);
     if(arrowhead)arrow(g,*arrowhead,hold.nock+hold.aim*arrowhead->length,hold.aim,hold.frame.x);
-    grasp(g,eye,hold.frame.origin,hold.frame.y,true);
+    if(showHand)grasp(g,eye,hold.frame.origin,hold.frame.y,true);
 }
 
 inline void stoneTool(Mesh& g,const Eye& eye,const Artifact& tool,const StoneEdge& edge,float phase,float time,float pull=0){

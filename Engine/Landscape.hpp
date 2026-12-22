@@ -1,10 +1,15 @@
 #pragma once
-#include "Math.hpp"
+#include "WorldGenerator.hpp"
 namespace sw {
 struct Landscape {
     int scene=0;
     int island=1;
     bool study=false;
+    std::shared_ptr<const WorldGenerator> terrain;
+    void generate(uint64_t seed){
+        auto g=std::make_shared<WorldGenerator>(seed);
+        g->generate();terrain=std::move(g);
+    }
     float path(float z) const{
         if(scene==1)return sinf(z*.41f-.91f)*1.41f-.54f;
         if(scene==2)return sinf(.37f*z-1.22f)*1.68f+.36f;
@@ -50,11 +55,13 @@ struct Landscape {
         return h;
     }
     float height(float x,float z) const{
+        if(terrain)return terrain->height({x,z});
         if(scene==2)return tarnHeight(x,z);
         if(scene==1)return millHeight(x,z);
         return coveHeight(x,z);
     }
     C tint(float x,float z,float y) const {
+        if(terrain)return terrain->tint({x,z},y);
         float r=fbm(.85f*x,.85f*z);
         float sand=smooth(1.23f,.51f,y+(r-.5f)*1.5f);
         if(z>0){

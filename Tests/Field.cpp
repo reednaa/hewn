@@ -146,8 +146,21 @@ int main(){
             float draw=saturate(ceilf(seconds*60.f)*1.37f/60.f);
             auto arrow=inv.find(Arrow);
             auto profile=workshop::profile(inv.find(Bow)->parts);
-            float flight=(simd_distance(e.p,target)-.64f)/profile.speed(*arrow,draw);
-            e.lookAt(target+Y*(4.905f*flight*flight));
+            // Splitting the shaft and point changes both mass and drag.
+            // Aim at the fitted rail using the same flight step as Archery.
+            float speed=profile.speed(*arrow,draw);
+            float drag=std::clamp(.0038f*sq(arrow->diameter/.020f)*110.f/arrow->grams,.0006f,.026f);
+            float distance=simd_distance(e.p.xz,target.xz);
+            e.lookAt(target);
+            for(int trial=0;trial<4;trial++){
+                V2 dir={cosf(e.pitch),sinf(e.pitch)},p=dir*.64f,v=dir*speed;
+                for(int i=0;i<120&&p.x<distance;i++){
+                    v.y-=9.81f/120;
+                    v*=1-drag*simd_length(v)/120;
+                    p+=v*std::min(1.f/120,(distance-p.x)/v.x);
+                }
+                e.pitch+=atan2f(target.y-e.p.y-p.y,distance);
+            }
             e.yaw-=(profile.drift+std::clamp(arrow->curve*.23f,-.012f,.012f))/cosf(e.pitch);
             route.eye=e;
             assert(a.use(w,e));route.wait(seconds);a.releaseUse(w,e);route.wait(.6f);

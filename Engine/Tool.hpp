@@ -75,7 +75,7 @@ struct Shovel {
         direction=unit(cross(Y,eye.right()));
         int id=bed.at(target.xz);
         const auto& cell=bed.cells[id];
-        resistance=cell.moisture*.32f+(cell.cover()==Clay?.41f:0.f);
+        resistance=saturate(cell.moisture*.32f+(cell.cover()==Clay?.25f:0.f)+cell.bearing().pressure/410000.f);
         progress=0.f;
         strokes++;
         return true;

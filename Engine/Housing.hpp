@@ -46,7 +46,8 @@ class Housing : public HouseRelease {
         return s;
     }
 
-    static bool inBounds(V2 p) {
+    bool inBounds(V2 p) const {
+        if(expanded)return WorldSpec::inside(p,.24f);
         return fabsf(p.x)<=17.75f && p.y>=-1.45f && p.y<=21.75f;
     }
 
@@ -113,10 +114,11 @@ class Housing : public HouseRelease {
     template<class W>
     std::string grade(const W& w,const Eye& e,HousePlan& plan,int& side)const {
         float lo=INFINITY, hi=-INFINITY;
-        bool inside=true;
+        bool inside=true,dry=true;
         auto sample=[&](V2 q) {
             float h=w.ground(q.x,q.y);
             lo=std::min(h,lo); hi=std::max(h,hi);
+            if constexpr(requires{w.waterDepth(q);})if(expanded&&w.waterDepth(q)>.025f)dry=false;
             return h;
         };
         for(int i=0;i<4;i++){
@@ -127,7 +129,7 @@ class Housing : public HouseRelease {
         }
         // The perimeter dismisses most water and cliff sites. Only the
         // survivors need an interior grid for bumps between the supports.
-        if(inside&&lo>=.08f&&hi-lo<=1.7f) {
+        if(inside&&(expanded?dry:lo>=.08f)&&hi-lo<=1.7f) {
             for(int j=-6;j<=6;j++)for(int i=-6;i<=6;i++) {
                 if(abs(i)==6&&abs(j)==6)continue;
                 sample(plan.world(r*i/6,r*j/6));
@@ -135,7 +137,7 @@ class Housing : public HouseRelease {
         }
         plan.level=sample(plan.center);
         if(!inside)return "Choose a site inside the valley";
-        if(lo<.08f)return "Choose dry ground";
+        if(expanded?!dry:lo<.08f)return "Choose dry ground";
         if(hi-lo>1.7f)return "Find a gentler slope";
         for(int i=0;i<4;i++)
             if(fabsf(plan.ground[i]-plan.ground[(i+1)&3])>1.15f)return "Find a gentler slope";
@@ -233,7 +235,9 @@ class Housing : public HouseRelease {
             for(int i=-2;i<=3;i++){
                 V2 q=p.world(x,r+.225f*i,side);
                 float h=w.ground(q.x,q.y);
-                if(!inBounds(q)||h<.08f||(i>-2&&fabsf(previous-h)>.35f))
+                bool wet=h<.08f;
+                if constexpr(requires{w.waterDepth(q);})if(expanded)wet=w.waterDepth(q)>.025f;
+                if(!inBounds(q)||wet||(i>-2&&fabsf(previous-h)>.35f))
                     return "Gate too steep. R picks another side";
                 previous=h;
             }
@@ -497,9 +501,17 @@ class Housing : public HouseRelease {
     }
 
 public:
+    bool expanded=false;
     work::Structure structure;
     bool freeBuild=false,hinged=false,survey=false;
+    enum Fit {Rest,Embed,Join};
+    Fit fit=Rest;
+    bool assist=true;
     int choiceIndex=0;
+    uint64_t selectedMember=0;
+    void nextFit(){
+        fit=Fit((int(fit)+1)%3);hinged=false;
+    }
     V3 tilt{};
     float reach=1.8f;
     work::Joint candidate;
@@ -527,18 +539,69 @@ public:
     }
     template<class W>std::string inspectSeat(const W& w,Eye e,work::Joint& j,const Inventory& inv)const{
         if(!j.member||structure.nodes.size()>=4096)return "Choose an available member";
-        if(!Bed::inside(j.pose.origin.xz)||simd_distance(e.p,j.pose.origin)>3.4f)return "Move closer to the site";
+        if(!w.bed.contains(j.pose.origin.xz)||simd_distance(e.p,j.pose.origin)>3.4f)return "Move closer to the site";
         if(j.member->item==Item::Cord||j.member->item==Item::Fibre)return "Bind or weave loose strands first";
         if(!j.hinge&&j.member->length<.02f)return "Choose a larger support";
-        auto issue=structure.seat(w,j,inv);
-        if(!issue.empty())return issue;
+        if(expanded){
+            for(auto& v:j.member->shape.v)
+                if(!w.bed.contains(j.pose.point(shaping::xyz(v)).xz))return "Bring the ends inside the valley";
+            float gap=structure.clearance(w,j,&j.pin);
+            if(fit!=Embed&&gap<-.008f)return "Lift the member clear of the soil";
+            if(fit==Embed){
+                if(j.member->length<.17f||fabsf(j.pose.y.y)<.63f)return "Stand a longer member upright";
+                if(gap>-.035f||gap<-.36f)return "Sink one end into the soil";
+                int k=w.bed.at(j.pin.xz);
+                if(k<0||w.bed.cells[k].fixed)return "Choose movable soil";
+                auto& c=w.bed.cells[k];
+                if(c.metres(c.volume())< -gap)return "Reached the base of the soil";
+                float grip=1.f-.54f*c.moisture;
+                j.capacity=grip*1.35e6f*sq(j.member->diameter)*std::min(1.f,-gap/.19f);
+                if(j.capacity<=0)return "No bearing surface";
+            }
+        }
+        if(!expanded||fit==Join){
+            auto issue=structure.seat(w,j,inv,expanded);
+            if(!issue.empty())return issue;
+        }
         Mesh m;
         shaping::rigid(m,j.member->shape,j.pose);
         if(blocksPlayer(m,HousePart::Wall,e.p.xz,w.ground(e.p.x,e.p.z)))return "Step clear of the member";
         V3 block;
         if(w.rockIndex.trace(w.props,e.p,j.pose.origin,block)||w.forest.index.trace(w.forest.standing,e.p,j.pose.origin,block))
             return "Reach is obstructed";
+        if(expanded){
+            if(trace(e.p,j.pose.origin,block)&&simd_distance(block,j.pose.origin)>.035f)return "Reach is obstructed";
+            // Test inset triangle edges so touching faces remain legal.
+            auto edge=[&](V3 a,V3 b){
+                V3 p=blend(a,b,.08f),q=blend(b,a,.08f);
+                return trace(p,q,block)||w.rockIndex.trace(w.props,p,q,block)||w.forest.index.trace(w.forest.standing,p,q,block);
+            };
+            for(size_t i=0;i<m.v.size();i+=3){
+                V3 a=shaping::xyz(m.v[i]),b=shaping::xyz(m.v[i+1]),c=shaping::xyz(m.v[i+2]);
+                if(edge(a,b)||edge(b,c)||edge(c,a))return "Overlaps solid material";
+            }
+        }
         return {};
+    }
+    template<class W>void displace(W& w,const work::Joint& j){
+        const float radius=std::clamp(j.member->diameter*.5f,.004f,.24f);
+        auto& bed=w.bed;
+        auto site=j.pin.xz;
+        std::vector<int> ring;
+        bed.nearby(site,radius+.13f,[&](int id,const Column& c){
+            if(simd_distance(site,c.site)>radius+.045f&&!c.fixed)ring.push_back(id);
+        });
+        if(ring.empty())return;
+        Mix soil;
+        int foot=bed.at(site);
+        bed.nearby(site,radius+.07f,[&](int id,Column& c){
+            float d=simd_distance(site,c.site);
+            if(d>radius&&id!=foot)return;
+            float fraction=std::min(1.f,pi*sq(radius)/c.area);
+            soil+=c.extract(c.units(std::max(0.f,c.elevation()-j.pin.y)*fraction));
+            bed.touch(id);
+        });
+        for(size_t k=0;k<ring.size();k++)bed.deposit(ring[k],soil.take(soil.volume()/(ring.size()-k)));
     }
     template<class W>bool install(W& w,Eye e,work::Joint j,Inventory& inv){
         auto why=inspectSeat(w,e,j,inv);
@@ -547,7 +610,18 @@ public:
         ArtifactRef taken;
         if(!next.takeId(j.member->id,taken)||taken!=j.member)return fail("Member unavailable");
         if(j.cord&&(!next.takeId(j.cord->id,taken)||taken!=j.cord))return fail("Cord unavailable");
-        inv=std::move(next);structure.nodes.push_back(j);
+        inv=std::move(next);selectedMember=0;
+        if(expanded&&fit==Rest){
+            if(j.member->shape.treeId&&!j.member->shape.limbs.empty()){
+                auto& b=w.forest.wood.emplace_back();
+                b.id=j.member->id;b.record=j.member;b.shape=j.member->shape;b.pose=j.pose;
+                if(!b.wake())b.resting=true;
+                w.forest.rebuild();
+            }else toss(j.member,j.pose,{},{});
+            feedback="Released";return true;
+        }
+        if(expanded&&fit==Embed){displace(w,j);w.bed.updateMeshes();}
+        structure.nodes.push_back(j);
         feedback=j.hinge?"Hinge fitted":"Member placed";
         settleFrame(w);
         return structure.index(j.member->id)>=0;
@@ -558,12 +632,38 @@ public:
         candidate={};valid=false;title=hinged?"Hinged member":"Free placement";
         hint="Gather a piece or haul timber";cost="";previewColor=0xff997a;
         if(options.empty())return;
+        if(selectedMember)for(size_t i=0;i<options.size();i++)if(options[i]->id==selectedMember)choiceIndex=int(i);
         candidate.member=options[choiceIndex%options.size()];
-        candidate.hinge=hinged;
+        selectedMember=candidate.member->id;
+        candidate.hinge=hinged&&(!expanded||fit==Join);
         candidate.pose=work::rotation(tilt,e.p+e.forward()*reach);
+        if(expanded){
+            title=std::string(fit==Rest?"Rest":fit==Embed?"Embed":hinged?"Hinge":"Join")+
+                (assist?"   ·   F change":"   ·   Free aim");
+            auto& pose=candidate.pose;
+            if(assist){
+                V3 target{},hit{};
+                bool land=w.bed.hit(e.p,e.forward(),target,3.14f);
+                V3 limit=land?target:e.p+e.forward()*3.14f;
+                bool onFrame=trace(e.p,limit,hit);
+                if(onFrame)limit=hit;
+                bool onRock=w.rockIndex.trace(w.props,e.p,limit,hit);
+                if(onRock)limit=hit;
+                if(onRock||onFrame){
+                    // Move the closest point on the actual member to the surface.
+                    pose.origin=limit-e.forward()*(.5f*candidate.member->diameter+.002f);
+                    auto p=work::nearest(*candidate.member,shaping::inversePoint(pose,limit));
+                    pose.origin+=limit-pose.point(p)-e.forward()*.0015f;
+                }else if(land){
+                    pose.origin=target;
+                    float depth=fit==Embed?std::clamp(candidate.member->length*.18f,.045f,.28f):-.002f;
+                    pose.origin.y-=structure.clearance(w,candidate)+depth;
+                }
+            }
+        }
         auto why=inspectSeat(w,e,candidate,inv);
         valid=why.empty();previewColor=valid?0x84ffd3:0xff997a;
-        hint=valid?"Click to place / H hinge / wheel depth":why;
+        hint=valid?(expanded?"Click place   /   R T Y turn   /   Shift fine":"Click to place / H hinge / wheel depth"):why;
         cost=std::string(itemName(candidate.member->item))+"   "+std::to_string(candidate.member->grams)+" g"+(candidate.cord?" + cord":"");
         shaping::rigid(preview,candidate.member->shape,candidate.pose);
         for(auto& v:preview.v)v.albedo=previewColor;
@@ -663,12 +763,12 @@ public:
         for(size_t i=0;i<saved.size();i++){
             const HousePlan& p=saved[i];
             if(!inBounds(p.center)||!std::isfinite(p.angle)||!std::isfinite(p.level)
-                ||p.level<.08f||p.level>64.f||p.gable<0||p.gable>1
+                ||p.level<(expanded?-64.f:.08f)||p.level>(expanded?170.f:64.f)||p.gable<0||p.gable>1
                 ||(p.roof&&!p.supportsRoof())||(p.panelCount()==4&&!p.hasDoor()))return false;
             for(int s=0;s<4;s++){
                 HousePart a=p.panels[s];
                 if(a!=HousePart::Empty&&a!=HousePart::Wall&&a!=HousePart::Window&&a!=HousePart::Door)return false;
-                if(!inBounds(p.world(r,r,s))||!std::isfinite(p.ground[s])||p.ground[s]<.08f
+                if(!inBounds(p.world(r,r,s))||!std::isfinite(p.ground[s])||p.ground[s]<(expanded?-64.f:.08f)
                     ||fabsf(p.ground[s]-p.level)>1.7f||fabsf(p.ground[s]-p.ground[(s+1)&3])>1.15f)return false;
                 if(a!=HousePart::Door&&p.open[s])return false;
             }
@@ -706,7 +806,7 @@ public:
         title.clear(); cost.clear(); hint.clear(); feedback.clear();
     }
     void cycle(){
-        if(freeBuild){++choiceIndex;return;}
+        if(freeBuild){++choiceIndex;selectedMember=0;return;}
         if(!active)return;
         if(choice.part==HousePart::Deck) {
             nearby.requested=nearby.blocked;

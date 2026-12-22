@@ -76,7 +76,11 @@ inline const char* check(const Artifact& stick) {
 
 // The stock order is the selection order, including after a save and reload.
 // There are no mutable counts. Every transfer moves the chosen physical objects.
+namespace archive {template<bool>struct Archive;}
 class Inventory {
+    // A hand-arranged pack can fit when first-fit insertion would fail.
+    // The archive validates its saved layout immediately after the stock.
+    template<bool> friend struct archive::Archive;
     Stock carried;
     ArtifactRef external;
     static int supported(const Artifact& pack){
@@ -127,6 +131,7 @@ public:
     std::array<uint64_t,4> shortcuts{};
     void arrange(){
         pockets.sync(carried,external);
+        pockets.packing.reconcile(carried);
         for(auto& id:shortcuts)if(id&&(!find(id)||find(id)==external))id=0;
     }
     void pin(int index,uint64_t id){
@@ -185,6 +190,10 @@ public:
            after->item!=before->item||after->milligrams()>before->milligrams())return false;
         auto it=std::find(carried.begin(),carried.end(),before);
         if(it==carried.end())return false;
+        if(before->shape.v.size()!=after->shape.v.size()){
+            auto next=carried;next[it-carried.begin()]=after;
+            if(!pockets.packing.reconcile(next))return false;
+        }
         *it=after;
         return true;
     }
@@ -200,15 +209,19 @@ public:
     // An unworn pack has no effect on carried weight. The candidate must
     // already contain it for the higher limit to apply, even on a bulk transfer.
     bool canPut(const ArtifactRef& a) const {
+        auto copy=*this;
+        return copy.put(a);
+    }
+    bool put(ArtifactRef a) {
         if (!validArtifact(a)||(external&&overlaps(external,a))) return false;
         if (a->item==Item::Pack&&has(Item::Pack)) return false;
         int limit=a->item==Item::Pack?supported(*a):capacity();
         if (a->milligrams()>int64_t(limit)*1000-stockMilligrams(carried)) return false;
         for (auto& b:carried) if (overlaps(a,b)) return false;
-        return true;
-    }
-    bool put(ArtifactRef a) {
-        if (!canPut(a)) return false;
+        if(a->item==Item::Pack){
+            Stock next=carried;next.push_back(a);
+            if(!pockets.packing.reconcile(next))return false;
+        }else if(!pockets.packing.place(*a))return false;
         carried.push_back(std::move(a));
         return true;
     }
@@ -216,7 +229,7 @@ public:
         if (objects.empty()) return true;
         if (external) for (auto& a:objects) if (overlaps(a,external)) return false;
         Stock next=carried;
-        if (!appendStock(next,objects)||!fits(next)) return false;
+        if (!appendStock(next,objects)||!fits(next)||!pockets.packing.reconcile(next)) return false;
         carried.swap(next);
         return true;
     }
@@ -245,8 +258,13 @@ public:
         }
         for (auto it=carried.begin();it!=carried.end();++it) if ((*it)->id==id) {
             if ((*it)->item==Item::Pack&&stockMilligrams(carried)-(*it)->milligrams()>handCapacity*1000LL) return false;
+            if((*it)->item==Item::Pack){
+                auto rest=carried;rest.erase(rest.begin()+(it-carried.begin()));
+                if(!pockets.packing.reconcile(rest))return false;
+            }
             out=*it;
             carried.erase(it);
+            std::erase_if(pockets.packing.entries,[&](auto& row){return row.id==id;});
             return true;
         }
         return false;
@@ -256,7 +274,9 @@ public:
         if (!splitStock(available(),cost,selected,rest)) return false;
         bool stillHauling=external&&!rest.empty()&&rest.front()==external;
         if (stillHauling) rest.erase(rest.begin());
-        if (!fits(rest)||!appendStock(out,selected)) return false;
+        auto packing=pockets.packing;
+        if (!fits(rest)||!packing.reconcile(rest)||!appendStock(out,selected)) return false;
+        pockets.packing=std::move(packing);
         if (!stillHauling) external.reset();
         carried.swap(rest);
         return true;

@@ -30,6 +30,16 @@ struct PanelArt : Ink {
     }
     static std::string property(const Artifact& a,const Inventory& inv){
         char str[128];
+        if(a.matter.iron||a.matter.ore){
+            snprintf(str,sizeof(str),"%lld g iron   /   %lld g ore   /   %.0f °C",a.matter.iron/1000,a.matter.ore/1000,a.matter.temperature);
+            return str;
+        }
+        if(a.item==Item::Stone||a.item==Item::Assembly){
+            auto p=ContactProfile::measure(a.shape,X,Y,a.wear);
+            snprintf(str,sizeof(str),"Face %.1f × %.1f mm    •    Cutting %.0f%%    •    Piercing %.0f%%    •    %.1f g lost",
+                     p.span*1000,p.depth*1000,100*p.edge,100*p.point,a.edgeLoss()*.001);
+            return str;
+        }
         if(a.item==Item::Axe||a.item==Item::Pick){
             StoneEdge edge;
             edge.mount(a);
@@ -84,10 +94,12 @@ struct PanelArt : Ink {
         bevel(r.inset(2),6,0x102025);
         line(129,125,1023,1,slate);
         line(476,140,1,498,slate);
-        tab(ui,ui.kitTab,"Inventory",!ui.bench.open&&!ui.storing());
-        tab(ui,ui.bookTab,"Recipes",ui.catalog);
+        tab(ui,ui.kitTab,"Backpack",!ui.bench.open&&!ui.storing()&&!ui.projects);
+        tab(ui,ui.bookTab,"Journal",ui.catalog);
         tab(ui,ui.workTab,"Workbench",ui.working());
         if(ui.basket>=0)tab(ui,ui.storageTab,"Basket",ui.storing());
+        else tab(ui,ui.storageTab,"Projects",ui.projects);
+        if(!ui.bench.open&&ui.basket<0)button(ui,ui.combineToggle,ui.layering?"Stack ▾":"Combine ▾",true,ui.layering);
         button(ui,ui.newButton,"+ New recipe",true);
         button(ui,ui.shareButton,"Share...",true);
         button(ui,ui.closeButton,"Close",true);
@@ -101,6 +113,57 @@ struct PanelArt : Ink {
         }else if(validItem(kind))icon(kind,r.cx(),r.cy()-8,31,faint?.48f:1);
         if(validItem(kind))label(r.cx(),r.y+r.h-7,itemName(kind),13,cream,Body,.5f,1,0,r.w-6);
     }
+    void packView(const World& w,const Interface& ui,bool right,float x){
+        auto& pack=ui.layout(w,right).packing;
+        auto hover=ui.idAt(w,ui.pointer,right);
+        auto dragging=ui.find(w,ui.drag.id,ui.drag.right);
+        int to=ui.packAt(w,ui.pointer,right);
+        PackingLayout::Entry ghost{};
+        bool fits=false,combine=false;
+        if(dragging&&ui.drag.moving&&to!=ui.outside){
+            if(ui.layout(w,ui.drag.right).packing.find(dragging->id)){
+                ghost=ui.landing(w,ui.drag,to,right);fits=pack.fits(ghost);
+                auto obj=ui.find(w,hover,right);
+                combine=!ui.layering&&!ui.storing()&&obj&&obj!=dragging&&ui.pairing(dragging->item,obj->item)!=work::Op::Guide;
+            }
+        }
+        for(int at=right?0:PackingLayout::tow;at<pack.cols*pack.rows;at++){
+            auto r=ui.packCell(pack,at,right);
+            auto id=pack.top(at);
+            if(at==PackingLayout::tow&&w.survival.inv.hauled())id=w.survival.inv.hauled()->id;
+            bool preview=ghost.id&&pack.covers(ghost,at);
+            C edge=preview?(combine||fits?mint:coral):id&&id==hover?cream:id&&id==ui.focus?gold:slate;
+            bevel(r.inset(.8f),3,edge);
+            bevel(r.inset(edge==slate?1.7f:2.8f),2,preview?leaf:id?teal:night);
+            if(at<0){
+                if(auto obj=ui.find(w,id,right))this->preview({r.x+3,r.y+2,r.w-6,31},obj,1.35f);
+                label(r.cx(),r.y+45,std::array{"Left","Right","Sling","Frame","Haul"}[-at-1],12,id?cream:grey,Body,.5f);
+            }
+        }
+        for(auto& e:pack.entries){
+            if(e.at<0||pack.top(pack.first(e))!=e.id)continue;
+            auto r=ui.packCell(pack,e.at,right);
+            r.w*=e.shape.w;r.h*=e.shape.h;
+            auto obj=ui.find(w,e.id,right);
+            if(e.kind==Item::Cord||e.kind==Item::Fibre)icon(e.kind,r.cx(),r.cy(),31);
+            else preview(r.inset(2),obj,e.turn*pi*.5f,0);
+            int n=0;
+            for(auto& other:pack.entries)n+=other.at==e.at;
+            auto start=ui.packCell(pack,pack.first(e),right);
+            if(n>1){
+                bevel({start.x+2,start.y+2,22,16},3,night);
+                label(start.x+13,start.y+15,std::to_string(n),13,cream,Mono,.5f);
+            }
+            float depth=float(pack.occupied(pack.first(e)))/pack.depth;
+            line(start.x+4,start.y+start.h-6,(start.w-8)*depth,3,depth>.85f?gold:mint);
+        }
+        auto e=pack.find(ui.focus);
+        bool ok=e&&e->at>=0;
+        button(ui,ui.packOption(0,right),"Rotate",ok);
+        button(ui,ui.packOption(1,right),"Next layer",e&&pack.occupied(pack.first(*e),e->id));
+        if(!right)button(ui,ui.packOption(2),"Name",bool(e));
+        if(right)label(x,477,"Bars show packed thickness",15,muted);
+    }
     void grid(const World& w,const Interface& ui,bool right=false){
         auto& inv=w.survival.inv;
         auto& layout=ui.layout(w,right);
@@ -111,11 +174,13 @@ struct PanelArt : Ink {
         bool models=!right&&ui.mockups();
         bool paged=ui.working()&&!models&&layout.pages()>1;
         if(paged)cap(x+49,158,"PAGE "+std::to_string(page+1)+" / "+std::to_string(layout.pages()));
-        else cap(x,159,models?"MODELS":right?"BASKET":inv.has(Item::Pack)?"FRAME PACK":"CARRIED");
+        else cap(x,159,models?"MODELS":right?"BASKET":inv.has(Item::Pack)?"FRAME PACK":"DAY PACK");
         label(x+(paged?286:335),159,paged?mass(grams):models?"Planning only":mass(grams)+" / "+mass(capacity),15,muted,Mono,1);
         if(!models)bar(x,173,335,grams,capacity);
         auto& b=ui.bench;
         auto focused=ui.selected(w);
+        if(!ui.bench.open)packView(w,ui,right,x);
+        else{
         for(int i=0;i<Pockets::pageSize;i++){
             auto r=ui.cell(i,right);
             if(models){
@@ -173,6 +238,7 @@ struct PanelArt : Ink {
         button(ui,ui.pager(true,right),">",page+1<layout.pages());
         auto text=std::to_string(page+1)+" / "+std::to_string(layout.pages());
         label(x+167,531,"Page "+text,15,muted,Mono,.5f);
+        }
         if(ui.storing()){
             if(focused&&ui.find(w,focused->id,right)){
                 label(x,590,std::string(itemName(focused->item))+"   "+weight(focused->grams),19,cream);
@@ -190,7 +256,8 @@ struct PanelArt : Ink {
             if(obj&&(obj->item==Item::Cord||obj->item==Item::Arrow||obj->item==Item::Fibre))
                 icon(obj->item,r.cx()+4,r.cy()+3,34);
             else if(obj)preview({r.x+12,r.y+8,44,44},obj);
-            else icon(belt[i],r.cx()+4,r.cy()+3,34,i?.45f:1.f);
+            else if(!i)icon(Item::Count,r.cx()+4,r.cy()+3,34);
+            else label(r.cx(),r.cy()+7,"+",21,grey,Body,.5f);
             label(r.x+6,r.y+16,std::to_string(i+1),13,pinned?mint:cream,Mono);
         }
     }
@@ -208,7 +275,55 @@ struct PanelArt : Ink {
         label(640,450,"Double-click to move one piece.",15,muted,Body,.5f);
         button(ui,ui.dismantleButton,"Dismantle empty basket",w.storage.baskets[ui.basket].empty());
     }
+    void projectView(const World& w,const Interface& ui){
+        auto& h=w.industry.hearth;auto& c=w.industry.cart;
+        bool cart=ui.wagon,ready=cart?c.complete():h.complete();
+        auto& parts=cart?c.parts:h.parts;
+        int n=int(cart?c.bill.size():h.bill.size());
+        auto a=ui.selected(w);
+        tab(ui,ui.siteTab(false),"Charcoal bloomery",!cart);
+        tab(ui,ui.siteTab(true),"Roller cart",cart);
+        for(int i=0;i<n;i++){
+            bool fitted=i<int(parts.size());
+            auto kind=cart?c.bill[i]:h.bill[i];
+            slot(ui,{489.f+i*110,202,103,85},fitted?parts[i]:ArtifactRef{},kind,
+                 fitted?mint:i==int(parts.size())?gold:slate,!fitted);
+        }
+        bool fits=a&&(cart?c.accepts(parts.size(),*a):h.accepts(parts.size(),*a));
+        if(!ready){
+            auto action=parts.empty()?"Start on the ground ahead":"Fit next piece";
+            button(ui,ui.siteAction(0),fits?action:"Select the highlighted material",fits,true);
+            label(489,405,cart?"Fit two rails, two round axles and a cord on each end.":"Fit three stones, a wooden air pipe and a cord.",19,cream);
+            label(489,444,cart?"Choose sticks over 38 cm long. Thick axles roll farther per turn.":"Use stones over 100 g. Save rust-colored ore for the furnace.",16,mint);
+            label(489,488,"Drag a piece here to fit it. Close the pack to see your work.",16,muted);
+        }else if(cart){
+            cap(489,346,c.hitched?"HITCHED":"PARKED");
+            label(489,395,"Cargo    "+mass(stockGrams(c.cargo))+" / "+mass(c.limit()),24,cream);
+            bar(489,415,635,stockGrams(c.cargo),c.limit());
+            label(489,453,c.cargo.empty()?"Drag cargo here to load it.":"On top    "+specimenName(*c.cargo.back()),16,mint);
+            button(ui,ui.siteAction(1),c.hitched?"Park cart":"Hitch and pull",true,true);
+            button(ui,ui.siteAction(2),"Load selected",bool(a));
+            button(ui,ui.siteAction(3),"Take top piece",!c.cargo.empty());
+        }else{
+            label(489,339,std::to_string(int(h.heat))+" °C",29,cream,Book);
+            label(1146,339,std::to_string(h.fuel/1000)+" g charcoal   /   "+mass(stockGrams(h.charge))+" loaded",16,mint,Mono,1);
+            bar(489,361,659,int(h.heat),1310);
+            auto tip=h.ready()?"Draw the iron, then drop a stone onto it while it is hot.":
+                !h.fuel?"Char a stick for fuel. Look for rust bands on exposed rocks.":
+                h.charge.empty()?"Load ore or a piece of iron to reheat.":h.reheating()?"Pump the bellows to 850 °C.":
+                "Pump above 1020 °C. Hold heat for "+std::to_string(3-int(h.soak))+" seconds.";
+            label(489,410,tip,18,cream);
+            label(489,443,"Each stroke advances the fire by one second. It burns while you walk.",16,muted);
+            button(ui,ui.siteAction(1),"Char selected stick",a&&a->item==Item::Stick);
+            button(ui,ui.siteAction(2),"Load ore or iron",a&&(a->matter.ore||a->matter.iron));
+            button(ui,ui.siteAction(3),"Pump bellows",h.fuel,!h.ready());
+            button(ui,ui.siteAction(4),"Draw iron",h.ready(),h.ready());
+            button(ui,ui.siteAction(6),"Bank and unload",true);
+        }
+        button(ui,ui.siteAction(5),"Recover parts",!parts.empty());
+    }
     void kit(const World& w,const Interface& ui){
+        if(ui.projects){projectView(w,ui);return;}
         if(ui.storing()){storage(w,ui);return;}
         auto obj=ui.subjectObject(w);
         auto& inv=w.survival.inv;
@@ -221,8 +336,8 @@ struct PanelArt : Ink {
         }
         auto& a=*obj;
         bool sub=!ui.lineage.empty(),many=inv.count(a.item)>1;
-        auto title=std::string(sub?"Part   /   ":"")+itemName(a.item);
-        label(820,167,title,27,cream,Book,.5f);
+        auto title=std::string(sub?"Part   /   ":"")+specimenName(a);
+        label(820,167,title,27,cream,Book,.5f,1,0,540);
         button(ui,ui.previousObject,"<",many||sub);
         button(ui,ui.nextObject,">",many||sub);
         bevel(ui.previewBox.inset(-6),5,night);
@@ -231,10 +346,19 @@ struct PanelArt : Ink {
         label(1152,404,ui.tag(a.id),16,muted,Mono,1);
         label(489,433,property(a,inv),16,mint,Body,0,1,0,657);
         if(a.parts.empty()){
-            label(489,484,ui.pinned?"Select a second stick for your bow.":"Drag to rearrange, pin to the quick bar or work on a piece.",17,cream);
-            if(ui.axePractice&&!ui.pinned&&!inv.has(Item::Axe))
-                label(489,512,"Open Recipes and follow Knap stone  →  Cord  →  Axe.",16,mint);
-            else label(489,512,w.survival.guidance(a.item),15,muted,Body,0,1,0,652);
+            auto& pack=inv.pockets.packing;
+            if(auto e=pack.find(a.id);e&&e->at>=0){
+                auto text=std::to_string(e->shape.w)+" × "+std::to_string(e->shape.h)+" cells     "+
+                    std::to_string(pack.occupied(pack.first(*e)))+" / "+std::to_string(pack.depth)+" mm packed";
+                if(a.item==Item::Fibre||a.item==Item::Cord)text+="    •    Compressed";
+                label(489,476,text,16,cream);
+            }
+            std::string tip=a.item==Item::Stone?"Drop onto stone to strike or wood to scrape. Drop wood onto stone to bind.":
+                a.item==Item::Fibre?"Work on two fibres to twist cord. Drag the top layer to separate it.":
+                a.item==Item::Stick?"Drop onto stone to bind, or a second stick for a bow.":w.survival.guidance(a.item);
+            if(a.matter.ore)tip="Open Projects to load this ore into a bloomery.";
+            if(a.matter.iron)tip=a.matter.temperature>=640?"Drop a stone onto this piece to hammer it.":"Reheat in a bloomery or drop a handle onto the iron to bind it.";
+            label(489,510,tip,16,mint,Body,0,1,0,652);
         }
         for(size_t i=0;i<6&&ui.page+i<a.parts.size();i++){
             auto part=a.parts[ui.page+i];slot(ui,ui.partCell(int(i)),part,part->item,slate);
@@ -378,23 +502,37 @@ struct PanelArt : Ink {
                 }
                 if(s.tool.sharp)label(896,456,"Use a sharp edge for this step.",15,mint);
                 if(b.multiPass())label(896,483,"Repeat to work the same piece.",15,muted);
-                if(s.op<=work::Op::Grind)label(896,505,"Drag to move the gold cut line.",15,muted);
+                if(s.op<=work::Op::Grind)label(896,505,"Drag to move the white outline.",15,muted);
                 else if(s.op==work::Op::Bind)label(896,505,"Drag to position the second part.",15,muted);
                 else if(b.grouped())label(896,505,"Check the selected materials.",15,muted);
                 button(ui,ui.leaveButton,"Browse recipes",true);
             }else{
                 cap(896,158,"CHOOSE AN ACTION");
-                for(int i=0;i<int(work::Op::Guide);i++)button(ui,ui.operationCell(i),work::verb(work::Op(i)),true,i==int(s.op));
+                auto base=inv.find(b.a);
+                for(int i=0;i<int(work::Op::Guide);i++)button(ui,ui.operationCell(i),
+                    base&&base->matter.iron?work::forgingVerb(work::Op(i)):work::verb(work::Op(i)),true,i==int(s.op));
                 line(896,335,256,1,slate);
                 auto count=int(b.draft.steps.size())+!b.alreadyAdded();
-                cap(896,364,"DRAFT   /   "+std::to_string(count)+(count==1?" STEP":" STEPS"),muted);
-                for(int i=std::max(0,count-5);i<count;++i){
+                bool shaping=s.op<=work::Op::Grind;
+                if(shaping){
+                    auto r=ui.effortBar;
+                    cap(896,364,"STRIKE ENERGY",mint);
+                    label(1152,364,std::to_string(int(s.effort))+" J",16,cream,Mono,1);
+                    line(r.x,r.cy()-2,r.w,4,slate);
+                    line(r.x,r.cy()-2,r.w*s.effort/50,4,gold);
+                    bevel({r.x+r.w*s.effort/50-5,r.cy()-10,10,20},3,cream);
+                    label(896,424,"Double-click the surface to work it.",15,muted,Body,0,1,0,256);
+                }
+                int first=std::max(0,count-(shaping?3:5));
+                float y0=shaping?454:364;
+                cap(896,y0,"DRAFT   /   "+std::to_string(count)+(count==1?" STEP":" STEPS"),muted);
+                for(int i=first;i<count;++i){
                     bool active=i==count-1;
                     auto& step=i==int(b.draft.steps.size())?s:b.draft.steps[i];
-                    float y=390+(i-std::max(0,count-5))*39;
+                    float y=y0+26+(i-first)*39;
                     label(896,y+6,std::to_string(i+1),15,active?gold:muted,Mono);
                     icon(resultKind(step),947,y,27);
-                    label(973,y+6,work::verb(step.op),16,active?gold:cream,Body,0,1,0,172);
+                    label(973,y+6,step.target.substance==1+int(cells::Kind::Iron)?work::forgingVerb(step.op):work::verb(step.op),16,active?gold:cream,Body,0,1,0,172);
                 }
             }
             if(!b.grouped())button(ui,ui.adjustButton,"Adjust fit and angle",true);
@@ -461,7 +599,7 @@ struct PanelArt : Ink {
             bevel(r,5,border);bevel(r.inset(2),4,0x1d3438);
             if(obj)preview({r.x+7,r.y+8,45,46},obj);
             else icon(role.kind,r.x+30,r.cy(),38,.55f);
-            auto name=std::string(itemName(obj?obj->item:role.kind));
+            auto name=obj?specimenName(*obj):std::string(itemName(role.kind));
             auto text=obj?weight(obj->grams):role.from>=0?"Step "+std::to_string(role.from+1):
                 b.following?(role.sharp?"Need sharp edge":"Missing"):"Model";
             std::string part=i?(s.op==work::Op::Bind?"Attach":s.op==work::Op::Twist||s.op==work::Op::Weave||
@@ -484,6 +622,8 @@ struct PanelArt : Ink {
         button(ui,ui.resetButton,"Reset",true);button(ui,ui.zoomOut,"-",true);button(ui,ui.zoomIn,"+",true);
         std::string hint=ui.grip?"Click the preview to set your grip.":ui.orbiting?"Drag the preview to turn it.":
             use?b.detail:!ready?"Drag a piece to each slot or click one, then its slot.":purpose(s);
+        bool forge=inv.find(b.a)&&inv.find(b.a)->matter.iron&&s.op<=work::Op::Grind;
+        if(forge&&!use)hint="Aim on the hot iron. Turn to work another face.";
         label(489,546,hint,16,cream,Body,0,1,0,384);
         std::string detail=b.status.empty()?b.detail:b.status;
         if(b.status.empty()&&!use){
@@ -497,6 +637,7 @@ struct PanelArt : Ink {
             button(ui,ui.motionButton,b.modes[b.motion],true);button(ui,ui.equipButton,"Equip",true,true);
         }else{
             auto go=s.op==work::Op::Guide?"Make "+std::string(itemName(s.target.kind)):std::string(work::verb(s.op));
+            if(forge)go=work::forgingVerb(s.op);
             if(b.multiPass()){
                 button(ui,ui.singleButton,go,ready);button(ui,ui.repeatButton,"Repeat passes",ready,true);
             }else button(ui,ui.applyButton,ready?go:"Needs materials",ready,true);
@@ -518,13 +659,18 @@ struct PanelArt : Ink {
         }
         if(message.empty()&&!ui.drag.moving&&!ui.mockups()){
             bool right=ui.storing()&&ui.pointer.x>800;
-            auto id=ui.layout(w,right).at(ui.indexAt(ui.pointer,right));
+            auto id=ui.idAt(w,ui.pointer,right);
             std::string note;
             if(auto obj=ui.find(w,id,right))
-                note=std::string(itemName(obj->item))+"   "+weight(obj->grams)+"   "+ui.tag(id);
+                note=specimenName(*obj)+"   "+weight(obj->grams)+"   "+ui.tag(id);
             if(!ui.working()&&!ui.storing())for(int i=1;i<=4;i++)
                 if(ui.quick(i).contains(ui.pointer)&&w.survival.inv.shortcuts[i-1])note="Right-click to unpin";
-            if(!note.empty()&&ui.basket<0)label(561,100,note,15,mint,Body,0,1,0,231);
+            if(!note.empty()&&ui.basket<0){
+                float width=std::min(365.f,measure(note,15)+24);
+                float x=std::min(ui.pointer.x+12,1150-width),y=std::max(126.f,ui.pointer.y-34);
+                bevel({x,y,width,26},4,night);
+                label(x+12,y+18,note,15,mint,Body,0,1,0,width-24);
+            }
         }
         if(ui.drag.moving){
             auto obj=ui.find(w,ui.drag.id,ui.drag.right);
@@ -532,7 +678,13 @@ struct PanelArt : Ink {
             auto p=simd_min(ui.pointer,viewport.bottomRight()-V2{137,55});
             bevel({p.x+8,p.y+8,125,43},5,gold);
             icon(kind,p.x+31,p.y+29,30);
-            label(p.x+52,p.y+35,itemName(kind),15,night,Body,0,1,0,73);
+            std::string action=itemName(kind);
+            if(obj&&!ui.layering&&!ui.bench.open&&!ui.storing())if(auto other=ui.find(w,ui.idAt(w,ui.pointer));other&&other!=obj){
+                auto op=ui.pairing(kind,other->item);
+                if(op!=work::Op::Guide)action=op==work::Op::Strike?"Strike":op==work::Op::Bind?"Bind":
+                    op==work::Op::Twist?"Twist":op==work::Op::String?"String":"Scrape";
+            }
+            label(p.x+52,p.y+35,action,15,night,Body,0,1,0,73);
         }
     }
 };

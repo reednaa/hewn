@@ -9,6 +9,9 @@ int main(){@autoreleasepool{
     b.entries.emplace(tower.key(),tower);
     auto portable=b.subset({tower.key()});
     assert(portable.entries.size()==2);
+    auto forge=portable;
+    forge.entries.at(include.include).steps.front().tool.substance=1+int(cells::Kind::Iron);
+    assert(files::decode(files::encode(forge)).plan(tower.key())[0].tool.substance==1+int(cells::Kind::Iron));
     auto data=files::encode(portable);
     auto incoming=files::decode(data);
     assert([files::encode(incoming) isEqual:data]);

@@ -17,7 +17,7 @@ struct Bench {
         if(!recorded||draft.steps.empty())return false;
         auto same=[](const Role& a,const Role& b){
             return a.kind==b.kind&&a.from==b.from&&a.length==b.length&&a.diameter==b.diameter&&
-                a.tolerance==b.tolerance&&a.sharp==b.sharp;
+                a.tolerance==b.tolerance&&a.sharp==b.sharp&&a.substance==b.substance;
         };
         const auto& p=previous;
         const auto& s=cursor;
@@ -63,6 +63,18 @@ struct Bench {
         for(auto& part:inputs)stock.push_back(inv.find(part.id));
         return stock;
     }
+    void seatHead(const Inventory& inv){
+        if(cursor.op!=Op::Bind||(following&&key!="field.hatchet@1"))return;
+        auto handle=inv.find(a),head=inv.find(b);
+        if(!handle||!head||handle->item!=Item::Stick||head->item!=Item::Stone)return;
+        // Start with coincident contact points on the two actual skins.
+        // The player can still slide, rotate or reverse the head.
+        auto mount=rotation(cursor.angles);
+        auto pin=nearest(*handle,Y*(handle->length*.37f)+X*(handle->diameter*.66f));
+        auto seat=nearest(*head,inversePoint(mount,-X*head->length));
+        cursor.at=pin-mount.direction(seat);
+        cursor.grip=-Y*handle->length*.37f;
+    }
     bool assign(World& w,int index,ArtifactRef object,Item standIn=Item::Count){
         if(showResult){status="Choose the next action first";return false;}
         if(grouped()){
@@ -87,8 +99,9 @@ struct Bench {
                     return false;
                 }
                 (index?job.tool:job.target)=object->id;
-            }else role={object->item};
+            }else {role={object->item};role.substance=Role::match(*object);}
             id=object->id;
+            seatHead(w.survival.inv);
         }else{
             if(following||!validItem(standIn)){status="Use real materials when following a recipe";return false;}
             role={standIn};placeholder(index,0);
@@ -121,7 +134,9 @@ struct Bench {
         if(s.needsTool()&&!b&&s.tool.from<0&&!s.tool.length){
             if(auto p=w.notebook.job.choose(inv,s.tool,0,a))b=p->id;
         }
-        cursor=s;
+        if(auto obj=inv.find(a))s.target.substance=Role::match(*obj);
+        if(auto obj=inv.find(b))s.tool.substance=Role::match(*obj);
+        cursor=s;seatHead(inv);
     }
     void fresh(World& w,ArtifactRef object={}){
         draft={};recorded=false;following=false;w.notebook.job={};cursor={};
@@ -136,7 +151,7 @@ struct Bench {
         auto lower=[](std::string s){for(char& c:s)c=char(tolower((unsigned char)c));return s;};
         if(!book)return;
         for(auto& [k,d]:book->entries)
-            if(lower(d.name+" "+d.author+" "+d.collection+" "+d.description).find(lower(filter))!=std::string::npos)
+            if(k!="field.Axe@1"&&k!="field.Pick@1"&&lower(d.name+" "+d.author+" "+d.collection+" "+d.description).find(lower(filter))!=std::string::npos)
                 visible.push_back(k);
         // Keep the two-stone introduction and its follow-ups together.
         constexpr const char* firstGuides[]={"field.Stone@1","field.stake@1","field.Cord@1","field.hatchet@1"};
@@ -164,7 +179,7 @@ struct Bench {
         if(grouped()){a=b=0;return;}
         auto p=j.choose(inv,cursor.target,j.target);
         auto q=cursor.needsTool()?j.choose(inv,cursor.tool,j.tool,p?p->id:0):ArtifactRef{};
-        a=p?p->id:0;b=q?q->id:0;
+        a=p?p->id:0;b=q?q->id:0;seatHead(inv);
     }
     void show(World& w,ArtifactRef selected={}){
         open=true;list();
@@ -273,12 +288,17 @@ struct Bench {
             if(cursor.op<=Op::Grind){
                 auto n=rotation(cursor.angles).x;
                 float d=cutOffset(*input,cursor,n);
-                auto cut=cleave(input->shape,n,d);
-                if(w.actions.estimates){
+                if(w.actions.estimates&&input->matter.iron){
+                    Forging(*input,u.get(),cursor).draw(model,*input);
+                    for(auto& v:model.v)if((v.attrs&255)==Steel)
+                        v.albedo=mixColor(v.albedo,0xff792c,smooth(540,1200,input->matter.temperature));
+                }else if(w.actions.estimates){
+                    auto method=cursor.op==Op::Scrape?Method::Scrape:Method::Strike;
+                    auto cut=fracture(*input,input->shape,n,d,method);
                     float r=std::clamp(input->diameter*.007f,.00022f,.0016f);
                     for(auto& seam:cut.seams)model.rod(seam.p,seam.q,r,r,5,0xffffff,ContactLine);
                     auto offset=std::min(input->diameter*.16f,.002f*sqrtf(cursor.effort));
-                    auto shadow=cleave(input->shape,n,d+(cursor.side?offset:-offset));
+                    auto shadow=fracture(*input,input->shape,n,d+(cursor.side?offset:-offset),method);
                     for(auto& seam:shadow.seams){
                         auto a=seam.p,b=seam.q;
                         int count=std::clamp(int(simd_distance(a,b)/(r*6)),1,16);
@@ -318,6 +338,9 @@ struct Bench {
             char buf[128];
             snprintf(buf,sizeof(buf),"%.1f cm long    %.1f mm tip    %.0f deg edge    %.2f kg m2",t->length*100,m.tip*1000,m.wedge*180/pi,m.inertia);
             detail=buf;
+            if(t->matter.iron)detail=std::to_string(int(t->matter.temperature))+" °C    /    "+
+                std::to_string(int(m.size.x*1000))+" × "+std::to_string(int(m.size.y*1000))+" × "+
+                std::to_string(int(m.size.z*1000))+" mm";
             if(!showResult&&cursor.op==Op::Bind&&u){
                 auto cord=inv.find(Item::Cord);
                 float load=cord?strength(*cord,wrapRadius(*t,*u)):0;
@@ -459,7 +482,11 @@ struct Bench {
         showResult=result.complete&&!cursor.placed()&&result.id;
         if(auto p=w.survival.inv.find(result.id)){
             a=result.id;
-            if(result.complete)status=std::string(itemName(p->item))+" ready";
+            if(result.complete){
+                if(p->matter.iron&&!following&&cursor.op<=Op::Grind){
+                    showResult=false;status.clear();
+                }else status=result.message=="Work complete"?specimenName(*p)+" ready":result.message;
+            }
             else if(following){cursor.target.from=-1;job.steps[job.done.size()]=cursor;}
             if(!w.survival.inv.find(b))b=0;
         }

@@ -5,8 +5,8 @@
 
 namespace sw::botany {
 
-// The folded blade has a material coordinate along its vein. A uniform
-// row of sites gives a Voronoi interface between consecutive fibres.
+// The folded blade has a material coordinate along its vein. A tear
+// follows the weak interval between two veins on each folded flank.
 // A physical cut partitions every intersected facet on that interface.
 // Offsets, velocities and pigment are interpolated on the original skin.
 struct LeafShear {
@@ -19,32 +19,14 @@ struct LeafShear {
         float at,flex;
     };
     static int sites(const TreeLimb& l){
-        return std::clamp(int(ceilf(simd_distance(l.a,l.b)/.0025f)),1,65536);
+        return Veins(l).count;
     }
     static int end(const TreeLimb& l){
-        return std::max(1,int(lroundf(l.u1*sites(l))));
+        return Veins(l).end;
     }
     static void identify(WoodChip& part,int first,int end){
         part.atoms.reserve(end-first);
         for(int id=first;id<end;id++)part.atoms.push_back(id);
-    }
-    // Reproject the point of impact through the current bend. The same
-    // point may lie a long way from the undeformed material in the wind.
-    static float locate(const Sample* v,V3 hit,float& best,float prior){
-        V3 a=v[0].p+v[0].state.shift;
-        V3 b=v[1].p+v[1].state.shift-a,c=v[2].p+v[2].state.shift-a;
-        V3 n=cross(b,c);
-        float h=simd_dot(n,n);
-        if(h<1.e-18f)return prior;
-        V3 q=hit-a;
-        float x=saturate(simd_dot(cross(q,c),n)/h);
-        float y=saturate(simd_dot(cross(b,q),n)/h);
-        float sum=std::max(1.f,x+y);
-        x/=sum;y/=sum;
-        float d=simd_length_squared(q-b*x-c*y);
-        if(d>=best)return prior;
-        best=d;
-        return v[0].at*(1-x-y)+v[1].at*x+v[2].at*y;
     }
     static Sample interpolate(const Sample& a,const Sample& b,float limit){
         // Always traverse a shared edge in the same order so the two
@@ -95,20 +77,20 @@ struct LeafShear {
         auto old=leaves.capture(l.uid);
         if(old.values.size()!=l.count)return false;
         V3 point=shaping::inversePoint(h.pose,h.hit.point);
-        float best=INFINITY,along=0;
+        Veins veins(l);
+        int index=h.bond<0?veins.locate(m,l,point,[&](uint32_t j){return old.values[j].shift;}):h.bond;
+        if(index<=0||index>=veins.end)return false;
         std::vector<Sample> strip;
         strip.reserve(l.count);
         for(uint32_t j=0;j<l.count;j++){
             auto& v=m.v[l.first+j];
             auto p=shaping::xyz(v);
-            strip.push_back({p,shaping::normal(v),rgb(v.albedo),old.values[j],tissue(v.albedo),
-                treeparts::projection(l,p),float((v.attrs>>8)&255)/255.f});
-            if(j%3==2)along=locate(strip.data()+j-2,point,best,along);
+            auto uv=tissue(v.albedo);
+            strip.push_back({p,shaping::normal(v),rgb(v.albedo),old.values[j],uv,
+                veins.coordinate(l,v),float((v.attrs>>8)&255)/255.f});
         }
-        int total=sites(l),prior=end(l);
-        int index=std::clamp(int(lroundf(along*total)),0,prior-1);
-        if(!index)return false;
-        float limit=float(index)/total;
+        int prior=veins.end;
+        float limit=veins.boundary(index);
         Half base,tip;
         for(uint32_t j=0;j<l.count;j+=3){
             base.clip(strip.data()+j,limit,false);

@@ -10,6 +10,7 @@
 #include "SoilImpact.hpp"
 #include "FoliageContact.hpp"
 #include "LeafShear.hpp"
+#include <optional>
 
 namespace sw {
 
@@ -137,6 +138,55 @@ struct Forest {
         V3 point{};
     } landing;
     std::string feedback;
+    // Only a standing tree has a fixed material frame throughout an axe
+    // swing. Work on an isolated mesh during the backswing and publish
+    // nothing until the ordinary swept contact independently agrees.
+    struct Windup {
+        enum Pass {Sweep,Resolve,Skin,Separate,Fit,Ready} pass=Sweep;
+        WoodImpact hit;
+        Mesh source;
+        wood::FractureWork work;
+        Downwood loose;
+        bool detached=false;
+        bool matches(const WoodImpact& q)const{
+            if(hit.tree!=q.tree||hit.face!=q.face||hit.stone!=q.stone||
+               hit.energy!=q.energy||hit.momentum!=q.momentum||hit.span!=q.span||
+               hit.thickness!=q.thickness||hit.contacts.size()!=q.contacts.size()||
+               !simd_equal(hit.point,q.point)||!simd_equal(hit.motion,q.motion)||
+               !simd_equal(hit.blade,q.blade)||!simd_equal(hit.edge,q.edge)||
+               !simd_equal(hit.normal,q.normal))return false;
+            for(size_t i=0;i<q.contacts.size();i++)
+                if(!simd_equal(hit.contacts[i],q.contacts[i]))return false;
+            return true;
+        }
+        void advance(){
+            switch(pass){
+                case Sweep:work.sweep(source,hit);pass=Resolve;break;
+                case Resolve:work.resolve(source,hit,-9.81f*Y,true);pass=Skin;break;
+                case Skin:work.skin(source,hit);pass=work.result.separated?Separate:Ready;break;
+                case Separate:
+                    detached=wood::detach(source,work.result,loose.shape);
+                    pass=detached?Fit:Ready;
+                    break;
+                case Fit:loose.wake();pass=Ready;break;
+                case Ready:break;
+            }
+        }
+    };
+    std::optional<Windup> windup;
+    void prepare(const WoodImpact& contact){
+        if(contact.surface!=Impact::Tree||size_t(contact.tree)>=trees.size()||
+           !contact.valid()||trees[contact.tree].falling()){
+            windup.reset();return;
+        }
+        auto hit=contact.local({});
+        if(!windup||!windup->matches(hit)){
+            auto& pending=windup.emplace();
+            pending.hit=std::move(hit);
+            pending.source=trees[contact.tree].shape;
+        }
+        windup->advance();
+    }
     void rebuild(bool roots=false){
         auto bound=[&]{
             auto& s=spans.back();
@@ -145,6 +195,7 @@ struct Forest {
         };
         roots=roots||rootRevision==0||rootSpans!=int(trees.size());
         if(roots){
+            windup.reset();
             standing.v.clear();spans.clear();
             for(int i=0;i<int(trees.size());i++){
                 auto& m=trees[i].shape;
@@ -185,8 +236,8 @@ struct Forest {
         }
         return {};
     }
-    int target(Eye eye)const{
-        auto hit=sight(eye);
+    int target(Eye eye)const{return target(eye,sight(eye));}
+    int target(Eye eye,const Hit& hit)const{
         int k=hit.tree;
         if(k<0||trees[k].falling())return -1;
         const auto& t=trees[k];
@@ -274,10 +325,16 @@ struct Forest {
         auto pose=rooted?shaping::Frame{}:body->motion.branches.frame(body->pose,selected);
         auto hit=contact.local(pose);
         V3 gravity=V3{pose.x.y,pose.y.y,pose.z.y}*(-9.81f);
-        auto result=wood::fracture(source,hit,gravity,rooted);
-        if(result.limb<0||(!result.separated&&result.removed.empty()))return false;
-        auto& limb=source.limbs[result.limb];
-        uint32_t uid=limb.uid;
+        if(selected<0)return false;
+        uint32_t uid=source.limbs[selected].uid;
+        bool trunk=source.limbs[selected].role==TreeRole::Trunk;
+        bool prepared=rooted&&windup&&windup->pass==Windup::Ready&&windup->matches(hit);
+        auto result=prepared?std::move(windup->work.result):wood::fracture(source,hit,gravity,rooted);
+        if(prepared)source=std::move(windup->source);
+        if(result.limb<0||(!result.separated&&result.removed.empty())){
+            if(prepared)windup.reset();
+            return false;
+        }
         auto origin=source.treeId;
         last.p=contact.point;last.energy=result.energy;
         last.removed=int(result.removed.size());last.grams=result.grams;
@@ -293,12 +350,11 @@ struct Forest {
         }
         feedback="Cut   "+std::to_string(result.grams)+" g of wood";
         if(result.separated){
-            bool trunk=limb.role==TreeRole::Trunk;
             auto& s=result.hinge;
-            Downwood loose;
+            Downwood loose=prepared?std::move(windup->loose):Downwood{};
             loose.pose=pose;
             V3 impulse=unit(contact.motion)*contact.momentum;
-            if(wood::detach(source,result,loose.shape)){
+            if(prepared?windup->detached:wood::detach(source,result,loose.shape)){
                 loose.id=specimenId(origin,0x220000u+cuts++);
                 // Each surviving shoot carries its prior bend and velocity
                 // onto the separated limb, matched by source and shoot uid.
@@ -310,7 +366,8 @@ struct Forest {
                     tree->leaves.fit(source);
                     if(tree->leaves.points.empty())tree->stir=0;
                 }
-                loose.wake();
+                if(!prepared)loose.wake();
+                else if(!loose.leaves.points.empty())loose.leaves.fit(loose.shape);
                 loose.motion.boundedImpulse(pose,contact.point,impulse*.45f,contact.energy*.09f);
                 if(rooted&&trunk&&!tree->cut.felled){
                     auto& cut=tree->cut;

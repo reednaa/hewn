@@ -140,6 +140,28 @@ struct Column {
         return moved;
     }
     Substance cover()const{return loose.volume()?loose.majority():(top?skin:Clay);}
+    // The exposed material can be a loose mixture, the native skin or
+    // a clay horizon. Compacted layers have a fixed depth scale and
+    // strength variation tied to the source column, independent of hits.
+    struct Layer { Units amount;float pressure; };
+    Layer bearing()const{
+        constexpr float dry[Count]={41000,54000,82500,193000};
+        float wet=1-.41f*moisture;
+        if(auto n=loose.volume()){
+            double sum=0;
+            for(int k=0;k<Count;k++)sum+=double(loose.amount[k])*dry[k];
+            return {n,float(sum/n)*wet*.43f};
+        }
+        auto kind=top?skin:Clay;
+        constexpr float thickness[Count]={.003f,.012f,.009f,.021f};
+        constexpr float scatter[Count]={.06f,.22f,.16f,.33f};
+        Units left=top?top:subsoil;
+        if(!left)return {0,0};
+        Units step=std::max<Units>(1,units(thickness[kind]));
+        Units row=(left-1)/step;
+        float bond=1+scatter[kind]*(2*random2(int(row),kind,source)-1);
+        return {left-row*step,dry[kind]*wet*bond};
+    }
     float repose()const{
         // Higher slopes persist in cohesive material. Loose grains flow first.
         constexpr std::array<float,Count> dry{.61f,.82f,1.18f,.74f};

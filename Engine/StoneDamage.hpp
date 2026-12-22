@@ -1,5 +1,6 @@
 #pragma once
 #include "WoodDebris.hpp"
+#include "MaterialWork.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -49,8 +50,10 @@ inline V3 closestPoint(V3 p,V3 a,V3 b,V3 c){
     return best;
 }
 
-inline bool usable(const Mesh& m,int k){
-    if(k<0||k%3!=0||size_t(k)+2>=m.v.size()||(m.v[k].attrs&255)!=Stone)return false;
+inline bool usable(const Mesh& m,int k,bool stock=false){
+    if(k<0||k%3!=0||size_t(k)+2>=m.v.size())return false;
+    auto attr=m.v[k].attrs&255;
+    if(attr!=Stone&&!(stock&&attr==Steel))return false;
     V3 a=xyz(m.v[k]);
     return simd_length_squared(cross(xyz(m.v[k+1])-a,xyz(m.v[k+2])-a))>1.e-22f;
 }
@@ -106,9 +109,22 @@ struct Grid : WoodGrid {
         }
         return true;
     }
-    V3 center(int id)const{return world(voronoi::site({float(ix(id)),float(iy(id)),float(iz(id))})*pitch);}
+    // Older saves describe aligned prisms. Keep their addresses and
+    // volumes intact, including when they acquire further damage.
+    bool legacy=false;
+    cells::Structure structure;
+    int axes()const{return legacy?4:cells::Lattice::axes;}
+    V3 margin()const{return legacy?voronoi::margin:V3{.38f,.38f,.38f};}
+    V3 adjacent(V3 base,int axis,int sign)const{
+        return legacy?voronoi::adjacent(base,axis,sign):base+cells::Lattice::steps[axis]*float(sign);
+    }
+    V3 site(V3 base)const{return legacy?voronoi::site(base):structure.field.site(base);}
+    V3 normal(V3 base,int axis,int sign)const{
+        return unit(site(adjacent(base,axis,sign))-site(base));
+    }
+    V3 center(int id)const{return world(site({float(ix(id)),float(iy(id)),float(iz(id))})*pitch);}
     int at(V3 p)const{
-        auto q=voronoi::address(local(p)/pitch);
+        auto q=legacy?voronoi::address(local(p)/pitch):structure.field.address(local(p)/pitch);
         return cell(int(q.x),int(q.y),int(q.z));
     }
     // Material properties depend on physical coordinates, never on the
@@ -122,8 +138,8 @@ inline V3 unitCell(const Grid& g,int id){
     return {float(g.ix(id)),float(g.iy(id)),float(g.iz(id))};
 }
 inline int neighbor(const Grid& g,int id,int axis,int sign){
-    int z=g.iz(id);
-    return g.cell(g.ix(id)+voronoi::stepX(z,axis,sign),g.iy(id)+(axis==1?sign:0),z+voronoi::stepZ(axis,sign));
+    auto p=g.adjacent(unitCell(g,id),axis,sign);
+    return g.cell(int(p.x),int(p.y),int(p.z));
 }
 
 } // namespace mineral
@@ -138,11 +154,15 @@ struct StoneRock {
 
     uint64_t source=0;
     uint32_t anchor=0;
-    float density=0,hardness=0;
+    float density=0,hardness=0,fractureEnergy=1260;
     int64_t originalMilligrams=0,releasedNanograms=0;
     mineral::Grid grid;
     std::vector<mineral::Surface> faces;
     Mesh original,skin;
+    // Derived ranges in the previous skin, ordered by removed cell.
+    // Original mesh slots, atom identity and save data are unaffected.
+    struct Cavity {int id;uint32_t exposed;size_t first,end;};
+    std::vector<Cavity> cavity;
     int firstExtra=0;
     int64_t remaining()const{return originalMilligrams-milligrams;}
     int64_t count()const{return grid.sites();}
@@ -201,8 +221,8 @@ struct Position {
     };
 };
 
-inline bool source(StoneRock& r,const Mesh& m,int limit,int face,int scene){
-    if(face<0||face>=limit||!usable(m,face))return false;
+inline bool source(StoneRock& r,const Mesh& m,int limit,int face,int scene,bool legacy=false,const Artifact* stock=nullptr){
+    if(face<0||face>=limit||!usable(m,face,stock!=nullptr))return false;
     uint32_t attr=m.v[face].attrs;
     int start=face,end=face+3;
     while(start>=3&&m.v[start-3].attrs==attr)start-=3;
@@ -277,6 +297,10 @@ inline bool source(StoneRock& r,const Mesh& m,int limit,int face,int scene){
     float quartz=float(seed&1023)/1023.f;
     r.density=2360.f+quartz*430.f;
     r.hardness=3.1e7f+quartz*3.9e7f;
+    if(stock&&!legacy){
+        auto mat=work::material(*stock);
+        r.density=mat.density;r.hardness=mat.hardness;r.fractureEnergy=mat.fractureEnergy;
+    }
     r.originalMilligrams=llround(fabs(volume)*r.density*1.e6);
     if(!r.originalMilligrams)return false;
 
@@ -285,18 +309,31 @@ inline bool source(StoneRock& r,const Mesh& m,int limit,int face,int scene){
     // its own lines of cleavage, independent of the incoming tool.
     auto& g=r.grid;
     g.pitch=pitch;
+    g.legacy=legacy;g.structure.field.seed=seed;
     float angle=tau*float(seed>>10)/4194304.f;
     g.y=unit(Y+radial(angle)*(.16f+.33f*quartz));
     g.z=unit(cross(radial(angle+.623f),g.y));
     g.x=unit(cross(g.y,g.z));
+    g.structure.bedding=.48f-.31f*quartz;
     g.origin=datum;
-    V3 low{},high{};
+    if(stock&&!legacy){
+        // Flakes are cropped out of the parent material. Mounting and
+        // recentering them must not choose a new orientation or phase.
+        g.structure=cells::Structure(*stock);
+        g.pitch=g.structure.scale.x;
+        g.x=X;g.y=Y;g.z=Z;g.origin=-g.structure.origin;
+    }
+    V3 low=g.local(datum)/g.pitch,high=low;
     for(auto& v:r.original.v){
         V3 q=g.local(xyz(v))/g.pitch;
         low=simd_min(low,q);high=simd_max(high,q);
     }
-    low-=V3{.2711f,.5637f,.7139f};
-    high+=voronoi::margin;
+    low-=legacy?V3{.2711f,.5637f,.7139f}:V3{.4711f,.5637f,.7139f};
+    high+=g.margin();
+    if(stock&&!legacy){
+        low=V3{floorf(low.x),floorf(low.y),floorf(low.z)};
+        g.structure.field.origin=low;
+    }
     g.origin=g.world(low*g.pitch);
     g.nx=int(ceilf(high.x-low.x));g.ny=int(ceilf(high.y-low.y));g.nz=int(ceilf(high.z-low.z));
     if(g.nx<1||g.ny<1||g.nz<1||std::max({g.nx,g.ny,g.nz})>=(1<<21))return false;
@@ -311,24 +348,31 @@ inline bool source(StoneRock& r,const Mesh& m,int limit,int face,int scene){
 }
 
 using kerf::detail::direction;
-using kerf::detail::Polygon;
+using Polygon=kerf::detail::PolygonBuffer<40>;
 
 // Use the lower site's frame on both sides of each bond. The visible
 // chip and the cavity therefore receive the same facets in reverse order.
 // A mineral can have several disjoint contours on an oblique bisector.
 template<class Visit>
 inline float panel(const StoneRock& r,V3 base,int axis,int sign,Visit visit){
-    if(sign<0)base=voronoi::adjacent(base,axis,-1);
-    voronoi::Footprint cell(int(base.z));
+    auto& g=r.grid;
+    if(sign<0)base=g.adjacent(base,axis,-1);
     Polygon rim;
-    cell.panel(rim,base,axis,1);
-    V3 origin=rim.p[0],u=axis==1?X:unit(rim.p[1]-origin),v=axis==1?-Z:Y;
+    V3 u,v;
+    if(g.legacy){
+        voronoi::Footprint(int(base.z)).panel(rim,base,axis,1);
+        u=axis==1?X:unit(rim.p[1]-rim.p[0]);v=axis==1?-Z:Y;
+    }else{
+        cells::Lattice::Cell(g.structure.field,base).panel(rim,axis,u,v);
+        if(rim.count<3)return 0;
+    }
+    V3 origin=rim.p[0];
     V3 n=cross(u,v);
     auto flatten=[&](V3 q){
         return V2{simd_dot(q-origin,u),simd_dot(q-origin,v)};
     };
     auto restore=[&](V2 q){return origin+u*q.x+v*q.y;};
-    std::array<Edge,6> boundary;
+    std::array<Edge,40> boundary;
     int sides=0;
     float x0=INFINITY,x1=-INFINITY;
     for(int i=0;i<rim.count;i++){
@@ -418,43 +462,59 @@ inline float panel(const StoneRock& r,V3 base,int axis,int sign,Visit visit){
 }
 
 template<class Visit> inline void exterior(const StoneRock& r,V3 base,Visit visit){
+    auto& g=r.grid;
+    cells::Lattice::Cell grain(g.structure.field,base);
     for(size_t i=0;i<r.faces.size();i++){
         auto& f=r.faces[i];
-        if(simd_any(f.hi<base-voronoi::margin)||simd_any(f.lo>base+1+voronoi::margin))continue;
+        if(simd_any(f.hi<base-g.margin())||simd_any(f.lo>base+1+g.margin()))continue;
         Polygon p;
         p.push(f.a);p.push(f.b);p.push(f.c);
-        if(f.lo.y<base.y)p.trim(-Y,-base.y);
-        if(f.hi.y>base.y+1)p.trim(Y,base.y+1);
-        voronoi::Footprint(int(base.z)).clip(p,base);
+        if(g.legacy){
+            if(f.lo.y<base.y)p.trim(-Y,-base.y);
+            if(f.hi.y>base.y+1)p.trim(Y,base.y+1);
+            voronoi::Footprint(int(base.z)).clip(p,base);
+        }else grain.exterior(p);
         for(int j=2;j<p.count;j++)
             visit(i,p.p[0],p.p[f.reverse?j:j-1],p.p[f.reverse?j-1:j]);
     }
 }
 
 struct Atom {
-    float fill=0;                  // fraction occupied by the original stone
-    float links[8]{};              // area touching each neighbouring atom
+    float fill=0;                  // occupied volume in cubic pitches
+    float links[2*cells::Lattice::axes]{};              // area touching each neighbouring atom
     float shell=0;
 };
 
-inline Atom measure(StoneRock& r,int id){
+// The volume integral has already clipped all 26 bisectors. Keep the
+// resulting triangles for the duration of this strike so the flying
+// fragment and the cavity can emit the very same corners.
+struct Facets {
+    std::vector<std::array<V3,3>> triangles;
+    uint32_t end[2*cells::Lattice::axes+1]{};
+};
+using FaceMap=std::unordered_map<int,Facets>;
+inline Atom measure(StoneRock& r,int id,Facets* out=nullptr){
     Atom cell;
     if(!r.grid.valid(id))return cell;
-    V3 base=unitCell(r.grid,id),center=voronoi::site(base);
+    V3 base=unitCell(r.grid,id),center=r.grid.site(base);
     double sixVolume=0;
     exterior(r,base,[&](size_t,V3 a,V3 b,V3 c){
         V3 twice=cross(b-a,c-a);
         sixVolume+=simd_dot(a-center,twice);
         cell.shell+=.5f*simd_length(twice);
     });
-    for(int axis=0;axis<4;axis++)for(int sign:{-1,1}){
+    for(int axis=0;axis<r.grid.axes();axis++)for(int sign:{-1,1}){
         int k=2*axis+(sign>0);
-        float area=panel(r,base,axis,sign,[](V3,V3,V3){});
+        float area=panel(r,base,axis,sign,[&](V3 a,V3 b,V3 c){
+            if(out)out->triangles.push_back({a,b,c});
+        });
+        if(out)out->end[k+1]=uint32_t(out->triangles.size());
         cell.links[k]=area;
         // The height of the tetrahedra is half the site separation.
-        sixVolume+=area*simd_distance(center,voronoi::site(voronoi::adjacent(base,axis,sign)));
+        sixVolume+=area*simd_distance(center,r.grid.site(r.grid.adjacent(base,axis,sign)));
     }
-    cell.fill=saturate(float(sixVolume/6.));
+    cell.fill=std::max(0.f,float(sixVolume/6.));
+    if(r.grid.legacy)cell.fill=saturate(cell.fill);
     return cell;
 }
 
@@ -475,10 +535,18 @@ inline Vertex surfaceVertex(const StoneRock& r,size_t i,V3 q,bool loose){
     return v;
 }
 
-inline void fractureFace(StoneRock& r,Mesh& dst,int id,int axis,int sign,bool loose){
+// Iron-bearing bands cross exposed rock in world space. The same folds
+// colour the skin and determine grade for individual detached cells.
+inline float grade(V3 p){
+    float seam=p.y+.27f*p.x+.19f*p.z+.062f*sinf(4*p.x-2*p.z);
+    return .76f*saturate((.088f-fabsf(remainderf(seam,.53f)))*38);
+}
+inline void fractureFace(StoneRock& r,Mesh& dst,int id,int axis,int sign,bool loose,const Facets* cache=nullptr){
+    int face=2*axis+(sign>0);
+    if(cache&&cache->end[face]==cache->end[face+1])return;
     auto& g=r.grid;
     auto base=unitCell(g,id);
-    V3 n=voronoi::normal(base,axis,sign);
+    V3 n=g.normal(base,axis,sign);
     V3 normal=(g.x*n.x+g.y*n.y+g.z*n.z)*(loose?1.f:-1.f);
     int lower=g.texture(sign<0?neighbor(g,id,axis,-1):id);
     uint32_t salt=uint32_t(r.source)^uint32_t(r.source>>32);
@@ -487,18 +555,29 @@ inline void fractureFace(StoneRock& r,Mesh& dst,int id,int axis,int sign,bool lo
     C rock=mixColor(r.original.v.front().albedo,0xc8c9ce,.41f);
     C color=shade(rock,.79f+.16f*layer+.19f*grain);
     if(grain>.962f)color=mixColor(color,0xffefd0,.37f);
-    uint32_t attr=uint32_t(Stone)|(loose?0:r.anchor<<16);
-    panel(r,base,axis,sign,[&](V3 a,V3 b,V3 c){
+    uint32_t attr=(r.original.v.front().attrs&255)|(loose?0:r.anchor<<16);
+    auto emit=[&](V3 a,V3 b,V3 c){
         auto world=[&](V3 p){return g.world(p*g.pitch);};
         V3 p=world(a),q=world(b),s=world(c);
         if(simd_length_squared(cross(q-p,s-p))<1.e-25f)return;
-        dst.tri(p,loose?q:s,loose?s:q,color,attr,normal);
-    });
+        C tint=r.anchor?mixColor(color,0xc25529,grade((p+q+s)/3.f)):color;
+        dst.tri(p,loose?q:s,loose?s:q,tint,attr,normal);
+    };
+    if(!cache)panel(r,base,axis,sign,emit);
+    else for(uint32_t i=cache->end[face];i<cache->end[face+1];i++){
+        auto& t=cache->triangles[i];
+        emit(t[0],t[1],t[2]);
+    }
 }
 
 // Each chip receives its own original exterior and each face where one of
 // its bonds broke. A neighbouring atom in the same chip hides the seam.
-inline Mesh chip(StoneRock& r,const std::vector<int>& ids){
+inline const Facets* lookup(const FaceMap* cache,int id){
+    if(!cache)return nullptr;
+    auto it=cache->find(id);
+    return it==cache->end()?nullptr:&it->second;
+}
+inline Mesh chip(StoneRock& r,const std::vector<int>& ids,const FaceMap* cache=nullptr){
     Mesh result;
     std::unordered_set<int> members(ids.begin(),ids.end());
     if(members.size()!=ids.size())return {};
@@ -510,9 +589,10 @@ inline Mesh chip(StoneRock& r,const std::vector<int>& ids){
             dst.push_back(surfaceVertex(r,i,b,true));
             dst.push_back(surfaceVertex(r,i,c,true));
         });
-        for(int axis=0;axis<4;axis++)for(int sign:{-1,1}){
+        const auto* faces=lookup(cache,id);
+        for(int axis=0;axis<r.grid.axes();axis++)for(int sign:{-1,1}){
             int next=neighbor(r.grid,id,axis,sign);
-            if(!members.contains(next))fractureFace(r,result,id,axis,sign,true);
+            if(!members.contains(next))fractureFace(r,result,id,axis,sign,true,faces);
         }
     }
     return result;
@@ -540,7 +620,7 @@ inline bool trim(const StoneRock& r,size_t i,const Polygon& p,Cursor first,Curso
     auto& g=r.grid;
     end=std::partition(first,end,[&](int id){
         V3 q=unitCell(g,id);
-        return !simd_any(q-voronoi::margin>=hi)&&!simd_any(q+1+voronoi::margin<=lo);
+        return !simd_any(q-g.margin()>=hi)&&!simd_any(q+1+g.margin()<=lo);
     });
     if(first==end)return keep();
     V3 near=unitCell(g,*first),far=near;
@@ -551,7 +631,7 @@ inline bool trim(const StoneRock& r,size_t i,const Polygon& p,Cursor first,Curso
     int axis=-1;
     float extent=0,split=0;
     for(int k=0;k<3;k++){
-        float pad=k==1?0.f:1.f;
+        float pad=g.legacy&&k==1?0.f:1.f;
         float a=near[k]-pad,b=far[k]+1+pad,h=hi[k]-lo[k];
         if(h<=extent)continue;
         float cut=lo[k]<a?a:hi[k]>b?b:floorf(.5f*(lo[k]+hi[k])+.5f);
@@ -563,15 +643,26 @@ inline bool trim(const StoneRock& r,size_t i,const Polygon& p,Cursor first,Curso
         bool removed=false;
         auto& f=r.faces[i];
         V3 n=cross(f.b-f.a,f.c-f.a);
-        voronoi::partition(p,int(bin.x),int(bin.y),int(bin.z),f.reverse?-n:n,
-            [&](int x,int y,int z,const Polygon& piece){
-                for(auto it=first;it!=end;it++)if(g.ix(*it)==x&&g.iy(*it)==y&&g.iz(*it)==z){
-                    removed=true;
-                    return;
-                }
-                for(int k=2;k<piece.count;k++)for(int j:{0,k-1,k})
-                    dst.v.push_back(surfaceVertex(r,i,piece.p[j],false));
-            });
+        auto keepPiece=[&](int x,int y,int z,const Polygon& piece){
+            for(auto it=first;it!=end;it++)if(g.ix(*it)==x&&g.iy(*it)==y&&g.iz(*it)==z){
+                removed=true;
+                return;
+            }
+            for(int k=2;k<piece.count;k++)for(int j:{0,k-1,k})
+                dst.v.push_back(surfaceVertex(r,i,piece.p[j],false));
+        };
+        if(g.legacy)voronoi::partition(p,int(bin.x),int(bin.y),int(bin.z),f.reverse?-n:n,keepPiece);
+        else{
+            auto partition=[&](V3 base){
+                if(simd_any(base-g.margin()>=hi)||simd_any(base+1+g.margin()<=lo))return;
+                Polygon piece=p;
+                cells::Lattice::Cell(g.structure.field,base).exterior(piece);
+                if(piece.count>=3)keepPiece(int(base.x),int(base.y),int(base.z),piece);
+            };
+            bin=V3{floorf(bin.x),floorf(bin.y),floorf(bin.z)};
+            partition(bin);
+            for(auto step:cells::Lattice::steps)for(int sign:{-1,1})partition(bin+step*float(sign));
+        }
         return removed;
     }
     Polygon low,high;
@@ -582,34 +673,84 @@ inline bool trim(const StoneRock& r,size_t i,const Polygon& p,Cursor first,Curso
     return a||b;
 }
 
-inline bool rebuild(StoneRock& r){
+inline bool rebuild(StoneRock& r,const FaceMap* fresh=nullptr){
     auto& ids=r.removed;
     if(!std::is_sorted(ids.begin(),ids.end())||std::adjacent_find(ids.begin(),ids.end())!=ids.end()||
        std::any_of(ids.begin(),ids.end(),[&](int id){return !r.grid.valid(id);}))return false;
+    auto prior=std::move(r.skin);
+    auto old=std::move(r.cavity);
+    if(!fresh)old.clear();
     r.skin=r.original;
+    r.cavity.clear();
     if(ids.empty())return true;
     auto& dst=r.skin.v;
-    std::vector<int> cells,holes;
-    Mesh pieces;
-    for(size_t i=0;i<r.faces.size();i++){
-        auto& f=r.faces[i];
-        cells.clear();
-        for(int id:ids){
-            V3 p=unitCell(r.grid,id);
-            if(!simd_any(p-voronoi::margin>=f.hi)&&!simd_any(p+1+voronoi::margin<=f.lo))cells.push_back(id);
+    dst.reserve(std::max(prior.v.size(),r.original.v.size()+ids.size()*48));
+    std::vector<int> holes;
+    struct Patch {Mesh mesh;bool changed=false;};
+    std::vector<Patch> patches(r.faces.size());
+    int jobs=ids.size()<64?1:std::min<int>(12,r.faces.size());
+    workRanges(jobs,[&](int lane){
+        std::vector<int> cells;
+        for(size_t i=lane;i<r.faces.size();i+=jobs){
+            auto& f=r.faces[i];
+            cells.clear();
+            for(int id:ids){
+                V3 p=unitCell(r.grid,id);
+                if(!simd_any(p-r.grid.margin()>=f.hi)&&!simd_any(p+1+r.grid.margin()<=f.lo))cells.push_back(id);
+            }
+            if(cells.empty())continue;
+            Polygon p;
+            p.push(f.a);p.push(f.b);p.push(f.c);
+            patches[i].changed=trim(r,i,p,cells.begin(),cells.end(),patches[i].mesh);
         }
-        if(cells.empty())continue;
-        Polygon p;
-        p.push(f.a);p.push(f.b);p.push(f.c);
-        pieces.v.clear();
-        if(!trim(r,i,p,cells.begin(),cells.end(),pieces))continue;
-        if(pieces.v.empty()){holes.push_back(int(i*3));continue;}
-        std::copy_n(pieces.v.begin(),3,dst.begin()+i*3);
-        dst.insert(dst.end(),pieces.v.begin()+3,pieces.v.end());
+    });
+    for(size_t i=0;i<patches.size();i++)if(patches[i].changed){
+        auto& v=patches[i].mesh.v;
+        if(v.empty()){holes.push_back(int(i*3));continue;}
+        std::copy_n(v.begin(),3,dst.begin()+i*3);
+        dst.insert(dst.end(),v.begin()+3,v.end());
     }
-    for(int id:ids)for(int axis=0;axis<4;axis++)for(int sign:{-1,1}){
-        int next=neighbor(r.grid,id,axis,sign);
-        if(r.contains(next))fractureFace(r,r.skin,id,axis,sign,false);
+
+    // Excavation only removes cells. An existing panel set is still
+    // current if none of its former neighbours disappeared. The final
+    // triangles may have filled original holes, so rebuild any range
+    // no longer contiguous in the old vertex array.
+    r.cavity.resize(ids.size());
+    std::vector<Mesh> changes(ids.size());
+    constexpr uint32_t missing=UINT32_MAX;
+    size_t cursor=0;
+    for(size_t k=0;k<ids.size();k++){
+        int id=ids[k];
+        while(cursor<old.size()&&old[cursor].id<id)++cursor;
+        if(cursor<old.size()&&old[cursor].id==id&&old[cursor].end<=prior.v.size())
+            r.cavity[k]=old[cursor];
+        else r.cavity[k]={id,missing,0,0};
+    }
+    jobs=r.grid.paged()||ids.size()<48?1:12;
+    workRanges(jobs,[&](int lane){
+        for(size_t k=lane;k<ids.size();k+=jobs){
+            auto& range=r.cavity[k];
+            uint32_t mask=0;
+            for(int axis=0;axis<r.grid.axes();axis++)for(int sign:{-1,1}){
+                uint32_t bit=1u<<(2*axis+(sign>0));
+                if((range.exposed&bit)&&r.contains(neighbor(r.grid,range.id,axis,sign)))mask|=bit;
+            }
+            if(mask==range.exposed)continue;
+            range.exposed=mask;
+            range.first=range.end=0;
+            const auto* faces=lookup(fresh,range.id);
+            for(int axis=0;axis<r.grid.axes();axis++)for(int sign:{-1,1})
+                if(mask&(1u<<(2*axis+(sign>0))))
+                    fractureFace(r,changes[k],range.id,axis,sign,false,faces);
+        }
+    });
+    for(size_t k=0;k<ids.size();k++){
+        auto& range=r.cavity[k];
+        size_t first=dst.size();
+        if(range.first<range.end)
+            dst.insert(dst.end(),prior.v.begin()+range.first,prior.v.begin()+range.end);
+        else dst.insert(dst.end(),changes[k].v.begin(),changes[k].v.end());
+        range.first=first;range.end=dst.size();
     }
     // Original slots remain stable. A completely consumed face can
     // receive an exposed inner face. If the whole rock is gone its
@@ -631,6 +772,7 @@ struct Fracture {
     V3 point,normal,incoming;
     StoneDriver driver;
     std::unordered_map<int,Atom> measured;
+    FaceMap facets;
     std::unordered_set<int> gone;
     std::vector<int> freed;
     std::vector<StoneWear> wear;
@@ -649,6 +791,14 @@ struct Fracture {
         float vein=random2(g.iy(atom),g.iz(atom)/5,seed);
         return .66f+.33f*vein+.35f*random2(g.texture(atom),0,seed);
     }
+    float bond(int a,int b,int axis)const{
+        if(g.legacy)return axis==1?.67f:1.f;
+        float cost=g.structure.bond(unitCell(g,a),unitCell(g,b));
+        // Inclusions along the margin of an ore seam interrupt the
+        // host rock. The same bands determine grade in detached chips.
+        if(r.anchor)cost*=1-.47f*fabsf(grade(g.center(a))-grade(g.center(b)));
+        return cost;
+    }
     int first(){
         int id=g.at(point-normal*(g.pitch*.001f));
         if(present(id)&&cell(id).fill>1.e-7f)return id;
@@ -661,7 +811,7 @@ struct Fracture {
             int a=g.cell(int(floorf(q.x))+i,int(floorf(q.y))+j,int(floorf(q.z))+k);
             if(!present(a))continue;
             V3 base=unitCell(g,a);
-            float distance=sq(std::max(0.f,voronoi::outside(base,q)));
+            float distance=sq(std::max(0.f,g.legacy?voronoi::outside(base,q):cells::Lattice::Cell(g.structure.field,base).outside(q)));
             if(distance>gap||cell(a).fill<=1.e-7f)continue;
             gap=distance;best=a;
         }
@@ -670,13 +820,15 @@ struct Fracture {
     float cost(int id){
         auto& c=cell(id);
         float links=0;
-        for(int axis=0;axis<4;axis++)for(int sign:{-1,1}){
+        for(int axis=0;axis<r.grid.axes();axis++)for(int sign:{-1,1}){
+            float area=c.links[2*axis+(sign>0)];
+            if(!area)continue;
             int next=neighbor(g,id,axis,sign);
-            if(present(next))links+=c.links[2*axis+(sign>0)]*(axis==1?.67f:1.f);
+            if(present(next))links+=area*bond(id,next,axis);
         }
         // Separation energy is proportional to the faces still bonded.
         // Compressive work scales with the amount of rock inside the cell.
-        float tear=links*sq(g.pitch)*1260.f;
+        float tear=links*sq(g.pitch)*r.fractureEnergy;
         float crush=c.fill*sq(g.pitch)*g.pitch*r.hardness*.009f;
         return (tear+crush)*strength(id);
     }
@@ -712,6 +864,30 @@ struct Fracture {
             std::pop_heap(front.begin(),front.end(),later);
             int id=front.back().id;
             front.pop_back();
+            // The next site still comes from the serial priority queue.
+            // Measure immutable geometry for a small batch of candidates
+            // ahead of it. No work, wear or page addresses change here.
+            if(front.size()>=16&&!measured.contains(id)){
+                constexpr int batch=64;
+                int ids[batch],n=0;
+                ids[n++]=id;
+                for(auto& node:front){
+                    if(!measured.contains(node.id))ids[n++]=node.id;
+                    if(n==batch)break;
+                }
+                if(n>=8){
+                    Atom data[batch];
+                    Facets surfaces[batch];
+                    int jobs=std::min(8,n/2);
+                    workRanges(jobs,[&](int lane){
+                        for(int k=lane;k<n;k+=jobs)data[k]=measure(r,ids[k],&surfaces[k]);
+                    });
+                    for(int k=0;k<n;k++){
+                        measured.emplace(ids[k],data[k]);
+                        facets.emplace(ids[k],std::move(surfaces[k]));
+                    }
+                }
+            }
             auto& atom=cell(id);
             if(atom.fill<=1.e-7f)continue;
             auto h=history(id);
@@ -725,7 +901,7 @@ struct Fracture {
             }
             budget-=needed;
             release(id);
-            for(int axis=0;axis<4;axis++)for(int sign:{-1,1}){
+            for(int axis=0;axis<r.grid.axes();axis++)for(int sign:{-1,1}){
                 if(atom.links[2*axis+(sign>0)]<=1.e-7f)continue;
                 offer(neighbor(g,id,axis,sign));
             }
@@ -747,20 +923,61 @@ struct Fracture {
             return simd_any(q<low)||simd_any(q>high)||held.contains(id);
         };
         std::vector<int> seeds;
-        for(int id:freed)for(int axis=0;axis<4;axis++)for(int sign:{-1,1}){
+        for(int id:freed)for(int axis=0;axis<r.grid.axes();axis++)for(int sign:{-1,1}){
             if(cell(id).links[2*axis+(sign>0)]<=1.e-7f)continue;
             int next=neighbor(g,id,axis,sign);
             if(present(next)&&!bulk(next))seeds.push_back(next);
         }
+        // A short chain of intact faces to the bulk proves support.
+        // Check only the necessary bisectors, avoiding a complete volume
+        // solve for every interior cell. Keep the ordered island search
+        // below whenever a straight path cannot prove attachment.
+        std::vector<int> path;
+        auto connected=[&](int id,int axis,int sign){
+            auto known=measured.find(id);
+            if(known!=measured.end())return known->second.links[2*axis+(sign>0)]>1.e-7f;
+            return panel(r,unitCell(g,id),axis,sign,[](V3,V3,V3){})>1.e-7f;
+        };
+        auto supported=[&](int seed){
+            if(g.paged())return false; // Paged addresses must be assigned in traversal order.
+            for(int axis=0;axis<g.axes();axis++)for(int sign:{-1,1}){
+                int next=neighbor(g,seed,axis,sign);
+                if(!g.valid(next)||!bulk(next)||!present(next))continue;
+                if(connected(seed,axis,sign)){held.insert(seed);return true;}
+            }
+            V3 p=unitCell(g,seed);
+            struct Direction {float distance;int axis,sign;};
+            Direction ways[6];
+            for(int i=0;i<3;i++){
+                ways[i*2]={p[i]-low[i],i,-1};
+                ways[i*2+1]={high[i]-p[i],i,1};
+            }
+            std::sort(ways,ways+6,[](auto a,auto b){return a.distance<b.distance;});
+            for(auto [distance,axis,sign]:ways){
+                int id=seed;
+                path.clear();
+                for(int step=0;step<=std::min(64.f,distance);step++){
+                    int next=neighbor(g,id,axis,sign);
+                    if(!present(next)||!connected(id,axis,sign))break;
+                    path.push_back(id);
+                    if(bulk(next)){
+                        held.insert(path.begin(),path.end());
+                        return true;
+                    }
+                    id=next;
+                }
+            }
+            return false;
+        };
         for(int seed:seeds){
-            if(!present(seed)||bulk(seed))continue;
+            if(!present(seed)||bulk(seed)||supported(seed))continue;
             bool attached=false;
             std::unordered_set<int> visited{seed};
             std::vector<int> open{seed};
             for(size_t i=0;i<open.size()&&!attached;i++){
                 int id=open[i];
                 auto& atom=cell(id);
-                for(int axis=0;axis<4;axis++)for(int sign:{-1,1}){
+                for(int axis=0;axis<r.grid.axes();axis++)for(int sign:{-1,1}){
                     if(atom.links[2*axis+(sign>0)]<=1.e-7f)continue;
                     int next=neighbor(g,id,axis,sign);
                     if(!present(next))continue;
@@ -782,7 +999,7 @@ struct Fracture {
             for(size_t j=0;j<part.size();j++){
                 int id=part[j];
                 auto& atom=cell(id);
-                for(int axis=0;axis<4;axis++)for(int sign:{-1,1}){
+                for(int axis=0;axis<r.grid.axes();axis++)for(int sign:{-1,1}){
                     float area=atom.links[2*axis+(sign>0)];
                     if(area<=1.e-7f)continue;
                     int next=neighbor(g,id,axis,sign);
@@ -790,7 +1007,7 @@ struct Fracture {
                     int lower=sign<0?next:id;
                     // Weak bedding planes split most readily. A very
                     // thin edge sliver travels with the bonded neighbour.
-                    float cohesion=(axis==1?.17f:.43f)*strength(lower)*sqrtf(area);
+                    float cohesion=.43f*sq(bond(id,next,axis))*strength(lower)*sqrtf(area);
                     float load=random2(g.texture(lower),axis,uint32_t(r.source));
                     if(load>cohesion&&std::min(atom.fill,cell(next).fill)>.002f)continue;
                     taken.insert(next);part.push_back(next);
@@ -824,7 +1041,7 @@ template<class W> inline bool StoneDamage::restore(W& w){
     std::unordered_set<int> used;
     for(auto& saved:rocks){
         StoneRock r;
-        if(!mineral::source(r,w.props,baseSize,saved.face,w.scene)||r.face!=saved.face)return false;
+        if(!mineral::source(r,w.props,baseSize,saved.face,w.scene,saved.grid.legacy)||r.face!=saved.face)return false;
         for(auto& f:r.faces)if(!used.insert(f.face).second)return false;
         if(!r.grid.restore(std::move(saved.grid.pages)))return false;
         r.removed=std::move(saved.removed);r.wear=std::move(saved.wear);
@@ -907,9 +1124,15 @@ template<class W> inline StoneEffect StoneDamage::strike(W& w,const StoneStrike&
     std::vector<WoodChip> debris;
     debris.reserve(parts.size());
     float speed=std::min(5.4f,sqrtf(.05f*out.work/(remaining*1.e-6f)));
+    std::vector<Mesh> shapes(parts.size());
+    int lanes=rock.grid.paged()||fracture.freed.size()<24?1:std::min<int>(12,parts.size());
+    workRanges(lanes,[&](int lane){
+        for(size_t i=lane;i<parts.size();i+=lanes)
+            shapes[i]=mineral::chip(rock,parts[i],&fracture.facets);
+    });
     for(auto& ids:parts){
         WoodChip item;
-        item.shape=mineral::chip(rock,ids);
+        item.shape=std::move(shapes[debris.size()]);
         if(item.shape.v.empty())return {};
         int64_t amount=0;
         for(int id:ids)amount+=mineral::nanograms(rock,fracture.cell(id));
@@ -918,6 +1141,12 @@ template<class W> inline StoneEffect StoneDamage::strike(W& w,const StoneStrike&
         int mg=later?std::clamp(int(llround(double(remaining)*amount/material)),1,remaining-later):remaining;
         remaining-=mg;material-=amount;
         item.milligrams=mg;
+        double ore=0;
+        if constexpr(requires{w.ground(0,0);})for(int id:ids){
+            auto p=rock.grid.center(id);
+            if(p.y+offset>=w.ground(p.x,p.z))ore+=mineral::grade(p)*mineral::nanograms(rock,fracture.cell(id));
+        }
+        item.matter.ore=llround(mg*ore/amount);
         item.origin=rock.source;
         item.mineral=true;
         item.atoms=std::move(ids);
@@ -945,7 +1174,7 @@ template<class W> inline StoneEffect StoneDamage::strike(W& w,const StoneStrike&
     rock.removed.insert(rock.removed.end(),fracture.freed.begin(),fracture.freed.end());
     std::sort(rock.removed.begin()+before,rock.removed.end());
     std::inplace_merge(rock.removed.begin(),rock.removed.begin()+before,rock.removed.end());
-    if(!mineral::rebuild(rock))return {};
+    if(!mineral::rebuild(rock,&fracture.facets))return {};
     out.atoms=int(fracture.freed.size());
     out.fragments=int(debris.size());
     out.milligrams=int(mass-rock.milligrams);

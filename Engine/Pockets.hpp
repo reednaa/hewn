@@ -1,5 +1,5 @@
 #pragma once
-#include "Artifact.hpp"
+#include "Packing.hpp"
 #include <unordered_set>
 
 namespace sw {
@@ -7,6 +7,7 @@ namespace sw {
 // choosing a specimen for a recipe must not shuffle the player's pack.
 struct Pockets {
     static constexpr int columns=5, pageSize=columns*4;
+    PackingLayout packing;
     std::vector<uint64_t> slots;
     int pages()const{return std::max(1,(int(slots.size())+pageSize-1)/pageSize);}
     uint64_t at(int index)const{return index>=0&&size_t(index)<slots.size()?slots[index]:0;}

@@ -1,5 +1,5 @@
 #pragma once
-#include "Gear.hpp"
+#include "Blood.hpp"
 #include "Voronoi.hpp"
 #include <map>
 
@@ -29,6 +29,21 @@ struct Forearm {
     std::map<int,float> fibres;
     std::array<double,Count> lost{};
     float blood=1,reach=0,turn=0;
+    Blood fluid;
+    static const BloodGrid& grid(){
+        static const auto layout=[]{
+            BloodGrid g(.006f);
+            BloodGrid::Builder builder{g};
+            for(int i=-10;i<=10;i++)for(int j=-24;j<=24;j++)for(int k=-10;k<=10;k++){
+                auto p=V3{float(i),float(j),float(k)}*g.pitch;
+                auto t=tissue(p);
+                if(t==Vessel||((t==Muscle||t==Flexor)&&hash32((i+10)*1040+(j+24)*21+k+10)%4==0))
+                    builder.add(0,p,t==Vessel,[](V3){return true;});
+            }
+            return g;
+        }();
+        return layout;
+    }
     static float radius(float y){return .050f-y*.072f;}
     static Tissue tissue(V3 p){
         float r=radius(p.y),d=simd_length(p.xz);
@@ -57,6 +72,7 @@ struct Forearm {
                                       float(id/width%width-width/2)});
     }
     void damage(int id,Tissue t,float fraction){
+        fluid.dirty=true;
         cuts[id]=fraction;
         float& broken=fibres[int(t)*width*width+id%(width*width)];
         if(fraction>broken){
@@ -71,9 +87,23 @@ struct Forearm {
         return saturate((pull*tendon*control*support*blood-.20f)/.67f);
     }
     float leak()const{
-        return .000015f*lost[Skin]+.000004f*(lost[Muscle]+lost[Flexor])+.0026f*lost[Vessel];
+        return .00014f*lost[Skin]+.000048f*(lost[Muscle]+lost[Flexor])+.0026f*lost[Vessel];
     }
-    void advance(float tick){blood=std::max(0.f,blood-leak()*blood*tick);}
+    void openings(){
+        fluid.holes.clear();
+        for(auto [id,loss]:cuts){
+            auto p=site(id);
+            if(tissue(p)==Skin)fluid.open(0,p,unit(V3{p.x,0,p.z}),loss);
+        }
+        for(auto [id,loss]:cuts)if(tissue(site(id))==Vessel)fluid.connect(0,site(id),loss*5);
+        fluid.dirty=false;
+    }
+    void advance(float tick){
+        if(cuts.empty())return;
+        fluid.init(grid(),blood,0);
+        if(fluid.dirty)openings();
+        fluid.advance(grid(),tick,1,leak(),0,0,{},blood);
+    }
     const char* condition()const{
         if(lost[Nerve]>0)return "Nerve damage";
         if(lost[Tendon]>0)return "Tendon damage";
@@ -123,6 +153,7 @@ struct Forearm {
                     out.initial=out.energy=enter(t);
                     if(out.energy<=0)return out;
                 }
+                if(kind==Skin)fluid.outDue+=.86f*(1-paid);
                 float cost=work[kind]*(1-paid);
                 if(cost>=out.energy){
                     damage(id,kind,std::min(1.f,paid+out.energy/work[kind]));

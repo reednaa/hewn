@@ -53,11 +53,13 @@ struct Stem {
         float arc=simd_length(segment(0))+simd_length(segment(1))+simd_length(segment(2));
         return 2*std::max(1,int(ceilf(arc/.005f)));
     }
+    uint32_t seed()const{
+        return uint32_t(cell)^uint32_t(int(base.x*4096.f))*0xc57d667bu
+                     ^uint32_t(int(base.z*4096.f))*0x5716b453u;
+    }
     float site(int i,int n)const{
         int j=std::min(i,n-1-i);
-        uint32_t key=uint32_t(cell)^uint32_t(int(base.x*4096.f))*0xc57d667bu
-                     ^uint32_t(int(base.z*4096.f))*0x5716b453u;
-        float delta=((hash32(key+uint32_t(j)*0x496f5477u)>>16)*(1.f/65536)-.5f)*.48f;
+        float delta=((hash32(seed()+uint32_t(j)*0x496f5477u)>>16)*(1.f/65536)-.5f)*.48f;
         float t=(j+.5f+delta)/n;
         return i==j?t:1.f-t;
     }
@@ -66,6 +68,12 @@ struct Stem {
         int i=depth<site(k,n)?k:k+1;
         if(!i||i==n)return float(i>0);
         return .5f*(site(i-1,n)+site(i,n));
+    }
+    // The same interface keeps its strength on a loose cutting.
+    float shearWork(float at)const{
+        int i=int(lroundf(at*cells()));
+        float strength=.75f+.5f*random2(i,19,seed());
+        return .086f*simd_length(shape.zw)*(1-at)*strength;
     }
     // The taper is linear, so the integral of its remaining width is
     // proportional to 2t - t^2. Differences of rounded cumulative masses

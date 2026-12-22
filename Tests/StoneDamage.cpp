@@ -69,26 +69,34 @@ struct Outcrop {
 };
 
 // Integrate a whole small non-spherical rock, including all partial atoms.
-static void shape(){
+static void shape(bool legacy=false){
     Mesh m;
     RNG rng{353};
     m.stone(rng,{2,.14f,-.93f},V3{.018f,.024f,.019f},0xc49f74);
     StoneRock rock;
-    assert(mineral::source(rock,m,int(m.v.size()),6,0));
+    assert(mineral::source(rock,m,int(m.v.size()),6,0,legacy));
     assert(rock.face==0&&same(rock.original,m));
     auto& g=rock.grid;
     int64_t total=0;
+    bool oblique=false,large=false;
     for(int id=0;id<rock.count();id++){
         auto atom=mineral::measure(rock,id);
         total+=mineral::nanograms(rock,atom);
         if(!atom.fill)continue;
-        for(int j=0;j<4;j++){
+        large|=atom.fill>1.01f;
+        for(int j=0;j<g.axes();j++){
             int next=mineral::neighbor(g,id,j,1);
             if(next<0)continue;
+            assert(mineral::neighbor(g,next,j,-1)==id);
+            if(j>=3&&atom.links[2*j+1]>.003f){
+                V3 n=g.normal(mineral::unitCell(g,id),j,1);
+                oblique|=fabsf(n.y)>.08f&&fabsf(n.y)<.92f;
+            }
             auto other=mineral::measure(rock,next);
             assert(fabsf(atom.links[2*j+1]-other.links[2*j])<1.e-5f);
         }
     }
+    assert(large==!legacy&&oblique==!legacy);
     assert(std::abs((total+500000)/1000000-rock.originalMilligrams)<=1);
     Mesh sheet;
     sheet.tri({},X,Z,0xaca3a5,Stone);
@@ -243,7 +251,7 @@ static void wideGrid(){
 
 int main(){
     wideGrid();
-    shape();
+    shape();shape(true);
     loading();
     directions();
     material();

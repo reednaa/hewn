@@ -321,7 +321,58 @@ static void actualStroke(){
     std::printf("Kerf checks passed with %d atoms released by a crafted stone edge.\n",atoms);
 }
 
+// Compare the page and support fast paths against individual material
+// addresses. Odd depths exercise the stagger across successive layers.
+static void splitLayers(){
+    RNG random{92841};
+    for(int trial=0;trial<16;trial++){
+        WoodGrid g;
+        g.nx=27;g.nz=29;g.ny=15;
+        g.initialize(g.ny*g.pitch,trial&1?.051f:.031f,trial&1?.031f:.051f,9);
+        g.mask(1,14);
+        std::vector<int> removed;
+        for(int j=2;j<=12;j++)for(int c=0;c<g.layer();c++){
+            int id=j*g.layer()+c;
+            if(!g.solid(id))continue;
+            if((trial&2)&&abs(c%g.nx-g.nx/2)>6)continue;
+            if(c==g.layer()/2||random.chance(.24f)){g.erase(id);removed.push_back(id);}
+            else for(int axis=0;axis<4;axis++)if(random.chance(.37f))g.sever(id,axis);
+        }
+        WoodSplit cut;
+        cut.row=8;cut.first=5;cut.last=11;
+        for(int c=0;c<g.layer();c++)cut.height.push_back(5+random.pick(7));
+        for(bool top:{true,false}){
+            auto a=g,b=g;
+            cut.retain(a,top);
+            b.mask(top?cut.first:0,top?g.ny:cut.last);
+            for(int c=0;c<g.layer();c++)
+                for(int j=top?cut.first:cut.height[c];j<(top?cut.height[c]:cut.last);j++)
+                    b.erase(j*g.layer()+c,false);
+            assert(a.state==b.state&&a.bonds==b.bonds&&a.shaft()==b.shaft());
+        }
+        std::vector<uint8_t> seen(g.state.size());
+        std::vector<int> pending;
+        auto visit=[&](int id){
+            if(g.solid(id)&&!seen[id]){seen[id]=1;pending.push_back(id);}
+        };
+        for(int j:{1,13})for(int c=0;c<g.layer();c++)visit(j*g.layer()+c);
+        for(size_t i=0;i<pending.size();i++){
+            int id=pending[i];
+            for(int d=0;d<4;d++){
+                int prior=g.adjacent(id,d,-1);
+                if(g.linked(id,d))visit(g.adjacent(id,d,1));
+                if(g.linked(prior,d))visit(prior);
+            }
+        }
+        auto expected=removed;
+        for(int i=0;i<int(seen.size());i++)if(g.solid(i)&&!seen[i])expected.push_back(i);
+        kerf::releaseUnsupported(g,removed);
+        assert(removed==expected);
+    }
+}
+
 int main(){
+    splitLayers();
     auto heights=tear(1123);
     assert(heights==tear(1123)&&heights!=tear(1124));
     taper();

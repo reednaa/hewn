@@ -55,7 +55,12 @@ struct HouseRelease {
                 p.y=w.housing.floor(p.xz,ground);
                 V2 d=body.pose.y.xz;
                 if(simd_length_squared(d)>.00001f)d=simd_normalize(d);
-                if(w.survival.drop(p,loose[k],d)>=0)continue;
+                if constexpr(requires{w.terrain;w.survival.landed(p,loose[k],body.pose,d);}){
+                    if(w.terrain&&!body.uid){
+                        if(w.survival.landed(p,loose[k],body.pose,d)>=0)continue;
+                        body.settled=false;
+                    }else if(w.survival.drop(p,loose[k],d)>=0)continue;
+                }else if(w.survival.drop(p,loose[k],d)>=0)continue;
                 body.settled=false;
             }
             if(k!=kept){

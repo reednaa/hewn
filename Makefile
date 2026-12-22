@@ -3,7 +3,7 @@ CPPFLAGS := -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngin
 FRAMEWORKS := -framework Cocoa -framework Metal -framework MetalKit -framework QuartzCore -framework CoreGraphics -framework CoreText
 BIN := build/hewn
 
-.PHONY: all play arm
+.PHONY: all play arm body
 all: $(BIN)
 
 $(BIN): Engine/*.mm Engine/*.hpp Makefile
@@ -12,6 +12,9 @@ $(BIN): Engine/*.mm Engine/*.hpp Makefile
 
 play: $(BIN)
 	./$(BIN)
+
+body: $(BIN)
+	./$(BIN) --shot body
 
 arm: $(BIN)
 	./$(BIN) --shot arm
@@ -36,8 +39,9 @@ build/display-controls: Trials/Display/Interaction.mm Engine/*.mm Engine/*.hpp M
 	$(CXX) $(CPPFLAGS) -mmacosx-version-min=14.0 -fobjc-arc $< $(FRAMEWORKS) -o $@
 
 .PHONY: test
-PHYSICS := Voronoi Vegetation StoneDamage EdgeWear BranchStrain Trample Ruin Valley Throw PlayModes Workshop Panels Display
-PHYSICS += PhysicsKernels Home Forearm
+PHYSICS := Voronoi MaterialCells Vegetation StoneDamage EdgeWear BranchStrain Trample Ruin Valley Throw PlayModes Workshop Panels Display
+PHYSICS += PhysicsKernels Home Forearm Human
+PHYSICS += Physical Generated
 PHYSICS_TESTS := $(addprefix build/test-,$(PHYSICS))
 
 build/test-%: Tests/%.cpp Engine/*.hpp Makefile
@@ -138,6 +142,27 @@ build/archive-check: Tests/Archive.cpp Engine/*.hpp Makefile
 	$(CXX) $(CPPFLAGS) $< -o $@
 
 build/bench: Tests/Bench.cpp Engine/*.hpp Makefile
+	@mkdir -p build
+	$(CXX) $(CPPFLAGS) $< -o $@
+
+build/valley-field: Trials/Landscape/Field.mm Trials/Landscape/Expedition.hpp Engine/*.hpp Makefile
+	@mkdir -p build
+	$(CXX) $(CPPFLAGS) -mmacosx-version-min=14.0 -fobjc-arc $< $(FRAMEWORKS) -o $@
+
+.PHONY: test-seeds test-expedition test-valley
+test-valley: build/test-Generated build/test-ValleyFall
+	./build/test-Generated
+	./build/test-ValleyFall
+
+build/test-ValleyFall: Trials/Landscape/Expedition.hpp
+
+test-seeds: build/test-ValleySeeds
+	./build/test-ValleySeeds 100 > build/valley-starts.csv
+
+test-expedition: build/expedition
+	./build/expedition 7
+
+build/expedition: Trials/Landscape/Expedition.cpp Trials/Landscape/Expedition.hpp Engine/*.hpp
 	@mkdir -p build
 	$(CXX) $(CPPFLAGS) $< -o $@
 

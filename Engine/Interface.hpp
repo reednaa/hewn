@@ -2,9 +2,10 @@
 #include "PanelLayout.hpp"
 
 namespace sw {
-enum class PanelAction {None,Search,Save,Size,ToolSize,Share};
+enum class PanelAction {None,Search,Save,Size,ToolSize,Share,Rename};
 struct Interface : PanelLayout {
     work::Bench bench;
+    bool projects=false,wagon=false,layering=false;
     bool open=false,notes=false,hidden=false,locked=false;
     bool axePractice=false,survival=false,homeHints=true;
     bool catalog=false,carried=true,models=false,grip=false,orbiting=false,usingTool=false,adjusting=false;
@@ -15,7 +16,7 @@ struct Interface : PanelLayout {
     float rotation=-.72f;
     std::vector<size_t> lineage;
     size_t page=0;
-    enum class Gesture {None,Item,Aim,Turn,Inspect};
+    enum class Gesture {None,Item,Aim,Turn,Inspect,Effort};
     Gesture gesture=Gesture::None;
     struct Drag {
         uint64_t id=0;
@@ -70,6 +71,7 @@ struct Interface : PanelLayout {
         else{
             auto& box=w.storage.baskets[basket];
             box.pockets.sync(box.contents);
+            box.pockets.packing.reconcile(box.contents,true);
             storagePage=std::clamp(storagePage,0,box.pockets.pages()-1);
         }
         if(!inv.find(pinned))pinned=0;
@@ -82,21 +84,21 @@ struct Interface : PanelLayout {
     void show(World& w,int storage=-1){
         if(w.housing.active)w.housing.toggle();
         w.actions.release();w.tool.tipping=false;w.meadow.mower.powered=false;
-        open=true;notes=false;bench.open=catalog=false;cancel();
+        open=true;notes=false;projects=false;bench.open=catalog=false;cancel();
         resetInspection();pinned=0;rotation=-.72f;pointer={-1,-1};
         basket=storage;storagePage=0;sync(w);
     }
     void close(){cancel();bench.open=catalog=open=notes=false;basket=-1;}
     void inventory(World& w){
-        bench.open=catalog=false;models=false;sync(w);
+        projects=false;bench.open=catalog=false;models=false;sync(w);
         if(bench.showResult)select(w,bench.a,false,true);
     }
     void library(World& w){
         if(bench.key.empty()&&bench.filter.empty())bench.key="field.Stone@1";
-        bench.open=catalog=true;bench.list();sync(w);
+        projects=false;bench.open=catalog=true;bench.list();sync(w);
     }
     void workView(World& w){
-        catalog=false;models=grip=orbiting=usingTool=adjusting=false;selectedModel=Item::Count;
+        projects=false;catalog=false;models=grip=orbiting=usingTool=adjusting=false;selectedModel=Item::Count;
         bench.open=true;
         if(w.notebook.job.active())bench.show(w);
         else if(!bench.preview&&bench.draft.steps.empty())bench.fresh(w);
@@ -183,12 +185,12 @@ struct Interface : PanelLayout {
         }
         if(!w.actions.buildMode(w))return;
         auto& h=w.housing;
-        h.freeBuild=true;h.hinged=false;h.tilt={};
+        h.freeBuild=true;h.hinged=false;h.tilt={};h.selectedMember=obj->id;
         auto& stock=inv.stock();
         h.choiceIndex=obj==inv.hauled()?0:int(bool(inv.hauled()))+int(std::find(stock.begin(),stock.end(),obj)-stock.begin());
         close();
     }
-    void transfer(World& w,bool all=false,int destination=-1){
+    void transfer(World& w,bool all=false,int destination=-1,int turn=0){
         auto& st=w.storage;auto& inv=w.survival.inv;
         auto obj=selected(w);if(!storing()||!obj)return;
         bool deposit=carried;
@@ -199,13 +201,16 @@ struct Interface : PanelLayout {
             w.actions.flash("Finish using the tool first");return;
         }
         auto& to=deposit?st.baskets[basket].pockets:inv.pockets;
-        if(destination>=0&&to.at(destination)){w.actions.flash("Choose an empty slot");return;}
+        auto planned=to.packing;
+        if(destination>=0&&!planned.move(obj,destination,turn)){
+            w.actions.flash("That shape won't fit here");return;
+        }
         int qty=all?st.transferLimit(basket,inv,kind,deposit):1;
         if(st.move(basket,inv,kind,deposit?qty:-qty,all?0:obj->id)){
             if(held)w.actions.equip(w,Item::Count);
             w.actions.sound(Cue::Pickup);
             sync(w);
-            if(destination>=0)to.move(obj->id,destination);
+            if(destination>=0)to.packing=std::move(planned);
             select(w,obj->id,deposit,true);
         }
         w.actions.flash(st.feedback);
@@ -282,6 +287,64 @@ struct Interface : PanelLayout {
         int i=tileAt(p,right);
         return i<0?-1:i+(right?storagePage:packPage)*Pockets::pageSize;
     }
+    static constexpr int outside=-99;
+    int packAt(const World& w,V2 p,bool right=false)const{
+        auto& pack=layout(w,right).packing;
+        for(int at=right?0:PackingLayout::tow;at<pack.cols*pack.rows;at++)
+            if(packCell(pack,at,right).contains(p))return at;
+        return outside;
+    }
+    uint64_t idAt(const World& w,V2 p,bool right=false)const{
+        if(bench.open)return layout(w,right).at(indexAt(p,right));
+        int at=packAt(w,p,right);
+        if(at==PackingLayout::tow&&w.survival.inv.hauled())return w.survival.inv.hauled()->id;
+        return layout(w,right).packing.top(at);
+    }
+    static work::Op pairing(Item a,Item b){
+        using enum Item;
+        if(a==Fibre&&b==Fibre)return work::Op::Twist;
+        if(a==Stone&&b==Stone)return work::Op::Strike;
+        if(a==Stick&&b==Stick)return work::Op::String;
+        if(a==Stone&&(b==Stick||b==Log))return work::Op::Scrape;
+        if((a==Stick||a==Log||a==Assembly)&&(b==Stone||b==Assembly))return work::Op::Bind;
+        return work::Op::Guide;
+    }
+    void combine(World& w,ArtifactRef source,ArtifactRef dest){
+        auto op=pairing(source->item,dest->item);
+        if(op==work::Op::Bind)std::swap(source,dest);
+        newWork(w,dest);
+        bench.b=source->id;
+        bench.cursor.tool={source->item};
+        bench.operation(w,op);
+        bench.refresh(w);
+    }
+    PackingLayout::Entry landing(const World& w,const Drag& d,int to,bool right)const{
+        auto& src=layout(w,d.right).packing;
+        auto& dst=layout(w,right).packing;
+        auto e=src.find(d.id);
+        if(!e)return {0,outside};
+        auto result=*e;
+        result.at=to;
+        if(to<0)return result;
+        int from=packAt(w,d.start,d.right);
+        auto obj=find(w,d.id,d.right);
+        for(int i=0;i<4;i++){
+            auto trial=*e;
+            trial.turn=(trial.turn+i)%4;
+            if(i)trial.shape=PackingLayout::project(*obj,trial.turn);
+            if(trial.shape.cells.empty())continue;
+            int offset=trial.shape.cells.front();
+            int dx=offset%trial.shape.w,dy=offset/trial.shape.w;
+            if(!i&&e->at>=0&&src.covers(*e,from)){
+                dx=from%src.cols-e->at%src.cols;dy=from/src.cols-e->at/src.cols;
+            }
+            int x=to%dst.cols-dx,y=to/dst.cols-dy;
+            trial.at=x<0||y<0?outside:x+y*dst.cols;
+            if(!i)result=trial;
+            if(dst.fits(trial))return trial;
+        }
+        return result;
+    }
     void changePage(const World& w,bool right,int d){
         int& pageNo=right?storagePage:packPage;
         pageNo=std::clamp(pageNo+d,0,layout(w,right).pages()-1);
@@ -326,7 +389,24 @@ struct Interface : PanelLayout {
         }
         if(!held.right&&workTab.contains(p)){newWork(w,obj);return;}
         bool right=storing()&&p.x>800;
-        int to=indexAt(p,right);
+        if(!bench.open){
+            int at=packAt(w,p,right);
+            if(at!=outside){
+                auto& pack=(right?w.storage.baskets[basket].pockets:w.survival.inv.pockets).packing;
+                auto other=find(w,pack.top(at),right);
+                auto dest=landing(w,held,at,right);
+                select(w,held.id,held.right);
+                if(!storing()&&!layering&&!all&&other&&other!=obj&&pairing(obj->item,other->item)!=work::Op::Guide)
+                    combine(w,obj,other);
+                else if(held.right!=right){
+                    if(dest.at>=0)transfer(w,false,dest.at,dest.turn);
+                    else w.actions.flash("Choose a space on the grid");
+                }else if(auto e=pack.find(held.id);!e||!pack.move(obj,dest.at,dest.turn))
+                    w.actions.flash("No room there. Try rotating the piece.");
+                return;
+            }
+        }
+        int to=bench.open?indexAt(p,right):-1;
         if(to>=0&&!mockups()){
             if(held.right==right){
                 auto& grid=right?w.storage.baskets[basket].pockets:w.survival.inv.pockets;
@@ -345,15 +425,28 @@ struct Interface : PanelLayout {
             w.survival.inv.pin(i-1,held.id);return;
         }
         if(catalog)return;
+        if(projects){
+            if(p.x>478){
+                auto& shop=w.industry;
+                int op=(wagon?shop.cart.complete():shop.hearth.complete())?(!wagon&&obj->item==Item::Stick?1:2):0;
+                w.actions.flash(shop.act(w,eye,wagon,op,obj));sync(w);
+            }
+            return;
+        }
         if(makeButton.contains(p))newWork(w,obj);
         else if(putButton.contains(p)){if(equip(w,obj))close();}
         else if(placeButton.contains(p))place(w,obj);
         else if(dropButton.contains(p)){select(w,held.id);discard(w,eye,false);}
         else if(throwButton.contains(p)&&w.actions.cast(w,eye,obj))close();
     }
+    void effort(World& w,V2 p){
+        bench.cursor.effort=std::clamp(roundf(50*(p.x-effortBar.x)/effortBar.w),1.f,50.f);
+        bench.status.clear();bench.refresh(w);
+    }
     void move(World& w,V2 p,V2 delta,bool mark){
         pointer=p;
-        if(gesture==Gesture::Item){
+        if(gesture==Gesture::Effort)effort(w,p);
+        else if(gesture==Gesture::Item){
             if(simd_distance(p,drag.start)>=5)drag.moving=true;
         }else if(gesture==Gesture::Inspect)rotate(delta.x*.016f);
         else if(gesture==Gesture::Turn){
@@ -402,7 +495,7 @@ struct Interface : PanelLayout {
         if(!bench.showResult||!bench.book)return {};
         if(axePractice){
             if(bench.cursor.op==work::Op::Strike)return "field.Cord@1";
-            if(bench.cursor.op==work::Op::Twist)return "field.Axe@1";
+            if(bench.cursor.op==work::Op::Twist)return "field.hatchet@1";
         }
         switch(bench.cursor.op){
             case work::Op::Strike:return "field.stake@1";
@@ -488,19 +581,41 @@ struct Interface : PanelLayout {
             if(working()&&viewRect(b).contains(p))gesture=Gesture::Turn;
             else if(!working()&&!storing()){
                 for(int i=1;i<=4;i++)if(quick(i).contains(p))w.survival.inv.pin(i-1,0);
-                auto id=layout(w).at(indexAt(p,false));
+                auto id=idAt(w,p);
                 if(id&&!b.open){select(w,id);discard(w,e,all);}
             }
             return None;
         }
         if(kitTab.contains(p)){basket=-1;inventory(w);return None;}
-        if(storageTab.contains(p)&&basket>=0){inventory(w);return None;}
+        if(storageTab.contains(p)){inventory(w);projects=basket<0;return None;}
         if(bookTab.contains(p)){library(w);return None;}
         if(workTab.contains(p)){workView(w);return None;}
+        if(!b.open&&basket<0&&combineToggle.contains(p)){layering=!layering;return None;}
         if(newButton.contains(p)){newWork(w);return None;}
         if(shareButton.contains(p)){if(!b.open)library(w);return Share;}
         for(int i=0;i<=int(storing());i++){
             bool right=i==1;
+            if(!bench.open){
+                auto& pack=(right?w.storage.baskets[basket].pockets:w.survival.inv.pockets).packing;
+                auto obj=selected(w);
+                for(int k=0;k<3;k++)if(packOption(k,right).contains(p)){
+                    if(!obj||right==carried)return None;
+                    if(k==0&&!pack.rotate(obj))w.actions.flash("Make space for the rotated piece");
+                    if(k==1){
+                        auto e=pack.find(focus);
+                        if(!e)return None;
+                        int at=pack.first(*e);
+                        auto& list=pack.entries;
+                        auto i=std::find_if(list.begin(),list.end(),[&](auto& row){return pack.covers(row,at);});
+                        std::rotate(i,i+1,list.end());select(w,pack.top(at),right);
+                    }
+                    if(k==2&&!right&&obj!=w.survival.inv.hauled())return Rename;
+                    return None;
+                }
+                if(packAt(w,p,right)==outside)continue;
+                if(auto id=idAt(w,p,right)){gesture=Gesture::Item;drag={id,Item::Count,right,false,p};}
+                return None;
+            }
             if(pager(true,right).contains(p)||pager(false,right).contains(p)){
                 if(!working())changePage(w,right,pager(true,right).contains(p)?1:-1);
                 if(!working())return None;
@@ -542,7 +657,28 @@ struct Interface : PanelLayout {
                 if(!operationCell(i).contains(p))continue;
                 b.operation(w,work::Op(i));b.refresh(w);return None;
             }
-            return workClick(w,e,p,mark);
+            bool shaping=!b.showResult&&!usingTool&&b.cursor.op<=work::Op::Grind;
+            if(shaping&&!b.following&&!adjusting&&effortBar.contains(p)){
+                gesture=Gesture::Effort;effort(w,p);return None;
+            }
+            auto response=workClick(w,e,p,mark);
+            if(twice&&shaping&&!mockups()&&!grip&&!mark&&gesture==Gesture::Aim&&b.status.empty()){
+                cancel();apply(w,e,false);
+            }
+            return response;
+        }
+        if(projects&&p.x>478){
+            for(bool mode:{false,true})if(siteTab(mode).contains(p)){wagon=mode;return None;}
+            for(int i=0;i<7;i++)if(siteAction(i).contains(p)){
+                auto& shop=w.industry;
+                bool ready=wagon?shop.cart.complete():shop.hearth.complete();
+                if((!ready&&i!=0&&i!=5)||(ready&&i==0)||(wagon&&(i==6||i==4)))break;
+                auto msg=shop.act(w,e,wagon,i,selected(w));
+                w.actions.flash(msg);sync(w);
+                if(!wagon&&i==4&&shop.hearth.charge.empty())if(auto a=w.survival.inv.find(Item::Stone))select(w,a->id);
+                return None;
+            }
+            return None;
         }
         kitClick(w,e,p,all);
         return None;

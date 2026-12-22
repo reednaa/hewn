@@ -7,6 +7,7 @@
 namespace sw {
 
 struct Storage {
+    bool expanded=false;
     static constexpr int capacity=Basket::capacity;
     static constexpr float reach=2.72f;
     static const Cost& cost() {
@@ -101,7 +102,9 @@ struct Storage {
             lo=std::min(lo,y);
             hi=std::max(hi,y);
         }
-        if (!std::isfinite(h)||lo<.068f) return fail("Choose dry ground for the basket");
+        bool wet=lo<.068f;
+        if constexpr(requires{w.water.height(p);})if(expanded)wet=w.water.height(p)>lo+.015f;
+        if (!std::isfinite(h)||wet) return fail("Choose dry ground for the basket");
         if (hi-lo>.248f) return fail("Find a flatter spot for the basket");
         V3 q=up(p,h);
         if (simd_distance(q+Y*.284f,eye.p)>reach||!visible(w,eye.p,q+Y*.284f))
@@ -134,7 +137,11 @@ struct Storage {
         int count=0;
         if (deposit) {
             int64_t free=basketArt::limit(b)*1000LL-stockMilligrams(b.contents);
+            auto packing=b.pockets.packing;
+            auto trial=inv;
             for (auto& a:inv.of(item)) {
+                ArtifactRef taken;
+                if(!trial.takeId(a->id,taken)||!packing.place(*a,true))break;
                 if (!Basket::accepts(*a)||a->milligrams()>free) break;
                 if (item==Item::Pack&&inv.grams()-a->grams>Inventory::handCapacity) break;
                 free-=a->milligrams();
@@ -170,7 +177,10 @@ struct Storage {
             for (auto& a:chosen)
                 if (!Basket::accepts(*a)) return fail("This timber is too long for a basket");
             if (stockMilligrams(chosen)+stockMilligrams(b.contents)>basketArt::limit(b)*1000LL) return fail("No room in this basket");
-            if (!appendStock(b.contents,chosen)) return fail("Already stored");
+            auto packed=b.contents;
+            if (!appendStock(packed,chosen)) return fail("Already stored");
+            if(!b.pockets.packing.reconcile(packed,true))return fail("No space in this basket");
+            b.contents=std::move(packed);
             inv=std::move(trial);
         } else {
             if (signedQuantity< -b.count(item)) return fail("Too few in this basket");
@@ -185,6 +195,7 @@ struct Storage {
                 return fail("No carrying room");
             }
             b.contents.swap(remaining);
+            b.pockets.packing.reconcile(b.contents,true);
         }
         int count=int(chosen.size());
         feedback=std::string(deposit?"Stored ":"Took ")+std::to_string(count)+" "+itemLabel(item,count);
@@ -296,7 +307,8 @@ private:
     std::vector<V2> slopes;
     int lastBed=-1,lastFloor=-1;
     bool fail(std::string note) {feedback=std::move(note);return false;}
-    static bool inside(V2 p) {
+    bool inside(V2 p) const {
+        if(expanded)return WorldSpec::inside(p,.42f);
         return fabsf(p.x)<=17.58f&&p.y>=-1.28f&&p.y<=21.58f;
     }
     template<class W>

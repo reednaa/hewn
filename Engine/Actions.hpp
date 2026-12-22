@@ -1,6 +1,7 @@
 #pragma once
 #include "Archery.hpp"
 #include "ForearmArt.hpp"
+#include "HumanArt.hpp"
 #include "Flight.hpp"
 #include "Hauling.hpp"
 #include "Housing.hpp"
@@ -190,7 +191,10 @@ struct Actions {
     template<class W>
     Forest::Hit downed(const W& w,Eye e)const{
         if(w.forest.wood.empty())return {};
-        auto hit=w.forest.sight(e);
+        return downed(w,e,w.forest.sight(e));
+    }
+    template<class W>
+    Forest::Hit downed(const W& w,Eye e,const Forest::Hit& hit)const{
         if(hit.body<0)return {};
         V3 q,end=hit.location-e.forward()*.018f;
         if(w.housing.trace(e.p,end,q)||w.rockIndex.trace(w.props,e.p,end,q)||
@@ -198,8 +202,10 @@ struct Actions {
         return hit;
     }
     template<class W>
-    int tree(const W& w,Eye e)const{
-        int id=w.forest.target(e);
+    int tree(const W& w,Eye e)const{return tree(w,e,w.forest.sight(e));}
+    template<class W>
+    int tree(const W& w,Eye e,const Forest::Hit& sight)const{
+        int id=w.forest.target(e,sight);
         if(id<0)return -1;
         V3 hit;
         V3 at=w.forest.trees[id].base+Y*.84f;
@@ -208,7 +214,7 @@ struct Actions {
     }
     template<class W>
     int embedded(const W& w,Eye e)const{
-        int id=bow.target(e,w.arm.inspecting);
+        int id=bow.target(e,w.arm.inspecting||w.body.inspect);
         if(id<0)return -1;
         const auto& s=bow.shafts[id];
         // Any exposed part of this shaft can be gripped, including the
@@ -296,6 +302,10 @@ struct Actions {
         }
         if(!validItem(held))return interact(w,e);
         if(!s.inv.has(held))return false;
+        if(w.body.active&&(drawingTool()?w.body.draw():w.body.grip(1))<=0){
+            flash(drawingTool()?"Cannot hold the bow and string":"Right hand cannot hold the tool");
+            return false;
+        }
         if(w.arm.active&&w.arm.limit()<=0){
             flash(drawingTool()?"Right hand cannot hold the string":"Right hand cannot hold the tool");
             return false;
@@ -316,7 +326,7 @@ struct Actions {
     // Lift a settled group directly out of the debris solver. Its source
     // can still be present and worn, so this is a disjoint range of atoms,
     // never ownership of the source record itself.
-    template<class W>bool recoverChip(W& w,Eye eye){
+    template<class W>bool recoverChip(W& w,Eye eye,bool quiet=false){
         auto& debris=w.forest.debris;
         float best=.083f;
         int pick=-1;
@@ -329,26 +339,41 @@ struct Actions {
             float dist=simd_length(d-eye.forward()*along);
             if(dist<best&&visible(w,eye,p)){pick=int(i);best=dist;}
         }
-        if(pick<0){flash("Aim at a settled stone chip");return false;}
+        if(pick<0){if(!quiet)flash("Aim at a settled stone chip");return false;}
         auto& c=debris.chips[pick];
         auto a=std::make_shared<Artifact>();
         a->id=specimenId(c.origin,0x41000000u+uint32_t(c.atoms.front()));
         a->seed=uint32_t(a->id);a->item=Item::Stone;a->setMass(c.milligrams);
+        a->matter=c.matter;
         a->mineralOrigin=c.origin;a->sourceCells=c.atoms;
-        a->shape=c.shape;
+        a->cellSeed=c.cellSeed;a->cellOrigin=c.cellOrigin;
+        // World chips are born in the outcrop's pose. Return the skin
+        // to its bedding frame before storing a handheld fragment.
+        if(!a->cellSeed)for(auto& rock:w.stoneDamage.rocks){
+            auto& g=rock.grid;
+            if(rock.source!=c.origin||g.legacy)continue;
+            shaping::Frame frame{g.local({}),{g.x.x,g.y.x,g.z.x},
+                {g.x.y,g.y.y,g.z.y},{g.x.z,g.y.z,g.z.z}};
+            shaping::rigid(a->shape,c.shape,frame);
+            a->cellSeed=g.structure.field.seed;
+            break;
+        }
+        if(a->shape.v.empty())a->shape=c.shape;
         auto box=shaping::bounds(a->shape);
+        if(a->cellSeed)a->cellOrigin+=box.mid();
         shaping::center(a->shape,box.mid());
         a->length=box.size().y;a->diameter=std::max(box.size().x,box.size().z);
         if(!w.survival.inv.put(a)){flash("Make room for the chip");return false;}
         w.survival.inv.prefer(a->id);
         debris.chips.erase(debris.chips.begin()+pick);
         debris.rebuild();sound(Cue::Pickup);
-        flash("Stone chip   "+std::to_string(a->milligrams())+" mg");
+        flash(specimenName(*a)+"   "+std::to_string(a->milligrams())+" mg");
         return true;
     }
     template<class W>
     bool interact(W& w,Eye e){
         if(w.housing.active)return false;
+        if(!validItem(held)&&recoverChip(w,e,true))return true;
         if(int a=embedded(w,e);a>=0){
             if(!bow.recover(a,w.survival.inv)){flash("Make room for an arrow");return false;}
             flash("Arrow recovered");sound(Cue::Pickup);return true;
@@ -375,7 +400,7 @@ struct Actions {
         int id=resource(w,e);
         if(id>=0){
             Item tool=w.survival.nodes[id].tool;
-            if(validItem(tool)&&tool==held){
+            if(validItem(tool)&&striking()){
                 bool ok=use(w,e);repeating=false;return ok;
             }
             return harvest(w,id,e);
@@ -451,7 +476,7 @@ struct Actions {
             sound(Cue::Stone);
             if(freed&&s.inv.put(obj)){
                 s.replace(at);
-                flash("Freed "+std::to_string(obj->grams)+" g of chert"+(mg?"    Edge chipped":""),1.4f);
+                flash("Freed "+std::to_string(obj->grams)+" g of "+specimenName(*obj)+(mg?"    Edge chipped":""),1.4f);
             }else if((freed||!at.embedded)&&work>.018f&&s.replace(at)){
                 loosen(w,obj,at.pose,hit,(work-cut.spent)*.25f);
                 flash(freed?"Stone freed   Pack full":"Loose stone struck",1.2f);
@@ -492,6 +517,10 @@ struct Actions {
         if constexpr(requires{w.meadow.slice(w.bed,edge,from.frame,to.frame,dt,1.f);})
             if(edge.hard&&edge.cutting>.08f)w.meadow.slice(w.bed,edge,from.frame,to.frame,dt,impact.valid()?impact.fraction:1.f);
         if(!impact.valid())return;
+        if(w.body.active){
+            impact.energy*=sq(w.body.grip(1));
+            impact.momentum*=w.body.grip(1);
+        }
         impactPhase=blend(start,end,impact.fraction);
         impactEye=interpolate(previousEye,e,impact.fraction);
         hit=true;
@@ -563,12 +592,37 @@ struct Actions {
         }
         flash(w.forest.feedback,1.2f);
     }
+    // These ray tests can visit a very dense notch. Keep their results
+    // separate from text, inventory and tool state, which can change
+    // between frames without moving the camera or any solid.
+    struct HintTargets {
+        // -1 is a real query result when there is no target.
+        static constexpr int untested=-2;
+        int body=untested,resource=untested,tree=untested;
+        Forest::Hit sight{};
+    };
     template<class W>
-    std::string hint(const W& w,Eye e)const{
+    int hintBody(const W& w,Eye e,HintTargets& target)const{
+        if(target.body==HintTargets::untested){
+            // One contact ray answers all three questions: downed body,
+            // standing trunk and distance to the surface of a fresh notch.
+            target.sight=w.forest.sight(e);
+            target.body=downed(w,e,target.sight).body;
+        }
+        return target.body;
+    }
+    template<class W>
+    int hintResource(const W& w,Eye e,HintTargets& target)const{
+        if(target.resource==HintTargets::untested)target.resource=resource(w,e);
+        return target.resource;
+    }
+    template<class W>
+    std::string hint(const W& w,Eye e,HintTargets* cached=nullptr)const{
         if(w.housing.active)return {};
-        if(w.meadow.mower.equipped)return "Click   Rotor      [ ]   Cut height";
+        if(w.meadow.mower.equipped)return "Click   Rotor      J / K   Cut height";
         if(w.tool.equipped&&w.tool.load.volume())return "Right hold   Pour      Shift   Throw";
         if(embedded(w,e)>=0)return "E   Recover arrow";
+        if(w.body.active&&drawingTool()&&w.body.draw()<=0)return "Cannot draw the bow";
         if(w.arm.active&&drawingTool()&&w.arm.limit()<=0)return "Right hand cannot hold the string";
         if constexpr(requires{w.home;})if(!validItem(held)&&w.home.aimed(w,e)){
             if(w.survival.inv.hauled())return "N   Deliver timber      X   Release";
@@ -582,22 +636,24 @@ struct Actions {
         if(auto heavy=w.survival.inv.hauled()){
             return "Hauling   "+std::to_string((heavy->grams+500)/1000)+" kg     X   Release   B   Build";
         }
-        if(auto hit=downed(w,e);hit.body>=0){
-            const auto& body=w.forest.wood[hit.body];
+        HintTargets local;
+        auto& target=cached?*cached:local;
+        if(int index=hintBody(w,e,target);index>=0){
+            const auto& body=w.forest.wood[index];
             auto timber=treeparts::measure(body.shape);
             std::string mass=body.grams<1000?std::to_string(body.grams)+" g":std::to_string(int(lroundf(timber.mass)))+" kg";
-            return "E   "+std::string(timber.trunk?"Move trunk   ":"Take branch   ")+mass+(held==Item::Axe||held==Item::Pick?"    Click   Cut here":"");
+            return "E   "+std::string(timber.trunk?"Move trunk   ":"Take branch   ")+mass+(striking()?"    Click   Cut here":"");
         }
-        int id=resource(w,e);
+        int id=hintResource(w,e,target);
         bool gated=id>=0&&validItem(w.survival.nodes[id].tool);
-        if(gated&&held==w.survival.nodes[id].tool)return "Click   "+w.survival.hint(id,held);
-        int t=tree(w,e);
-        if(t>=0&&(held==Item::Axe||held==Item::Pick)){
-            auto p=w.forest.sight(e).location;
-            if(simd_distance(p,e.p)>1.16f)return "Move closer to reach the bark";
+        if(gated&&striking())return "Click   "+w.survival.hint(id,held);
+        if(target.tree==HintTargets::untested)target.tree=tree(w,e,target.sight);
+        int t=target.tree;
+        if(t>=0&&striking()){
+            if(simd_distance(target.sight.location,e.p)>1.16f)return "Move closer to reach the bark";
             return "Click   Strike here      Work around the notch";
         }
-        if(id>=0)return (gated?std::string(""):std::string("E   "))+w.survival.hint(id,held);
+        if(id>=0)return (gated?std::string(""):std::string(validItem(held)?"E   ":"Click   "))+w.survival.hint(id,held);
         if(t>=0&&!validItem(held))return "Bind a cutting tool";
         if(w.tool.equipped)return "Click   Dig";
         if(motion!=Motion::Standard)return "Click   Use selected grip";
@@ -614,7 +670,7 @@ struct Actions {
         constexpr float tick=float(step);
         remainder+=dt;
         Eye startEye=previousEye;
-        Eye armStart=w.arm.view;
+        Eye armStart=w.body.active?w.body.view:w.arm.view;
         const int steps=int((remainder+1.e-9)/step);
         int substep=0;
         while(remainder>=step-1.e-9){
@@ -640,7 +696,7 @@ struct Actions {
             bow.recheck(w);
             int flying=0;
             for(auto& s:bow.shafts)flying+=s.impact==Impact::Flight;
-            Eye view=w.arm.active?interpolate(armStart,eye,fraction):eye;
+            Eye view=(w.arm.active||w.body.active)?interpolate(armStart,eye,fraction):eye;
             bow.step(w,tick,view);
             for(auto& s:bow.shafts)flying-=s.impact==Impact::Flight;
             if(flying>0)sound(Cue::Impact);
@@ -673,14 +729,15 @@ struct Actions {
         auto& mesh=w.moving;
         bow.render(mesh);
         if(w.arm.active&&!striking())gear::forearm(mesh,w.arm);
+        if(w.body.active)anatomy::Figure{mesh,w.body}.draw(striking(),drawingTool());
         airborne.draw(mesh);
         float time=w.meadow.clock;
         const auto& inv=w.survival.inv;
         haul.draw(mesh,inv);
         if(auto tool=inv.find(held)){
-            if(drawingTool())gear::bow(mesh,eye,*tool,bow.draw,bow.recoil,time,
-                bow.recoil<.42f?Archery::projectile(inv):ArtifactRef{},w.arm.active);
-            if(striking()){
+            if(drawingTool()&&(!w.body.inspect||bow.drawing)&&(!w.body.active||w.body.grip(0)>.01f))gear::bow(mesh,eye,*tool,bow.draw,bow.recoil,time,
+                bow.recoil<.42f?Archery::projectile(inv):ArtifactRef{},w.arm.active||w.body.active,!w.body.active);
+            if(striking()&&!w.body.inspect){
                 Eye display=hit?interpolate(impactEye,eye,smooth(.54f,.84f,swing/period)):eye;
                 gear::stoneTool(mesh,display,*tool,edge,displayPhase(),time,retract(w,display,displayPhase(),time));
             }

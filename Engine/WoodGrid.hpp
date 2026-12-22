@@ -2,6 +2,7 @@
 #include "Voronoi.hpp"
 #include <memory>
 #include <iterator>
+#include <cstring>
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -200,6 +201,31 @@ struct WoodField {
                 std::copy_n(p->data(),std::min(run,stride-k*run),out+run*k);
         }
         if(bonds&&j+1==last)for(int i=0;i<stride;i++)out[i]&=~2u;
+    }
+    // Publish a clipped layer one changed page at a time. Keep unchanged
+    // pages shared with the other piece, and retain the exact damage bounds
+    // used by the support search. Only the split operation clears live sites.
+    void clipLayer(int j,const uint8_t* before,const uint8_t* after){
+        auto& row=rows[j];
+        bool unique=false;
+        for(int c=0;c<stride;c+=run){
+            int n=std::min(run,stride-c);
+            if(!std::memcmp(before+c,after+c,size_t(n)))continue;
+            if(!unique){
+                if(!row)row=std::make_shared<Row>((stride+run-1)/run);
+                else if(row.use_count()!=1)row=std::make_shared<Row>(*row);
+                if(!bonds)row->split=true;
+                unique=true;
+            }
+            auto& p=row->pages[c/run];
+            if(!p||p.use_count()!=1)p=std::make_shared<Page>();
+            std::copy_n(after+c,n,p->data());
+            for(int i=c;i<c+n;i++)if(before[i]!=after[i]){
+                int z=i/base->nx,x=i-z*base->nx;
+                row->x0=std::min(row->x0,x);row->x1=std::max(row->x1,x);
+                row->z0=std::min(row->z0,z);row->z1=std::max(row->z1,z);
+            }
+        }
     }
     void set(int id,uint8_t value){
         int j=id/stride,c=id-j*stride;
@@ -408,9 +434,37 @@ struct WoodSplit {
     }
     void retain(WoodGrid& g,bool top)const{
         g.mask(top?first:0,top?g.ny:last);
-        for(int c=0;c<g.layer();c++){
-            int begin=top?first:height[c],end=top?height[c]:last;
-            for(int j=begin;j<end;j++)g.erase(j*g.layer()+c,false);
+        const int stride=g.layer();
+        if(stride<512){
+            for(int c=0;c<stride;c++){
+                int begin=top?first:height[c],end=top?height[c]:last;
+                for(int j=begin;j<end;j++)g.erase(j*stride+c,false);
+            }
+            return;
+        }
+        // The same split heights clip both children. A link survives
+        // exactly when both endpoints stay on this side of the crack.
+        // Include the plane below the tear for incoming axial links.
+        std::vector<uint8_t> scratch(3*stride+g.nx+1);
+        auto before=scratch.data(),after=before+stride,keep=after+stride;
+        for(int j=std::max(g.state.first,first-1);j<std::min(last,g.state.last);j++){
+            g.state.layer(j,before);
+            for(int c=0;c<stride;c++){
+                keep[c]=uint8_t(-int((j>=height[c])==top));
+                after[c]=before[c]&keep[c];
+            }
+            g.state.clipLayer(j,before,after);
+            g.bonds.layer(j,before);
+            for(int k=0;k<g.nz;k++){
+                int diag=g.nx+((k&1)?1:-1);
+                for(int i=0;i<g.nx;i++){
+                    int c=k*g.nx+i;
+                    int mask=(keep[c+1]&1)|(((j+1>=height[c])==top)<<1)
+                           |(keep[c+g.nx]&4)|(keep[c+diag]&8);
+                    after[c]=before[c]&keep[c]&mask;
+                }
+            }
+            g.bonds.clipLayer(j,before,after);
         }
     }
 };

@@ -5,7 +5,7 @@ struct U {
     float4 eye, right, top, axis;
     float4 sun, screen, lightX, lightY;
     float3 lights[6];
-    float4 observer,paint,quality;
+    float4 observer,paint,quality,hydro,basin;
 };
 struct Vertex {
     packed_float3 p;
@@ -51,6 +51,19 @@ float4 project(float3 p,constant U& u){
     float z=dot(u.axis.xyz,ray);
     return float4(dot(u.right.xyz,ray)*u.right.w+u.screen.z*z,dot(u.top.xyz,ray)*u.top.w+u.screen.w*z,(z-nearZ)*farZ/(farZ-nearZ),z);
 }
+vertex float4 waterLevel(uint v [[vertex_id]],uint k [[instance_id]],
+        device const float2* heads [[buffer(0)]],constant U& u [[buffer(1)]],device const int* ids [[buffer(2)]]){
+    int n=int(u.hydro.z),id=ids[k];
+    int x=id%n+int(v==2||v==4||v==5),z=id/n+int(v==1||v==2||v==4);
+    float sum=0,count=0;
+    for(int i=-1;i<1;i++)for(int j=-1;j<1;j++){
+        int addr=clamp(z+j,0,n-1)*n+clamp(x+i,0,n-1);
+        float2 h=heads[addr];
+        if(h.y>.001){sum+=h.x;count++;}
+    }
+    float2 p=(float2(x,z)-n*.5)*u.hydro.w;
+    return project(float3(p.x,sum/max(1.,count),p.y),u);
+}
 float3 unproject(float2 xy,constant U& u){
     xy-=u.screen.zw;
     return u.axis.xyz+u.right.xyz*(xy.x/u.right.w)+u.top.xyz*(xy.y/u.top.w);
@@ -58,8 +71,8 @@ float3 unproject(float2 xy,constant U& u){
 float viewDepth(float z){return nearZ*farZ/(farZ-z*(farZ-nearZ));}
 // Snap the fine shadow region to nearby positions across the playable bed.
 float3 bedPos(float3 p,constant U& u){
-    float3 v=p-float3(u.lightX.w,1.,u.lightY.w);
-    return float3(float2(dot(v,u.lightX.xyz),dot(v,u.lightY.xyz))*(39./12.),.5-dot(p,u.sun.xyz)/160.);
+    float3 v=p-float3(u.lightX.w,u.hydro.x>0.?u.basin.x:1.,u.lightY.w);
+    return float3(float2(dot(v,u.lightX.xyz),dot(v,u.lightY.xyz))*(39./12.),.5-dot(u.hydro.x>0.?v:p,u.sun.xyz)/160.);
 }
 float detailShadow(float3 p,float3 normal,constant U& u,depth2d<float> fine){
     constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::linear,compare_func::less_equal);
@@ -70,6 +83,7 @@ float detailShadow(float3 p,float3 normal,constant U& u,depth2d<float> fine){
 }
 float3 lightPos(float3 p,constant U& u){
     if(u.quality.z>0.)return bedPos(p,u);
+    if(u.hydro.x>0.)p-=float3(u.lightX.w,u.basin.x,u.lightY.w);
     return float3(dot(p,u.lightX.xyz),dot(p,u.lightY.xyz),.5-dot(p,u.sun.xyz)/160.);
 }
 float3 anchored(Vertex a,device const float2* support){
@@ -139,7 +153,7 @@ vertex Hit geometry(uint vid [[vertex_id]],device const Vertex *v [[buffer(0)]],
     }
     h.p=p;h.n=n;h.color=unpack(a.albedo);h.attrs=a.attrs;
     h.position=project(p,u);
-    h.clip=u.axis.w==1.?p.y+.01:1.;
+    h.clip=u.axis.w==1.?p.y-u.hydro.y+.01:1.;
     return h;
 }
 vertex Screen full(uint id [[vertex_id]]){
@@ -307,6 +321,8 @@ float3 water(float3 scene,float3 p,float3 ray,float thickness,float2 uv,constant
     float r=wave*.6+swell*.27+small*.13;
     float2 ripples=float2((wave-.5)*.026,(r-.5)*.113);
     float3 reflection=reflected.sample(linearClamp,uv+ripples*(1.-.62*far)*min(1.,thickness*3.)).rgb;
+    if(u.hydro.x>0.)reflection=mix(reflection,atmosphere(reflect(ray,float3(0,1,0)),u),
+                                  smoothstep(.12,2.5,abs(p.y-u.hydro.y)));
     float3 shallow=float3(.109,.806,.787);
     float3 deep=float3(.032,.35,.615);
     if(u.sun.w==1.){
@@ -316,6 +332,14 @@ float3 water(float3 scene,float3 p,float3 ray,float thickness,float2 uv,constant
     if(u.sun.w==2.){
         shallow=float3(.087,.507,.539);
         deep=float3(.12,.116,.38);
+    }
+    if(u.hydro.x>0.){
+        float warmth=u.basin.y;
+        float silt=saturate(.52*u.basin.z+.38*warmth);
+        if(u.basin.w==3.)silt*=.14;
+        shallow=mix(float3(.085,.619,.73),float3(.23,.476,.315),silt);
+        deep=mix(float3(.022,.265,.451),float3(.032,.212,.198),silt);
+        if(u.basin.w==1.)deep=float3(.042,.19,.271);
     }
     float3 tint=mix(shallow,deep,saturate(far+(swell-.5)*.28));
     float vis=visibility(p,float3(0,1,0),u,shadow);
@@ -374,7 +398,7 @@ float obscurance(float2 uv,float2 xy,float z,constant U& u,depth2d<float> depth)
 fragment float4 composite(Screen in [[stage_in]],constant U& u [[buffer(1)]],
         depth2d<float> shadow [[texture(0)]], texture2d<float> scene [[texture(1)]],
         depth2d<float> depth [[texture(2)]],texture2d<float> reflected [[texture(3)]],texture2d<float> glow [[texture(5)]],
-        depth2d<float> fine [[texture(6)]]){
+        depth2d<float> fine [[texture(6)]],depth2d<float> river [[texture(7)]]){
     uint2 pixel=uint2(in.pos.xy);
     float2 uv=in.pos.xy/u.screen.xy;
     float3 color=scene.read(pixel).rgb;
@@ -383,7 +407,7 @@ fragment float4 composite(Screen in [[stage_in]],constant U& u [[buffer(1)]],
     float z=viewDepth(depth.read(pixel));
     float ao=obscurance(uv,in.uv,z,u,depth);
     color*=1.-float3(.79,.76,.652)*ao;
-    float surfaceZ=u.eye.y/max(.000001,-dir.y);
+    float surfaceZ=u.hydro.x>0.?viewDepth(river.read(pixel)):u.eye.y/max(.000001,-dir.y);
     if(surfaceZ<z){
         float3 p=u.eye.xyz+surfaceZ*dir;
         color=water(color,p,normalize(dir),min(12.,(z-surfaceZ)*length(dir)),uv,u,shadow,reflected,fine);
@@ -402,6 +426,24 @@ fragment float4 composite(Screen in [[stage_in]],constant U& u [[buffer(1)]],
     color=(color-.45)*1.054+.45;
     color*=1.-.063*dot(in.uv,in.uv);
     return float4(color,1);
+}
+
+// Project only the land and bed to bound every possible reflection sample.
+// A small vertical allowance includes depth quantization at the shoreline.
+kernel void findWater(depth2d<float,access::read> ground [[texture(0)]],
+                      device atomic_uint* bounds [[buffer(0)]],constant U& u [[buffer(1)]],
+                      uint2 pixel [[thread_position_in_grid]],uint lane [[thread_index_in_simdgroup]]){
+    float2 ndc=(float2(pixel)+.5f)/u.screen.xy*float2(2,-2)+float2(-1,1);
+    float drop=max(.000001f,-unproject(ndc,u).y);
+    bool visible=u.eye.y<=drop*viewDepth(ground.read(pixel))+.025f;
+    uint2 lo=simd_min(visible?pixel:uint2(~0u));
+    uint2 hi=simd_max(visible?pixel:uint2(0));
+    if(lane==0&&lo.x!=~0u){
+        atomic_fetch_min_explicit(bounds,lo.x,memory_order_relaxed);
+        atomic_fetch_min_explicit(bounds+1,lo.y,memory_order_relaxed);
+        atomic_fetch_max_explicit(bounds+2,hi.x,memory_order_relaxed);
+        atomic_fetch_max_explicit(bounds+3,hi.y,memory_order_relaxed);
+    }
 }
 
 #include "Resolve.metal"

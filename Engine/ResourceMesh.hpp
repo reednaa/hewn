@@ -12,6 +12,8 @@ struct Resource {
     uint32_t seed=0;
     bool dropped=false;
     V2 axis{};
+    bool posed=false;
+    shaping::Frame settled{}; // Relative to the floor after actual contact
 
     int count() const {return int(objects.size());}
     Item item() const {return objects.empty()?Item::Count:objects.front()->item;}
@@ -34,6 +36,7 @@ namespace forage {
 // Pose jitter depends on this particular plant or stone. Depleting part of
 // a cluster cannot rearrange the survivors or grow a replacement.
 inline shaping::Frame restingFrame(const Resource& r,const Artifact& a,V2 slope) {
+    if(r.posed){auto frame=r.settled;frame.origin+=r.p;return frame;}
     uint32_t rank=a.seed&31u;
     RNG random{hash32(a.seed^r.seed)};
     float theta=tau*(float(r.seed&255u)/255.f)+2.4f*rank;

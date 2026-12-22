@@ -69,7 +69,7 @@ struct Blossoms {
             }
             heads.push_back({start,int(points.size()),llround(2.8e7*area),r});
             int cell=m.stems[id].cell;
-            auto& root=m.bins[Layout::block(cell%Layout::cols,cell/Layout::cols)].back();
+            auto& root=m.bins[m.expanded?Bed::patchOf(w.bed.cells[cell].source):Layout::block(cell%Layout::cols,cell/Layout::cols)].back();
             root.bound+=r;
             m.maxLean=std::max(m.maxLean,root.bound);
             i=end-3;

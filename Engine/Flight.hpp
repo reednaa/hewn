@@ -36,7 +36,7 @@ struct FreeImpact {
             auto source=w.survival.contact(hit.source,hit.face);
             if(!source.object)return 0;
             auto obj=source.object;
-            if(hit.material==Stone){
+            if(hit.material==Stone||hit.material==Steel){
                 MineralFracture changes;
                 if(changes.cut(obj,source.pose,shaping::inversePoint(source.pose,hit.point),
                                hit.normal,hit.motion,hit.energy*.17f,StoneDriver::Axe)){
@@ -223,13 +223,14 @@ struct Thrown {
             velocity*=w.sweepPlants(skin,pose,next,dt,hit,false);
         if(!hit.valid()){
             pose=next;
-            if(age<5.f&&Bed::inside(mid.xz)&&mid.y>w.ground(mid.x,mid.z)-.08f)return true;
+            if(age<5.f&&w.bed.contains(mid.xz)&&mid.y>w.ground(mid.x,mid.z)-.08f)return true;
         }else{
             pose=hit.toolPose;
             V3 n=hit.normal;
             float approach=std::max(0.f,-simd_dot(velocity,n));
             auto sample=std::find_if(skin.samples.begin(),skin.samples.end(),[&](auto p){return simd_equal(p,hit.toolPoint);});
-            bool stone=sample!=skin.samples.end()&&materials[sample-skin.samples.begin()]==Stone;
+            auto mat=sample==skin.samples.end()?0:materials[sample-skin.samples.begin()];
+            bool stone=mat==Stone||mat==Steel;
             float normalEnergy=.5f*skin.kg*sq(approach);
             hit.energy=.5f*skin.kg*simd_length_squared(velocity);
             hit.momentum=skin.kg*approach;

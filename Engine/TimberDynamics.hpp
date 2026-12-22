@@ -4,6 +4,7 @@
 #include "TimberContact.hpp"
 #include "StoneContact.hpp"
 #include "TreeParts.hpp"
+#include "WorkRanges.hpp"
 
 namespace sw {
 
@@ -241,12 +242,12 @@ class TimberDynamics {
         // Fracture triangles share most of their vertices. A direct-mapped
         // cache discards only exact repeats before the expensive sort.
         // Collisions simply fall through to the ordered duplicate check.
-        std::array<uint32_t,4096> recent;
         bool large=end-first>=384;
-        if(large)recent.fill(0);
+        int bits=end-first>32768?15:12;
+        std::vector<uint32_t> recent(large?1u<<bits:0);
         auto insert=[&](V3 p){
             if(large){
-                auto& slot=recent[shaping::pointHash(p)>>20];
+                auto& slot=recent[shaping::pointHash(p)>>(32-bits)];
                 if(slot&&simd_all(points[slot-1].p==p))return;
                 slot=uint32_t(points.size()+1);
             }
@@ -259,13 +260,48 @@ class TimberDynamics {
             int n=std::clamp(int(ceilf(simd_distance(a,b)/.18f)),1,128);
             for (int j=1;j<n;j++) insert(blend(a,b,float(j)/n));
         }
-        std::sort(points.begin(),points.end(),[](auto& a,auto& b){
-            if (a.i!=b.i) return a.i<b.i;
-            if (a.j!=b.j) return a.j<b.j;
-            if (a.k!=b.k) return a.k<b.k;
-            if (a.p.x!=b.p.x) return a.p.x<b.p.x;
-            if (a.p.y!=b.p.y) return a.p.y<b.p.y;
+        // A fresh break concentrates thousands of samples in a few
+        // neighbouring eighth-metre cells. Count into those exact cells,
+        // then sort each occupied cell independently in coordinate order.
+        auto less=[](const Point& a,const Point& b){
+            if(a.p.x!=b.p.x)return a.p.x<b.p.x;
+            if(a.p.y!=b.p.y)return a.p.y<b.p.y;
             return a.p.z<b.p.z;
+        };
+        auto bucket=[&]{
+            if(points.size()<2048)return false;
+            auto lo=points[0],hi=lo;
+            for(auto& p:points){
+                lo.i=std::min(lo.i,p.i);lo.j=std::min(lo.j,p.j);lo.k=std::min(lo.k,p.k);
+                hi.i=std::max(hi.i,p.i);hi.j=std::max(hi.j,p.j);hi.k=std::max(hi.k,p.k);
+            }
+            int64_t ni=int64_t(hi.i)-lo.i+1,nj=int64_t(hi.j)-lo.j+1,nk=int64_t(hi.k)-lo.k+1;
+            if(ni>65536||nj>65536||nk>65536||ni*nj*nk>65536)return false;
+            auto bin=[&](const Point& p){return ((p.i-lo.i)*int(nj)+p.j-lo.j)*int(nk)+p.k-lo.k;};
+            std::vector<size_t> ends(ni*nj*nk);
+            for(auto& p:points)++ends[bin(p)];
+            size_t total=0;
+            std::vector<size_t> offsets{0};
+            for(auto& count:ends){
+                size_t n=count;
+                count=total;total+=n;
+                if(n)offsets.push_back(total);
+            }
+            std::vector<Point> grouped(points.size());
+            for(auto& p:points)grouped[ends[bin(p)]++]=p;
+            points.swap(grouped);
+            int jobs=std::min<int>(offsets.size()-1,12);
+            workRanges(jobs,[&](int job){
+                for(size_t b=job;b+1<offsets.size();b+=jobs)
+                    std::sort(points.begin()+offsets[b],points.begin()+offsets[b+1],less);
+            });
+            return true;
+        };
+        if(!bucket())std::sort(points.begin(),points.end(),[&](const Point& a,const Point& b){
+            if(a.i!=b.i)return a.i<b.i;
+            if(a.j!=b.j)return a.j<b.j;
+            if(a.k!=b.k)return a.k<b.k;
+            return less(a,b);
         });
         for (size_t i=0;i<points.size();) {
             size_t n=i;

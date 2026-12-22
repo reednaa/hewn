@@ -63,7 +63,7 @@ struct StoneEdge {
             if(samples.size()<768){
                 samples.push_back(p);
                 // A custom grip keeps the vertex address in the assembled skin.
-                flakes.push_back((v.attrs&255)==Stone?int(i):-1);
+                flakes.push_back(((v.attrs&255)==Stone||(v.attrs&255)==Steel)?int(i):-1);
             }
         }
         if(samples.empty())return;
@@ -179,6 +179,14 @@ inline StrikePose strokePose(Eye eye,const StoneEdge& blade,float phase,float ti
     float travel=smooth(.31f,.545f,phase);
     float angle=blend(-.53f,.42f,travel);
     float length=.62f+std::min(.47f,handle*.81f)+std::min(.14f,blade.center.x);
+    if(blade.mode==Motion::Swing){
+        // Let a crouching player work a low outcrop with a hand stone.
+        // Match reach to the working face after a quarter turn.
+        auto face=std::array{X,Z,-X,-Z}[blade.quarter];
+        length=.62f+std::min(.47f,std::max(0.f,handle)*.81f)+
+            std::clamp(simd_dot(blade.center-blade.grip,face),0.f,.14f);
+        length+=.24f*(1-smooth(.04f,.35f,handle))*smooth(.56f,.93f,-f.y);
+    }
     V3 across=r*(-cosf(angle))+f*sinf(angle);
     V3 strikeX=unit(f*cosf(angle)+r*sinf(angle)-u*.214f);
     V3 strikeY=unit(across+u*.124f-strikeX*simd_dot(strikeX,across+u*.124f));

@@ -69,10 +69,13 @@ struct FrameUpload {
         if(bedRevision==w.bed.revision&&structureRevision==w.structureRevision)return;
         const auto& source=w.supportMask.empty()?w.bed.supports:w.supportMask;
         bool all=!supports||structureRevision!=w.structureRevision;
-        if(!supports)supports=buffer(device,source.size()*sizeof(V2));
+        if(!supports||supports.length<source.size()*sizeof(V2)){
+            supports=buffer(device,std::max<size_t>(16,source.size()*sizeof(V2)+4096));all=true;
+        }
+        all|=bool(w.bed.terrain);
         auto* dst=static_cast<V2*>(supports.contents);
         if(all)std::memcpy(dst,source.data(),source.size()*sizeof(V2));
-        for(int k=0;k<int(patches.size());k++){
+        for(int k=0;!w.bed.terrain&&k<int(patches.size());k++){
             int stamp=w.bed.patches[k].revision;
             if(!all&&stamp==patches[k])continue;
             patches[k]=stamp;

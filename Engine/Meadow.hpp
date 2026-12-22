@@ -89,10 +89,17 @@ struct Meadow {
     struct Root { V2 p; float bound; int id; };
     std::vector<Root> candidates;
     std::vector<int> uprooted;
-    std::array<int,Layout::across*Layout::down> checked{};
+    bool expanded=false;
+    int stride=Layout::across,lines=Layout::down;
+    V2 startGrid{Layout::x0,Layout::z0};
+    std::vector<int> checked=std::vector<int>(Layout::across*Layout::down);
+    void expand(){
+        expanded=true;stride=lines=Bed::wide;startGrid={-WorldSpec::half,-WorldSpec::half};
+        checked.resize(stride*lines);bins.resize(stride*lines);
+    }
     int landingRevision=0;
     float maxLean=0;
-    std::array<std::vector<Root>,Layout::across*Layout::down> bins;
+    std::vector<std::vector<Root>> bins=std::vector<std::vector<Root>>(Layout::across*Layout::down);
     std::vector<Cutting> airborne,settled;
     std::vector<Cutting> outside;
     int cuts=0,revision=0,bedRevision=0;
@@ -103,7 +110,7 @@ struct Meadow {
     bool plant(const Bed& bed,V2 p,V2 tip,V2 normal,float height,C color){
         int k=bed.at(p);
         if(k<0)return false;
-        int bin=Layout::block(k%Layout::cols,k/Layout::cols);
+        int bin=expanded?Bed::patchOf(bed.cells[k].source):Layout::block(k%Layout::cols,k/Layout::cols);
         float y=bed.sample(k,p)-.008f;
         stems.push_back({V4{p.x,y,p.y,height},V4{tip.x,tip.y,normal.x,normal.y},
                          color,k,height*.169f,p.x*1.53f+p.y*.841f});
@@ -145,12 +152,12 @@ struct Meadow {
     template<class Visit>
     void visit(V2 lo,V2 hi,Visit&& test)const{
         constexpr float scale=float(Layout::perMetre)/Layout::tile;
-        V2 a=(lo-V2{Layout::x0,Layout::z0}-maxLean)*scale;
-        V2 b=(hi-V2{Layout::x0,Layout::z0}+maxLean)*scale;
-        int x0=std::max(0,int(floorf(a.x))),x1=std::min(Layout::across-1,int(floorf(b.x)));
-        int z0=std::max(0,int(floorf(a.y))),z1=std::min(Layout::down-1,int(floorf(b.y)));
+        V2 a=(lo-startGrid-maxLean)*scale;
+        V2 b=(hi-startGrid+maxLean)*scale;
+        int x0=std::max(0,int(floorf(a.x))),x1=std::min(stride-1,int(floorf(b.x)));
+        int z0=std::max(0,int(floorf(a.y))),z1=std::min(lines-1,int(floorf(b.y)));
         for(int z=z0;z<=z1;z++)for(int x=x0;x<=x1;x++)
-            for(const auto& root:bins[x+Layout::across*z]){
+            for(const auto& root:bins[x+stride*z]){
                 float cut=retained[root.id];
                 if(cut<=0)continue;
                 float r=root.bound*cut+simd_length(stems[root.id].shape.zw);
@@ -361,7 +368,7 @@ struct Meadow {
         V3 relative=hit.velocity-c.velocity;
         float speed=simd_length(relative),kg=weight(c)*1.e-9f;
         float work=std::min(.5f*kg*sq(speed),sweep.energy-sweep.spent);
-        float cost=.086f*simd_length(stem.shape.zw)*(1-at);
+        float cost=stem.shearWork(at);
         if(speed<=1.8f||work<=cost||kg<=0)return false;
         Cutting tip=ribbon.interval(c,at,c.hi),base=ribbon.interval(c,c.lo,at);
         if(!weight(tip)||!weight(base))return false;
@@ -460,9 +467,10 @@ struct Meadow {
             float v=simd_length(hit.velocity);
             float kg=(stem.micrograms(retained[id])+(head?head->micrograms:0))*1.e-9f;
             float work=std::min(.5f*kg*sq(v),sweep.energy-sweep.spent);
-            float cost=.086f*simd_length(live.width(depth));
+            float at=stem.interfaceAt(depth);
+            float cost=stem.shearWork(at);
             if(sweep.sharp&&v>1.8f&&work>cost){
-                depth=stem.interfaceAt(depth);
+                depth=at;
                 if(depth>=retained[id])return;
                 float launch=std::min({2.7f,v*.17f,sqrtf((work-cost)/std::max(kg,1.e-9f))});
                 V3 flight=unit(hit.velocity+Y*(.12f*v))*launch;
@@ -483,11 +491,11 @@ struct Meadow {
         // Preserve bin and stem order for deterministic ejection.
         candidates.clear();
         float reach=Mower::radius+.0002f+simd_distance(a,b);
-        int x=int((b.x-bed.x0)*bed.perMetre),z=int((b.z-bed.z0)*bed.perMetre);
+        int x=int((b.x-startGrid.x)*bed.perMetre),z=int((b.z-startGrid.y)*bed.perMetre);
         int span=int((reach+maxLean)*bed.perMetre)+2;
-        for(int j=std::max(0,(z-span)/bed.tile);j<=std::min(bed.down-1,(z+span)/bed.tile);j++)
-        for(int i=std::max(0,(x-span)/bed.tile);i<=std::min(bed.across-1,(x+span)/bed.tile);i++)
-        for(auto root:bins[i+bed.across*j]){
+        for(int j=std::max(0,(z-span)/bed.tile);j<=std::min(lines-1,(z+span)/bed.tile);j++)
+        for(int i=std::max(0,(x-span)/bed.tile);i<=std::min(stride-1,(x+span)/bed.tile);i++)
+        for(auto root:bins[i+stride*j]){
             if(simd_length_squared(root.p-b.xz)>sq(reach+root.bound))continue;
             const auto& s=stems[root.id];
             if(!pose(root.id).bent())root.bound=simd_length(s.shape.xy)+1.58f*s.bend;
@@ -672,17 +680,18 @@ struct Meadow {
         if(bedRevision==bed.revision)return;
         bedRevision=bed.revision;
         uprooted.clear();
-        std::array<uint8_t,Layout::across*Layout::down> changed{};
+        std::vector<uint8_t> changed(bins.size());
         constexpr float tile=Layout::pitch*Layout::tile;
         int margin=int(ceilf((maxLean+Layout::pitch*2.f)/tile));
         for(int j=0;j<int(bins.size());j++){
-            if(checked[j]==bed.patches[j].revision)continue;
-            checked[j]=bed.patches[j].revision;
+            int stamp=expanded?bed.stamps[j]:bed.patches[j].revision;
+            if(checked[j]==stamp)continue;
+            checked[j]=stamp;
             if(!settled.empty()){
-                int x=j%Layout::across,z=j/Layout::across;
-                for(int y=std::max(0,z-margin);y<=std::min(Layout::down-1,z+margin);y++)
-                    for(int i=std::max(0,x-margin);i<=std::min(Layout::across-1,x+margin);i++)
-                        changed[y*Layout::across+i]=1;
+                int x=j%stride,z=j/stride;
+                for(int y=std::max(0,z-margin);y<=std::min(lines-1,z+margin);y++)
+                    for(int i=std::max(0,x-margin);i<=std::min(stride-1,x+margin);i++)
+                        changed[y*stride+i]=1;
             }
             for(auto root:bins[j]){
                 if(bed.supports[stems[root.id].cell].y>.025f&&retained[root.id]>0)
@@ -697,9 +706,9 @@ struct Meadow {
             sever(id,0,ribbon.p[0],ribbon.at(retained[id]),V3{random.range(-.41f,.41f),.62f,random.range(-.44f,.44f)});
         }
         resettle(bed,surface,[&](const Cutting& c){
-            int x=std::clamp(int((c.p.x-Layout::x0)/tile),0,Layout::across-1);
-            int z=std::clamp(int((c.p.z-Layout::z0)/tile),0,Layout::down-1);
-            return changed[z*Layout::across+x];
+            int x=std::clamp(int((c.p.x-startGrid.x)/tile),0,stride-1);
+            int z=std::clamp(int((c.p.z-startGrid.y)/tile),0,lines-1);
+            return changed[z*stride+x];
         });
     }
     void advance(const Bed& bed,Eye eye,double dt){

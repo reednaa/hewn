@@ -9,6 +9,7 @@ static bool bundledGame(){
 - (instancetype)initWithGame:(Session*)game;
 - (void)installMenus:(NSMenu*)bar;
 - (void)updateTitle;
+- (void)updateRefresh;
 @end
 
 @implementation IslandView {
@@ -34,7 +35,7 @@ static bool bundledGame(){
         self.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
         self.autoResizeDrawable=opt.nativeWindow();
         if(!opt.nativeWindow())self.drawableSize=CGSizeMake(opt.width,opt.height);
-        self.preferredFramesPerSecond=60;
+        [self updateRefresh];
         self.delegate=self;
         tour=opt.loop||opt.liveTest;
         beforeTour=game->player;
@@ -43,9 +44,20 @@ static bool bundledGame(){
     return self;
 }
 - (BOOL)acceptsFirstResponder{return YES;}
+- (void)updateRefresh{
+    NSScreen* screen=self.window.screen ?: NSScreen.mainScreen;
+    NSInteger maximum=screen.maximumFramesPerSecond;
+    NSInteger target=session->options.liveTest?session->options.fps:120;
+    self.preferredFramesPerSecond=std::min(maximum>0?maximum:NSInteger(60),target);
+}
+- (void)windowDidChangeScreen:(NSNotification*)n{[self updateRefresh];}
 - (void)updateTitle{
     if(session->options.tools){
         self.window.title=@"Hewn   ·   Tools sandbox   /   G mower   /   F shovel";
+        return;
+    }
+    if(session->world.terrain){
+        self.window.title=[NSString stringWithFormat:@"Hewn   ·   Valley %llu   /   I inventory   /   B build   /   Game menu for worlds",session->options.worldSeed];
         return;
     }
     const auto& mode=playModes[session->slots.mode];
@@ -98,6 +110,17 @@ static bool bundledGame(){
     command(library,@"Export Collection…",@selector(shareDesign:),@"").tag=2;
     command(library,@"Export Entire Library…",@selector(shareDesign:),@"").tag=3;
     auto game=menu(@"Game");
+    if(!session->options.study&&!session->options.tools){
+        command(game,@"New Valley…",@selector(newValley:),@"n");
+        command(game,@"Continue Last Saved Valley",@selector(continueValley:),@"");
+        command(game,@"Open Valley…",@selector(openValley:),@"");
+        command(game,@"Return to Valley",@selector(selectLandscape:),@"").tag=3;
+        [game addItem:NSMenuItem.separatorItem];
+        command(game,@"Sea Arch",@selector(selectLandscape:),@"").tag=0;
+        command(game,@"Amber River",@selector(selectLandscape:),@"").tag=1;
+        command(game,@"Twilight Tarn",@selector(selectLandscape:),@"").tag=2;
+        [game addItem:NSMenuItem.separatorItem];
+    }
     command(game,@"Save Landscape",@selector(saveLandscape:),@"s");
     command(game,@"Load Saved Landscape",@selector(loadLandscape:),@"o");
     [game addItem:NSMenuItem.separatorItem];
@@ -284,12 +307,12 @@ static bool bundledGame(){
         if(key==7){ui.newWork(w);return;}
         if(ui.catalog)ui.workView(w);
         switch(key){
-            case 33:case 30:b.select(w,shift,key==33?-1:1);break;
+            case 38:case 40:b.select(w,shift,key==38?-1:1);break;
             case 1:
                 if(b.showResult){b.learn(w,session->player);b.refresh(w);if(b.showResult)return;}
                 [self editDesign:1];return;
             case 8:[self editDesign:(shift?3:2)];return;
-            case 40:b.learn(w,session->player);break;
+            case 32:b.learn(w,session->player);break;
             case 0:case 34:if(!b.following)b.append(key==34);break;
             case 51:ui.undo(w);break;
             case 45:case 46:if(!b.following&&!b.grouped()){b.showResult=false;b.placeholder(key==46,d);}break;
@@ -298,7 +321,7 @@ static bool bundledGame(){
             case 123:case 124:s.at.z+=(key==123?-1:1)*(shift?.1f:.006f);break;
             case 24:case 27:ui.adjust(0,(key==24?1:-1)*(shift&&s.op!=Op::Weave?5:1));break;
             case 9:ui.link(shift);break;
-            case 38:s.side=1-s.side;break;
+            case 6:s.side=1-s.side;break;
             case 12:b.motion=1+(b.motion%5);break;
             case 14:{
                 auto obj=w.survival.inv.find(b.a);
@@ -341,6 +364,47 @@ static bool bundledGame(){
     resumeLock=false;
     session->ui.close();
     session->ui.hidden=false;
+}
+- (void)selectLandscape:(NSMenuItem*)item{
+    [self prepareMenuAction];
+    session->changeWorld(0,int(item.tag));
+    [self updateTitle];last=seconds();
+}
+- (void)newValley:(id)sender{
+    [self prepareMenuAction];
+    NSAlert* alert=[NSAlert new];
+    alert.messageText=@"Where will you start?";
+    alert.informativeText=@"Leave the seed blank to explore somewhere new. Your current valley will be saved separately.";
+    NSTextField* input=[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,270,24)];
+    input.placeholderString=@"Optional seed (decimal digits)";
+    alert.accessoryView=input;
+    [alert addButtonWithTitle:@"Start with empty hands"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert.window setInitialFirstResponder:input];
+    if([alert runModal]==NSAlertFirstButtonReturn){
+        try{
+            std::string seed=input.stringValue.UTF8String;
+            session->valley(seed.empty()?Options::randomSeed():Options::parseSeed(seed));
+        }catch(const std::exception& e){session->world.actions.flash(e.what());}
+    }
+    [self updateTitle];last=seconds();
+}
+- (void)continueValley:(id)sender{
+    [self prepareMenuAction];
+    try{session->valley(0,session->latest());}
+    catch(const std::exception& e){session->world.actions.flash(e.what());}
+    [self updateTitle];last=seconds();
+}
+- (void)openValley:(id)sender{
+    [self prepareMenuAction];
+    NSOpenPanel* panel=[NSOpenPanel openPanel];
+    panel.directoryURL=[NSURL fileURLWithPath:[NSString stringWithUTF8String:session->worlds().c_str()]];
+    panel.allowsMultipleSelection=NO;
+    if([panel runModal]==NSModalResponseOK){
+        try{session->valley(0,panel.URL.fileSystemRepresentation);}
+        catch(const std::exception& e){session->world.actions.flash(e.what());}
+    }
+    [self updateTitle];last=seconds();
 }
 - (void)saveLandscape:(id)sender{
     [self prepareMenuAction];
@@ -449,6 +513,24 @@ static bool bundledGame(){
     try{
         auto action=ui.press(session->world,session->player,p,event.clickCount==2,alternate,shift,keys[5]||shift);
         switch(action){
+            case PanelAction::Rename:{
+                auto obj=ui.selected(session->world);
+                if(!obj)break;
+                auto alert=[NSAlert new];
+                alert.messageText=@"Name this piece";
+                auto field=[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,270,26)];
+                field.stringValue=[NSString stringWithUTF8String:obj->name.c_str()];
+                alert.accessoryView=field;
+                [alert.window setInitialFirstResponder:field];
+                [alert addButtonWithTitle:@"Save"];[alert addButtonWithTitle:@"Cancel"];
+                if([alert runModal]==NSAlertFirstButtonReturn){
+                    auto changed=std::make_shared<Artifact>(*obj);
+                    changed->name=field.stringValue.UTF8String;
+                    if(changed->name.size()<=96)session->world.survival.inv.updateTool(obj,changed);
+                    else session->world.actions.flash("Choose a shorter name");
+                }
+                break;
+            }
             case PanelAction::Search:[self editDesign:0];break;
             case PanelAction::Save:[self editDesign:1];break;
             case PanelAction::Size:[self editDesign:2];break;
@@ -465,9 +547,22 @@ static bool bundledGame(){
 - (void)mouseDown:(NSEvent*)event{
     if(session->options.liveTest)return;
     if(session->ui.open||session->ui.notes){[self pressPanel:event alternate:false];return;}
+    if(!locked&&session->world.body.inspect&&session->world.body.practice&&
+       (event.modifierFlags&NSEventModifierFlagShift)){
+        auto& w=session->world;
+        auto& body=w.body;
+        auto& view=session->renderer.hud.viewport;
+        auto p=([self panelPoint:event]-Viewport::center)*(2*view.scale/view.pixels.y);
+        auto camera=body.camera();
+        auto ray=camera.forward()+(p.x*camera.right()-p.y*camera.top())*tanf(camera.fov*sw::pi/360);
+        V3 target=camera.p+ray*simd_dot(body.pose[anatomy::Hips].origin-camera.p,camera.forward());
+        if(w.actions.bow.incoming(w,target,ray))w.actions.sound(Cue::Twang);
+        else w.actions.flash("Need a bow and an arrow");
+        return;
+    }
     if(!locked){
         auto p=[self panelPoint:event];
-        if(!session->ui.hidden&&!tour){
+        if(!session->ui.hidden&&!tour&&!session->world.body.inspect){
             if(Interface::kitEntry.contains(p)){[self openInventory:nil];return;}
             if(Interface::workEntry.contains(p)){[self openWorkshop:nil];return;}
         }
@@ -511,6 +606,11 @@ static bool bundledGame(){
 - (void)rightMouseUp:(NSEvent*)event{session->ui.cancel();session->world.tool.tipping=false;}
 - (void)mouseMoved:(NSEvent*)e{
     if(!locked){session->ui.pointer=[self panelPoint:e];return;}
+    auto& body=session->world.body;
+    if(body.inspect){
+        body.orbit=remainderf(body.orbit+float(e.deltaX)*.006f,tau);
+        return;
+    }
     session->player.yaw+=float(e.deltaX)*.0025f;
     session->player.pitch=std::clamp(session->player.pitch-float(e.deltaY)*.0025f,-1.54f,1.54f);
 }
@@ -524,12 +624,16 @@ static bool bundledGame(){
     auto& ui=session->ui;
     if(ui.open){ui.scroll(session->world,[self panelPoint:e],float(e.scrollingDeltaY));return;}
     auto& w=session->world;
+    if(w.body.inspect){
+        w.body.zoom=std::clamp(w.body.zoom-float(e.scrollingDeltaY)*.008f,.30f,1.4f);
+        return;
+    }
     if(locked&&w.actions.striking()&&!w.housing.active){
         if(e.phase==NSEventPhaseBegan||(!e.hasPreciseScrollingDeltas&&e.scrollingDeltaY!=0))w.actions.turnFace(w,e.scrollingDeltaY>0?1:-1);
         return;
     }
     auto& h=session->world.housing;
-    if(h.active&&h.freeBuild)h.reach=std::clamp(h.reach+.018f*float(e.scrollingDeltaY),.55f,3.2f);
+    if(h.active&&h.freeBuild)h.reach=std::clamp(h.reach+((e.modifierFlags&NSEventModifierFlagShift)?.003f:.018f)*float(e.scrollingDeltaY),.55f,3.2f);
 }
 - (void)rightMouseDragged:(NSEvent*)e{[self mouseDragged:e];}
 - (void)keyDown:(NSEvent*)e{
@@ -551,6 +655,15 @@ static bool bundledGame(){
     if(e.isARepeat&&!ui.open)return;
     if(key==35){[self openWorkshop:nil];return;}
     if(!ui.open&&w.housing.freeBuild){
+        if(w.housing.expanded){
+            auto& h=w.housing;
+            if(key==3){h.nextFit();return;}
+            if(key==4){h.fit=Housing::Join;h.hinged=!h.hinged;return;}
+            if(key==15||key==16||key==17){
+                h.tilt+=(key==15?Y:key==16?Z:X)*(shift?sw::pi/180:sw::pi/12);
+                return;
+            }
+        }
         if(key==4){w.housing.hinged=!w.housing.hinged;return;}
         if(key==16||key==17){w.housing.tilt+=(key==16?Z:X)*(shift?-sw::pi/24:sw::pi/24);return;}
     }
@@ -563,7 +676,7 @@ static bool bundledGame(){
             case 125:case 1:ui.navigate(w,0,1);break;
             case 126:case 13:ui.navigate(w,0,-1);break;
             case 12:if(!e.isARepeat){if(ui.storing())ui.toggleSide(w);else ui.library(w);}break;
-            case 33:case 30:if(!e.isARepeat)ui.cycleObject(w,key==33?-1:1);break;
+            case 38:case 40:if(!e.isARepeat)ui.cycleObject(w,key==38?-1:1);break;
             case 15:ui.rotate(shift?-.48f:.48f);break;
             case 51:ui.back();break;
             case 32:if(!e.isARepeat)ui.unlash(w);break;
@@ -593,28 +706,45 @@ static bool bundledGame(){
         return;
     }
     if(key==48||key==34||key==4){[self openPanel:-1 notes:key==4];return;}
-    if(key==38){ui.hidden=!ui.hidden;return;}
+    if(key==32){ui.hidden=!ui.hidden;return;}
     if(key==37){game.renderer.look=(game.renderer.look+1)%4;return;}
     if(key==9){game.renderer.inspect=(game.renderer.inspect+1)%4;return;}
-    if(key==40){[self applyView:game.options.display aa:(game.options.aa+1)%int(std::size(aaNames))];return;}
+    if(key==31){[self applyView:game.options.display aa:(game.options.aa+1)%int(std::size(aaNames))];return;}
     [self stopTour];
     if(key==26||key==28||key==25||key==101){
         a.release();keys.fill(false);
         if(key==101)game.restore();
         else game.switchTo(key==26?0:key==28?1:2);
+        [self updateTitle];
         ui.locked=locked;
         last=seconds();
         return;
     }
     if(key==96){game.save();return;}
-    if(w.arm.active&&!w.housing.active&&(key==15||key==33||key==30)){
+    auto& human=w.body;
+    if(human.active&&!w.housing.active){
+        if(key==12){human.inspect=!human.inspect;return;}
+        if(key==46){human.inside=!human.inspect||!human.inside;human.inspect=true;return;}
+        if(human.practice&&key==15){
+            if(shift){[self restartPractice:nil];return;}
+            if(a.bow.incoming(w))a.sound(Cue::Twang);
+            else a.flash(a.bow.drawing?"Lower the bow first":"Need a bow and an arrow");
+            return;
+        }
+        if((human.practice||human.inspect)&&(key==38||key==40)){
+            int count=anatomy::targetCount;
+            human.target=(human.target+(key==38?-1:1)+count)%count;
+            return;
+        }
+    }
+    if(w.arm.active&&!w.housing.active&&(key==15||key==38||key==40)){
         if(shift&&key==15){[self restartPractice:nil];return;}
         if(key==15){
             if(w.arm.inspecting||w.arm.turn>0)a.flash("Q   Return the arm to rest first");
             else if(a.striking())a.flash("Equip the bow to try a shot");
             else if(a.bow.incoming(w))a.sound(Cue::Twang);
             else a.flash(a.bow.drawing||w.arm.reach>0?"Lower the bow first":"Need a bow and an arrow");
-        }else w.arm.lane=(w.arm.lane+(key==33?-1:1)+Forearm::laneCount)%Forearm::laneCount;
+        }else w.arm.lane=(w.arm.lane+(key==38?-1:1)+Forearm::laneCount)%Forearm::laneCount;
         return;
     }
     if(key<256)keys[key]=true;
@@ -628,7 +758,7 @@ static bool bundledGame(){
             else a.interact(w,eye);
             break;
         }
-        case 11:a.buildMode(w);w.housing.freeBuild=w.housing.active&&!shift;break;
+        case 11:w.body.inspect=false;a.buildMode(w);w.housing.freeBuild=w.housing.active&&!shift;break;
         case 45:
             if(ui.survival){
                 if(shift)ui.homeHints=!ui.homeHints;
@@ -683,8 +813,8 @@ static bool bundledGame(){
                 }
             }else a.flash("Powered equipment is available in the tools sandbox");
             break;
-        case 33:m.clearance=std::max(.045f,m.clearance-.025f);break;
-        case 30:m.clearance=std::min(.237f,m.clearance+.025f);break;
+        case 38:m.clearance=std::max(.045f,m.clearance-.025f);break;
+        case 40:m.clearance=std::min(.237f,m.clearance+.025f);break;
     }
 }
 - (void)keyUp:(NSEvent*)e{if(e.keyCode<256)keys[e.keyCode]=false;}
@@ -699,6 +829,7 @@ static bool bundledGame(){
         game.time+=dt;
         auto& eye=game.player;
         auto& world=game.world;
+        world.housing.assist=!(NSEvent.modifierFlags&NSEventModifierFlagOption);
         const auto& opt=game.options;
         auto& ui=game.ui;
         if(tour){
@@ -787,6 +918,9 @@ static void play(Session& game){
     window.delegate=view;
     window.acceptsMouseMovedEvents=YES;
     [window center];
+    [view updateRefresh];
+    if(game.options.liveTest)fprintf(stderr,"Frame target %ld Hz, display maximum %ld Hz\n",
+        (long)view.preferredFramesPerSecond,(long)window.screen.maximumFramesPerSecond);
     [window makeFirstResponder:view];
     [window makeKeyAndOrderFront:nil];
     if(!game.options.liveTest)[app activate];

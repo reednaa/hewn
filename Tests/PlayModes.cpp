@@ -43,6 +43,14 @@ int main(){
     for(int mode=1;mode<int(std::size(playModes));++mode){
         select(mode);
         assert(names.insert(slots.prefix()).second);
+        if(playModes[mode].human()){
+            assert(w->body.active&&w->body.practice&&w->actions.held==Item::Bow);
+            assert(w->actions.bow.incoming(*w));
+            for(int i=0;i<30;i++)w->step(eye,1./120.);
+            assert(!w->body.wounds.empty()&&w->body.lungs()<1);
+            after[mode]=snapshot();
+            continue;
+        }
         if(playModes[mode].arm()){
             assert(w->arm.active&&w->actions.held==Item::Bow);
             assert(w->actions.bow.incoming(*w));

@@ -19,6 +19,9 @@ struct WoodChip {
     uint32_t uid=0;
     std::vector<int> atoms;
     int milligrams=0;
+    Artifact::Composition matter;
+    uint32_t cellSeed=0;
+    V3 cellOrigin{};
     V3 velocity{},omega{};
     float age=0;
     bool settled=false;
@@ -272,7 +275,9 @@ private:
             if constexpr (requires{w.bed.x0;w.bed.x1;w.bed.z0;w.bed.z1;}) {
                 auto& b=w.bed;
                 float r=cache[i].radius;
-                if (center.x+r<b.x0||center.x-r>b.x1||center.z+r<b.z0||center.z-r>b.z1) continue;
+                bool regional=false;
+                if constexpr(requires{b.terrain;})regional=bool(b.terrain);
+                if (!regional&&(center.x+r<b.x0||center.x-r>b.x1||center.z+r<b.z0||center.z-r>b.z1)) continue;
                 if constexpr (requires{b.patches[0].revision;b.across;b.down;b.pitch;b.tile;}) {
                     // Only changed terrain tiles can disturb settled chips.
                     // Include neighbouring irregular cells along tile seams.
@@ -287,7 +292,7 @@ private:
                             if (slot>=patchVersions.size()||patchVersions[slot]!=b.patches[slot].revision)
                                 touched=true;
                         }
-                    if (!touched) continue;
+                    if (!regional&&!touched) continue;
                 }
             }
             float dy=lift(w,chip,cache[i]);

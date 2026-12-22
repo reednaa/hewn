@@ -1,12 +1,35 @@
 # A larger procedural world
 
-*Design notes for the next landscape experiment. The [current game](README.md)
-still has three separate landscapes.*
+The current survival world is a **240 m × 240 m generated valley**. [Play it](README.md),
+[compare twenty starts](Output/Valley/Starts.png) or [inspect the tests](Trials/Landscape/README.md).
+The three earlier landscapes remain accessible in Game.
+
+![A generated river valley seen from the starting bank](Output/Valley/River.png)
+
+## The first playable region
+
+Each seed chooses a terrain family, broad relief, climate, channel path,
+strata, vegetation and loose specimens. The six families include dry heath,
+islands, steep highlands, an estuary, a broad reach and a basin with an
+upper pool. A family guides the shape. No landmark or resource is promised.
+
+Start with empty hands. Search outwards from the origin until a ring
+contains a dry foothold with headroom and a walkable exit. Face the most
+open view on that ring. Never change a seed's trees or loose materials to
+ease the first day. Seed 7 is a useful reproducible first axe route.
+
+Follow a current. Cut a bank, sink posts and tie a crooked branch between
+them. The openings depend on the actual fitted shapes. The water has to
+go somewhere, and a support can fail before the water reaches the top.
+Shallow water slows movement. Deeper currents push a swimmer downstream.
+The [architecture](ARCHITECTURE.md) describes the resolution and limits.
+
+## The longer view
 
 **If I can see a tree on the skyline, I want to walk to it, cut a branch from
 it and recognise the gap on my way home.**
 
-Start with **one watershed, roughly a kilometre across**. Stand in the
+The next scale to explore is **one watershed, roughly a kilometre across**. Stand in the
 [cove](Output/Field/Meadow.png), follow the [river](Output/Field/Amber.png)
 to its source at the [tarn](Output/Field/Dusk.png), then come back over the
 ridge. Use the three studies for their qualities of light, enclosure and
@@ -60,11 +83,10 @@ without opening a map.
    it. Give neighbouring trees shared growing conditions and individual grain,
    lean and forks. Reserve open ground for reasons the player can see, such as
    flood scour, thin soil or a recent windfall.
-5. **Find places to start.** Search the resulting land for a safe foothold,
-   a legible landmark and reachable materials. Test actual sight lines, slope,
-   wading depth, hand reach, carried weight and the fit of real specimens.
-   If a site fails, try another site. Leave the ground and the player's empty
-   pockets alone.
+5. **Find places to start.** Test actual sight lines, slope, clearance and
+   wading depth. If a foothold is unsafe, try the next. Keep starter difficulty
+   independent of that safety check. Record how far people travel to collect
+   workable specimens and how much they can carry on the way back.
 
 Use one sun, weather system and time of day across the walk. Get the cool
 gorge, amber clearing and silver lake from orientation, species, shade and
@@ -85,7 +107,7 @@ Start with a practical question. Can an empty-handed player find loose
 knappable stone, a hammerstone, a suitable branch and enough fibre to twist
 cord and bind an axe? Run the [actual workshop](Engine/Inventory.hpp) on the
 specimens. A resource count can pass even when every branch is too short.
-Allow a second attempt within a reasonable walk if the first edge breaks.
+Measure the cost of a second attempt if the first edge breaks.
 
 Then follow one crooked pine beside the ford. Judge whether its trunk will
 reach the far bank and which way it will fall. Its crown might catch on
@@ -103,14 +125,12 @@ Leave the buildings, roads and industry to the people who settle here.
 
 ## How the world stays affordable
 
-Today's [ground bed](Engine/Tessellation.hpp) covers 50 × 40 metres.
-[Walking](Engine/World.hpp) is bounded inside it, the [skyline](Engine/Backdrop.hpp)
-is separate scenery and [water](Shaders/World.metal) uses a common level.
-At the current ground density, a square kilometre would require **256 million
-columns** before adding a single tree. Generate a coarse plan for the whole
-valley. Divide the detailed ground into pages the engine can load and release
-independently. Visibility determines what we draw. Motion and load determine
-where we resolve the physics.
+The [generated bed](Engine/Bed.hpp) addresses 14,745,600 soil columns.
+A square kilometre at the same density would require **256 million columns**.
+The generator samples untouched sites directly. [Draw pages](Engine/ValleyDraw.hpp)
+can come and go while the objects in the valley keep their identities.
+The present simulation keeps activated soil, vegetation, objects and the
+water field resident. The table describes how to take the next step.
 
 | Scope | Keep available | When it changes |
 | --- | --- | --- |
@@ -134,22 +154,21 @@ where we resolve the physics.
 - **Save the consequences together.** Record the missing branch at its source
   and its new owner in the same recoverable save. Include changes to soil,
   loose fragments, tools, structures, pack layout and in-progress work. Keep
-  the original generation rules available for existing worlds. Preserve today's
-  [version 12 landscapes](Engine/Archive.hpp) separately during the experiment.
+  the original generation rules available for existing worlds. Preserve
+  [classic saves](Engine/Archive.hpp) separately.
 - **Time away.** Let stable objects sleep. Finish an ongoing collapse. Later,
   running machines and changing water levels need their own active regions,
   even with no player nearby. Never award production just for elapsed time.
 
-## What to prototype first
+## Before expanding the playable region
 
 1. **One bend.** Cross the edge of today's ground on foot. Dig across the join,
    topple a tree over it, throw a stone beyond sight and return from the far
    side. Compare material totals, contact and object identities with an
    uninterrupted run. Repeat with a save mid-fall and reversed loading order.
-2. **One walk.** Connect a cove, elevated lake and pass. First give the river
-   a continuous downhill surface and shared depth queries. A changing flow
-   around a dam needs a separate water simulation. Test a few hundred metres
-   of travel before extending the walk to the full basin.
+2. **One walk.** Connect a cove, elevated lake and pass. Change the flow
+   around a dam from both banks. Return from the ridge and check how the
+   valley floor has changed.
 3. **Many starts.** Run 100 fixed seeds through a walking agent with ordinary
    gathering and workshop controls. Disable the [staged camera moves](Engine/FieldRun.hpp).
    Record time to first axe, failed attempts, viable house sites and loaded

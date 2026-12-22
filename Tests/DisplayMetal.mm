@@ -13,6 +13,7 @@ static void finish(id<MTLCommandBuffer> cmd){
 }
 static void check(int argc,char** argv){
     Options opt(argc,argv);
+    opt.generated=false; // Use the fixed cove and its starter materials.
     assert(opt.nativeWindow()&&opt.aa==Renderer::MSAA);
     assert(opt.display.renderScale==100&&opt.display.zoom==DisplaySettings::defaultZoom);
     auto game=std::make_unique<Session>(opt);

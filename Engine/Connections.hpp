@@ -11,6 +11,7 @@ struct Joint {
     V3 pin{};
     float capacity=0,load=0,damage=0;
     bool hinge=false,open=false;
+    float hydraulic=0;
 };
 inline float wrapRadius(const Artifact& a,const Artifact& b){
     return std::max(.006f,.5f*(a.diameter+b.diameter));
@@ -148,12 +149,12 @@ struct Structure {
         }
         return low;
     }
-    template<class W>std::string seat(const W& w,Joint& j,const Inventory& bag)const{
+    template<class W>std::string seat(const W& w,Joint& j,const Inventory& bag,bool tieOnly=false)const{
         auto& a=*j.member;
         V3 foot{};
         float low=clearance(w,j,&foot);
         if(low<-.38f)return "Too far below ground";
-        if(!j.hinge&&low<.16f){
+        if(!tieOnly&&!j.hinge&&low<.16f){
             j.pose.origin.y-=low;
             j.capacity=std::max(80.f,1.4e6f*sq(a.diameter));
             j.pin=foot-Y*low;
@@ -194,7 +195,7 @@ struct Structure {
     // then walk forwards to dislodge every descendant of a failed joint.
     template<class W>std::vector<size_t> unstable(const W& w){
         std::vector<size_t> failed;
-        for(auto& j:nodes)j.load=(j.member->milligrams()+(j.cord?j.cord->milligrams():0))*9.81e-6f;
+        for(auto& j:nodes)j.load=j.hydraulic+(j.member->milligrams()+(j.cord?j.cord->milligrams():0))*9.81e-6f;
         for(auto i=nodes.rbegin();i!=nodes.rend();++i){
             auto& j=*i;
             if(int p=index(j.parent);p>=0){
@@ -214,7 +215,10 @@ struct Structure {
         std::set<uint64_t> lost;
         for(size_t i=0;i<nodes.size();i++){
             auto& j=nodes[i];
-            if(j.load+j.damage>j.capacity || (j.parent?(index(j.parent)<0||lost.contains(j.parent)):clearance(w,j)>.025f)){
+            bool unsupported=j.parent?(index(j.parent)<0||lost.contains(j.parent)):clearance(w,j)>.025f;
+            if constexpr(requires{w.terrain;})if(w.terrain&&!j.parent)
+                unsupported|=w.ground(j.pin.x,j.pin.z)<j.pin.y-.015f;
+            if(j.load+j.damage>j.capacity||unsupported){
                 failed.push_back(i);lost.insert(j.member->id);
             }
         }
