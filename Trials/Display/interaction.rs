@@ -80,7 +80,7 @@ impl Inputs {
         let vp = self.game().renderer.hud.viewport;
         let p = vp.pixel(self.position);
         let space = CGColorSpace::new_device_rgb();
-        let info = CGImageAlphaInfo::PremultipliedFirst.0 | CGBitmapInfo::ByteOrder32Little.0;
+        let info = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
         // SAFETY: the context is dropped before the pixels are used again.
         let ctx = unsafe { CGBitmapContextCreate(pixels.as_mut_ptr().cast(), width, height, 8, width * 4, space.as_deref(), info) };
         let c = ctx.as_deref();
