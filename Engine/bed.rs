@@ -138,6 +138,7 @@ pub struct Bed {
     pub patches: Vec<BedPatch>,
     pub active: Vec<i32>,
     processing: Vec<i32>,
+    corners: Vec<i32>,
     queued: Vec<bool>,
     pub revision: i32,
     /// An untouched cell is implicit. Its integer site is permanent. Dense
@@ -441,12 +442,18 @@ impl Bed {
         }
         joints
     }
-    fn refresh_junctions(&mut self, id: i32) {
-        let (start, count) = { let c = &self.cells[id as usize]; (c.start, c.count) };
-        for k in start..start + count {
-            let which = self.rims[k as usize].joint;
-            if which < 0 { continue; }
-            let j = &mut self.joints[which as usize];
+    /// List the corners of a changed cell. A negative share marks one already listed.
+    fn loosen(&mut self, id: i32, corners: &mut Vec<i32>) {
+        if self.style != BedStyle::Joined { return; }
+        for r in self.rims.of(&self.cells[id as usize]) {
+            if r.joint < 0 { continue; }
+            let j = &mut self.joints[r.joint as usize];
+            if j.share >= 0. { j.share = -1.; corners.push(r.joint); }
+        }
+    }
+    fn refresh_junctions(&mut self, corners: &[i32]) {
+        for &k in corners {
+            let j = &mut self.joints[k as usize];
             let (mut lo, mut hi, mut sum, mut weight) = (1e6f32, -1e6f32, 0f32, 0f32);
             for i in 0..j.n as usize {
                 let v = self.cells[j.ids[i] as usize].offset();
@@ -468,11 +475,15 @@ impl Bed {
         let row = |k: usize| -> &[V2; 3] { self.sites[k - 1..k + 2].try_into().unwrap() };
         let (up, mid, down) = (row(best - cols), row(best), row(best + cols));
         let pair = |a: V2, b: V2| v4(a.x, a.y, b.x, b.y) - v4(p.x, p.y, p.x, p.y);
-        let square = |v: V4| (v * v).q();
         // SAFETY: NEON is part of the aarch64 baseline.
         unsafe {
-            let top = vpaddq_f32(square(pair(up[0], up[1])), square(pair(up[2], mid[0])));
-            let bottom = vpaddq_f32(square(pair(mid[2], down[0])), square(pair(down[1], down[2])));
+            // Rounds like `length_squared`, which decides ties at the edge.
+            let square = |a: V4, b: V4| {
+                let (x, y) = (vuzp1q_f32(a.q(), b.q()), vuzp2q_f32(a.q(), b.q()));
+                vfmaq_f32(vmulq_f32(x, x), y, y)
+            };
+            let top = square(pair(up[0], up[1]), pair(up[2], mid[0]));
+            let bottom = square(pair(mid[2], down[0]), pair(down[1], down[2]));
             let nearest = vminnmvq_f32(vminnmq_f32(top, bottom));
             if !(nearest < closest) { return (best, closest); }
             let n = vdupq_n_f32(nearest);
@@ -637,6 +648,15 @@ impl Bed {
         self.wake(n);
     }
     pub fn touch(&mut self, id: i32) {
+        self.disturb(id);
+        let mut corners = std::mem::take(&mut self.corners);
+        corners.clear();
+        self.loosen(id, &mut corners);
+        self.refresh_junctions(&corners);
+        self.corners = corners;
+    }
+    /// Note a changed volume, except for the heights of shared corners.
+    fn disturb(&mut self, id: i32) {
         let k = id as usize;
         if self.terrain.is_some() { self.connect(id); }
         let c = &self.cells[k];
@@ -652,7 +672,6 @@ impl Bed {
         let (x, y) = (id % Self::COLS, id / Self::COLS);
         self.mark(Self::block(x, y));
         self.wake(id);
-        if self.style == BedStyle::Joined { self.refresh_junctions(id); }
         for j in start..start + count {
             let n = self.rims[j as usize].other;
             if n < 0 { continue; }
@@ -799,6 +818,8 @@ impl Bed {
         processing.clear();
         std::mem::swap(&mut processing, &mut self.active);
         for &id in &processing { self.queued[id as usize] = false; }
+        let mut corners = std::mem::take(&mut self.corners);
+        corners.clear();
         for &id in &processing {
             if self.terrain.is_some() { self.connect(id); }
             let a = &self.cells[id as usize];
@@ -824,11 +845,15 @@ impl Bed {
             let debris = self.cells[id as usize].extract(amount);
             if debris.volume() > 0 {
                 self.cells[downhill as usize].loose += &debris;
-                self.touch(id);
-                self.touch(downhill);
+                self.disturb(id);
+                self.disturb(downhill);
+                self.loosen(id, &mut corners);
+                self.loosen(downhill, &mut corners);
             }
         }
         self.processing = processing;
+        self.refresh_junctions(&corners);
+        self.corners = corners;
     }
     /// Verify that every removed interval still exists exactly once. A
     /// duplicated clod of the same mass cannot cover up a missing original.

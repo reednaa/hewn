@@ -4,6 +4,7 @@ use Item::*;
 use std::sync::Arc;
 
 fn equal(a: &Mesh, b: &Mesh) -> bool { vertex_bytes(&a.v) == vertex_bytes(&b.v) }
+fn same(a: &[ArtifactRef], b: &[ArtifactRef]) -> bool { a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b)) }
 fn finite_mesh(m: &Mesh) { assert!(!m.v.is_empty() && m.v.len() % 3 == 0 && m.v.iter().all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())); }
 fn main() {
     let (mut slow, mut fast, mut variation, mut worst) = (f32::INFINITY, 0f32, 0f32, 0f64);
@@ -37,7 +38,7 @@ fn main() {
             let (a, b) = (grow(Fibre, k * 2), grow(Fibre, k * 2 + 1));
             assert!(bag.put_stock(&[a.clone(), b.clone()]));
             assert!(bag.craft(Cord, false));
-            assert!(bag.find(Cord).unwrap().parts == [a, b]);
+            assert!(same(&bag.find(Cord).unwrap().parts, &[a, b]));
         }
         let chosen = bag.ingredients(Bow, false);
         assert!(chosen.len() == 4 && Arc::ptr_eq(&chosen[0], &spring) && Arc::ptr_eq(&chosen[1], &mate));
@@ -50,7 +51,7 @@ fn main() {
         let mass = bag.grams();
         assert!(bag.craft(Bow, false));
         let bow = bag.find(Bow).unwrap();
-        assert!(bow.parts == chosen && bag.find_id(spring.id).is_none());
+        assert!(same(&bow.parts, &chosen) && bag.find_id(spring.id).is_none());
         assert!(contains_id(&bow, spring.id) && contains_id(&bow, mate.id));
         assert!(!equal(&alt[0].shape, &bow.shape));
         assert!(bow.grams == stock_grams(&chosen));

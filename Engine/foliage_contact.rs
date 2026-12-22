@@ -1,6 +1,7 @@
 pub use crate::leaf_geometry::*;
 pub use crate::plant_sweep::*;
 pub use crate::timber_dynamics::*;
+use crate::work_ranges::{Shared, work_ranges};
 use shaping::Frame;
 
 /// A point is a shared material vertex within one shoot. Anchors, edge
@@ -11,14 +12,20 @@ pub struct FoliagePoint { pub shift: V3, pub velocity: V3 }
 
 #[derive(Clone, Copy, Debug)]
 struct Node { rest: V3, length: f32, frequency: f32, flex: f32, mass: f32 }
+/// Ends within the spray, and the part of a correction that each end takes.
 #[derive(Clone, Copy, Debug)]
-struct Edge { a: i32, b: i32, length: f32 }
+struct Edge { a: u32, b: u32, length: f32, share: V2 }
 #[derive(Clone, Copy, Debug)]
 struct Face { at: [i32; 3], normal: V3, area: f32 }
 #[derive(Clone, Copy, Debug)]
 struct Spray { uid: u32, limb: i32, first: usize, end: usize, edge: usize, last_edge: usize, face: usize, last_face: usize, radius: f32, area: f32, neck: f32 }
 #[derive(Clone, Copy, Default, Debug)]
 struct Work { velocity: V3, force: V3, before: V3, at: V3 }
+/// What one solved spray does to the limb that carries it.
+#[derive(Clone, Copy, Default, Debug)]
+struct Reaction { lift: f32, demand: f32, impulse: V3, at: V3, total: V3 }
+/// The motion shared by every spray of a body during one step.
+struct Course<'a, W: ?Sized> { world: &'a W, body: &'a Frame, motion: &'a TimberDynamics, dt: f32, settled: bool, breeze: Option<f32> }
 
 #[derive(Clone, Copy, Debug)]
 pub struct FoliageTouch { pub limb: i32, pub pose: Frame, pub hit: SweepHit, pub flight: V3, pub spin: V3, pub tear: bool, pub bond: i32 }
@@ -39,12 +46,11 @@ pub struct FoliageContact {
     edges: Vec<Edge>,
     faces: Vec<Face>,
     sprays: Vec<Spray>,
-    work: Vec<Work>,
 }
 impl Default for FoliageContact {
     fn default() -> Self {
         FoliageContact { points: vec![], torn: -1, overload: 0., joint_lift: 0., tear_point: V3::ZERO, tear_impulse: V3::ZERO,
-            source: 0, nodes: vec![], edges: vec![], faces: vec![], sprays: vec![], work: vec![] }
+            source: 0, nodes: vec![], edges: vec![], faces: vec![], sprays: vec![] }
     }
 }
 
@@ -60,7 +66,7 @@ fn load(moment: V3, impulse: V3, duration: f32, neck: f32) -> f32 {
 }
 
 impl FoliageContact {
-    #[inline(always)] fn bent(&self, i: i32) -> V3 { self.nodes[i as usize].rest + self.points[i as usize].shift }
+    #[inline(always)] fn posed(&self, i: i32) -> V3 { self.nodes[i as usize].rest + self.points[i as usize].shift }
     #[inline] fn faces_of(&self, s: &Spray) -> &[Face] { &self.faces[s.face..s.last_face] }
     fn spray(&self, uid: u32) -> Option<&Spray> { self.sprays.binary_search_by_key(&uid, |s| s.uid).ok().map(|i| &self.sprays[i]) }
     /// The solved spray of this shoot, if it still describes the same skin.
@@ -71,7 +77,7 @@ impl FoliageContact {
     /// cards with a hand-authored normal. Apply only the bend to that normal.
     fn apply(&self, out: &mut Mesh, m: &Mesh, l: &TreeLimb, rendering: bool, s: &Spray, frame: &Frame) {
         for (f, t) in self.faces_of(s).iter().zip(skin(m, l).chunks_exact(3)) {
-            let p = f.at.map(|i| self.bent(i));
+            let p = f.at.map(|i| self.posed(i));
             let n = face(p[0], p[1], p[2]);
             let twist = cross(f.normal, n);
             let denom = 1. + dot(f.normal, n);
@@ -92,24 +98,25 @@ impl FoliageContact {
     }
     /// Successive projections allow folding at edges. A reinforced central
     /// vein resists stretch, but the blade can buckle under compression.
-    fn constrain(&mut self, s: &Spray, root: V3) {
-        for e in &self.edges[s.edge..s.last_edge] {
-            let d = self.bent(e.b) - self.bent(e.a);
-            let len = length(d);
-            if len < 0.000001 { continue; }
-            let change = (len - e.length) / len;
-            let (a, b) = (self.nodes[e.a as usize].length, self.nodes[e.b as usize].length);
-            let push = d * (change * if change > 0. { 0.87 } else { 0.63 } / max(0.000001, a + b));
-            self.points[e.a as usize].shift += push * a;
-            self.points[e.b as usize].shift -= push * b;
+    /// `x` holds the bent nodes of the spray.
+    fn constrain(edges: &[Edge], nodes: &[Node], x: &mut [V3], root: V3) {
+        for e in edges {
+            let (a, b) = (e.a as usize, e.b as usize);
+            let d = x[b] - x[a];
+            let square = length_squared(d);
+            if square < 1.0e-12 { continue; }
+            let change = 1. - e.length / square.sqrt();
+            let push = d * (change * if change > 0. { 0.87 } else { 0.63 });
+            x[a] += push * e.share.x;
+            x[b] -= push * e.share.y;
         }
-        for (n, p) in self.nodes[s.first..s.end].iter().zip(&mut self.points[s.first..s.end]) {
+        for (n, x) in nodes.iter().zip(x) {
             let reach = n.length;
-            if reach == 0. { *p = FoliagePoint::default(); continue; }
-            let d = n.rest + p.shift - root;
-            let len = length(d);
-            if len > reach * 1.016 { p.shift -= d * ((len - reach * 1.016) / len); }
-            else if len < reach * 0.8 && len > 0.000001 { p.shift += d * ((reach * 0.8 - len) * 0.62 / len); }
+            if reach == 0. { *x = n.rest; continue; }
+            let d = *x - root;
+            let square = length_squared(d);
+            if square > sq(reach * 1.016) { *x = root + d * (reach * 1.016 / square.sqrt()); }
+            else if square < sq(reach * 0.8) && square > 1.0e-12 { *x += d * ((reach * 0.8 / square.sqrt() - 1.) * 0.62); }
         }
     }
     /// Rebinding after a broken branch retains deflection of surviving
@@ -138,9 +145,12 @@ impl FoliageContact {
                 s.area += area;
                 for i in at { next.nodes[i as usize].mass += area / 3.; }
                 for (a, b) in [(at[0], at[1]), (at[1], at[2]), (at[2], at[0])] {
-                    let (a, b) = (min(a, b), max(a, b));
-                    if a == b || next.edges[s.edge..].iter().any(|e| (e.a, e.b) == (a, b)) { continue; }
-                    next.edges.push(Edge { a, b, length: distance(next.nodes[a as usize].rest, next.nodes[b as usize].rest) });
+                    let (a, b) = (min(a, b) as usize, max(a, b) as usize);
+                    let ends = ((a - s.first) as u32, (b - s.first) as u32);
+                    if a == b || next.edges[s.edge..].iter().any(|e| (e.a, e.b) == ends) { continue; }
+                    let (p, q) = (next.nodes[a], next.nodes[b]);
+                    let share = v2(p.length, q.length) / max(0.000001, p.length + q.length);
+                    next.edges.push(Edge { a: ends.0, b: ends.1, length: distance(p.rest, q.rest), share });
                 }
             }
             (s.end, s.last_face, s.last_edge) = (next.nodes.len(), next.faces.len(), next.edges.len());
@@ -158,7 +168,6 @@ impl FoliageContact {
             }
             next.sprays.push(s);
         }
-        next.work.resize(next.points.len(), Work::default());
         *self = next;
         true
     }
@@ -206,7 +215,7 @@ impl FoliageContact {
             if !sweep.near(root - span, root + span) { continue; }
             let mut hit = SweepHit::default();
             for t in self.faces_of(s) {
-                let [a, b, c] = t.at.map(|i| f.point(self.bent(i)));
+                let [a, b, c] = t.at.map(|i| f.point(self.posed(i)));
                 sweep.triangle(a, b, c, &mut hit);
             }
             note(s.limb, f, hit);
@@ -242,7 +251,12 @@ impl FoliageContact {
         }
         // An edge of zero radius transfers momentum without displacing
         // the sheet at the instant of fracture. Preserve its swept pose.
-        if hit.pressure > 0. { self.constrain(&s, l.a); }
+        if hit.pressure > 0. {
+            let (nodes, points) = (&self.nodes[s.first..s.end], &mut self.points[s.first..s.end]);
+            let mut bent: Vec<V3> = nodes.iter().zip(&*points).map(|(n, p)| n.rest + p.shift).collect();
+            Self::constrain(&self.edges[s.edge..s.last_edge], nodes, &mut bent, l.a);
+            for ((x, n), p) in bent.iter().zip(nodes).zip(points) { p.shift = *x - n.rest; }
+        }
         let duration = if sweep.sharp { 0.003 } else { 0.029 + 0.18 * s.radius / max(0.5, v) };
         let demand = load(moment, momentum, duration, s.neck);
         // An edge concentrates work at the loaded vein. A broad shoulder
@@ -275,7 +289,7 @@ impl FoliageContact {
             let f = branches.frame(pose, i);
             if let Some(s) = self.spray(l.uid) {
                 if !test(i, f.point(l.a), s.radius * 1.1) { continue; }
-                for t in self.faces_of(s) { let [a, b, c] = t.at.map(|k| f.point(self.bent(k))); visit(i, a, b, c); }
+                for t in self.faces_of(s) { let [a, b, c] = t.at.map(|k| f.point(self.posed(k))); visit(i, a, b, c); }
             } else {
                 for t in skin(m, l).chunks_exact(3) { visit(i, f.point(t[0].pos()), f.point(t[1].pos()), f.point(t[2].pos())); }
             }
@@ -318,22 +332,51 @@ impl FoliageContact {
     }
     /// `breeze` is the wind clock of a standing plant. A loose body has none.
     #[allow(clippy::too_many_arguments)]
-    pub fn step<W: TimberWorld + ?Sized>(&mut self, world: &W, m: &Mesh, body: &Frame, motion: &mut TimberDynamics,
-                                         dt: f32, settled: bool, breeze: Option<f32>) {
+    pub fn step<W: TimberWorld + Sync + ?Sized>(&mut self, world: &W, m: &Mesh, body: &Frame, motion: &mut TimberDynamics,
+                                                dt: f32, settled: bool, breeze: Option<f32>) {
         self.torn = -1;
         (self.overload, self.joint_lift) = (0., 0.);
         (self.tear_point, self.tear_impulse) = (V3::ZERO, V3::ZERO);
         if self.sprays.is_empty() || !(dt > 0.) || !dt.is_finite() || self.nodes.len() != self.points.len() { return; }
-        let dt = min(dt, 0.05);
-        for k in 0..self.sprays.len() {
-            let s = self.sprays[k];
-            let Some(l) = m.limbs.get(s.limb as usize).filter(|l| l.uid == s.uid) else { continue };
-            self.step_spray(world, l, &s, body, motion, dt, settled, breeze);
+        // Every spray meets the same motion of the wood. Their reactions
+        // then act on it one after another, in material order.
+        const BLOCK: usize = 64;
+        let mut reactions = vec![Reaction::default(); self.sprays.len()];
+        {
+            let course = Course { world, body, motion, dt: min(dt, 0.05), settled, breeze };
+            let (points, out) = (Shared::new(&mut self.points), Shared::new(&mut reactions));
+            let (nodes, edges, faces, sprays) = (&self.nodes, &self.edges, &self.faces, &self.sprays);
+            let solve = |job: usize| {
+                let (mut work, mut bent) = (vec![], vec![]);
+                for i in job * BLOCK..sprays.len().min((job + 1) * BLOCK) {
+                    let s = &sprays[i];
+                    let Some(l) = m.limbs.get(s.limb as usize).filter(|l| l.uid == s.uid) else { continue };
+                    // SAFETY: sprays own disjoint ranges of points, and one reaction each.
+                    let (points, out) = unsafe { (points.range(s.first, s.end), out.at(i)) };
+                    *out = course.solve(l, s, &nodes[s.first..s.end], &edges[s.edge..s.last_edge], &faces[s.face..s.last_face], points, &mut work, &mut bent);
+                }
+            };
+            let jobs = sprays.len().div_ceil(BLOCK);
+            if jobs >= 8 { work_ranges(jobs, solve); } else { (0..jobs).for_each(solve); }
+        }
+        // Drag and impact can remove kinetic energy from the moving trunk.
+        // Once a support is quiet, static friction takes the remaining load.
+        let loose = breeze.is_none() && !settled && motion.fitted();
+        for (s, r) in self.sprays.iter().zip(&reactions) {
+            self.joint_lift = max(self.joint_lift, r.lift);
+            if r.demand > self.overload {
+                (self.overload, self.tear_point, self.tear_impulse) = (r.demand, r.at, r.impulse);
+                if r.demand > 1. { self.torn = s.limb; }
+            }
+            if loose && motion.quiet == 0. && length_squared(r.total) > 1.0e-15 { motion.resist_branch(body, s.limb, r.at, r.total); }
         }
     }
+}
+impl<W: TimberWorld + ?Sized> Course<'_, W> {
     #[allow(clippy::too_many_arguments)]
-    fn step_spray<W: TimberWorld + ?Sized>(&mut self, world: &W, l: &TreeLimb, s: &Spray, body: &Frame, motion: &mut TimberDynamics,
-                                           dt: f32, settled: bool, breeze: Option<f32>) {
+    fn solve(&self, l: &TreeLimb, s: &Spray, nodes: &[Node], edges: &[Edge], faces: &[Face], points: &mut [FoliagePoint],
+             work: &mut Vec<Work>, bent: &mut Vec<V3>) -> Reaction {
+        let &Course { world, body, motion, dt, settled, breeze } = self;
         let local = BranchStrain::local;
         let pose = motion.branches.frame(body, s.limb);
         let up = local(&pose, Y);
@@ -341,58 +384,59 @@ impl FoliageContact {
         let radius = s.radius * 1.08;
         let rock = near_stone(world, root, radius);
         let ground = world.ground(root.x, root.z);
+        let mut result = Reaction::default();
         let touching = rock || root.y - ground < radius * 1.85 + 0.025;
         // At a junction the woody and leaf solvers share one material
         // point. A small ridge between two bark rings can touch that
         // point directly. Correct the parent body, leaving the bond intact.
         if breeze.is_none() && (rock || root.y < ground) {
-            self.joint_lift = max(self.joint_lift, (if rock { wood_support(world, root.x, root.z) } else { ground }) - root.y);
+            result.lift = (if rock { wood_support(world, root.x, root.z) } else { ground }) - root.y;
         }
         // The same maximum slope envelope as woody contact, applied
         // per vertex. Always recheck the settled pose on exact soil.
         let close = |q: V3| settled || q.y <= ground + 0.031 + 1.48 * distance(q.xz(), root.xz()) || (rock && near_stone(world, q, 0.003));
-        let nodes = s.first..s.end;
-        for i in nodes.clone() {
-            let p = self.points[i];
-            let at = pose.point(self.nodes[i].rest + p.shift);
-            self.work[i] = Work { before: p.shift, force: V3::ZERO, at, velocity: local(&pose, motion.branch_velocity(body, s.limb, at)) + p.velocity };
-        }
+        // The parent limb moves the whole spray as one rigid frame.
+        let drift = local(&pose, motion.branch_velocity(body, s.limb, root));
+        let spin = local(&pose, motion.omega + body.direction(motion.branches.axis_rate(s.limb)));
+        let index = |f: &Face| f.at.map(|i| i as usize - s.first);
+        bent.clear();
+        bent.extend(nodes.iter().zip(&*points).map(|(n, p)| n.rest + p.shift));
+        work.clear();
+        work.extend(points.iter().zip(&*bent).map(|(p, &x)| Work { before: p.shift, velocity: drift + cross(spin, x - l.a) + p.velocity, ..Default::default() }));
         // Quadratic pressure integrated over the deformed triangle normals.
         // Overlapping sprays share the available projected area.
-        let shielding = 0.5 * 1.225 * 0.61 * min(0.65, 1.2 * sq(radius) / max(0.0001, s.area));
+        let shielding = 0.5 * 1.225 * 0.61 * min(0.65, 1.2 * sq(radius) / max(0.0001, s.area)) / 3.;
         let mut air = V3::ZERO;
-        for k in s.face..s.last_face {
-            let f = self.faces[k];
-            let [a, b, c] = f.at.map(|i| self.bent(i));
+        for f in faces {
+            let at = index(f);
+            let [a, b, c] = at.map(|i| bent[i]);
             let n = unit(cross(b - a, c - a));
-            let [a, b, c] = f.at.map(|i| self.work[i as usize].velocity);
-            let speed = dot(n, (a + b + c) / 3f32);
-            let force = -n * (speed * speed.abs() * f.area * shielding);
-            for i in f.at { self.work[i as usize].force += force / 3f32; }
+            let speed = dot(n, work[at[0]].velocity + work[at[1]].velocity + work[at[2]].velocity) * (1. / 3.);
+            let force = n * (-speed * speed.abs() * f.area * shielding);
+            for i in at { work[i].force += force; }
             air += force;
         }
+        air *= 3.;
         // Implicit spring-damper integration. Shorter veins meet more
         // resistance and a flexible tip responds to less pressure.
-        for i in nodes.clone() {
-            let (n, w, p) = (&self.nodes[i], &self.work[i], &mut self.points[i]);
-            if n.length == 0. { *p = FoliagePoint::default(); continue; }
-            let hz = n.frequency;
-            let mut acc = w.force / max(1.0e-7, n.mass);
-            let bound = length(w.velocity) / dt;
-            if length_squared(acc) > sq(bound) { acc = unit(acc) * bound; }
-            let target = breeze.map_or(V3::ZERO, |t| local(&pose, Self::sway(pose.point(n.rest), n.flex, t)));
-            p.velocity = (p.velocity + dt * (acc - (p.shift - target) * sq(hz))) / (1. + 1.23 * hz * dt + sq(hz * dt));
-            p.shift += p.velocity * dt;
+        for (((n, p), w), x) in nodes.iter().zip(&mut *points).zip(&*work).zip(&mut *bent) {
+            if n.length == 0. { *x = n.rest; continue; }
+            let rate = n.frequency * dt;
+            let mut push = w.force * (dt / max(1.0e-7, n.mass));
+            let (strength, bound) = (length_squared(push), length_squared(w.velocity));
+            if strength > bound { push *= (bound / strength).sqrt(); }
+            let target = breeze.map_or(V3::ZERO, |t| local(&pose, FoliageContact::sway(pose.point(n.rest), n.flex, t)));
+            let velocity = (p.velocity + push - (p.shift - target) * (n.frequency * rate)) / (1. + 1.23 * rate + sq(rate));
+            *x = n.rest + p.shift + velocity * dt;
         }
-        self.constrain(s, l.a);
+        FoliageContact::constrain(edges, nodes, bent, l.a);
 
         let (mut impulse, mut moment, mut center) = (V3::ZERO, V3::ZERO, V3::ZERO);
         let mut total = 0f32;
         if touching {
-            for i in nodes.clone() {
-                let n = &self.nodes[i];
+            for ((n, w), x) in nodes.iter().zip(&*work).zip(&mut *bent) {
                 if n.length == 0. { continue; }
-                let q = pose.point(self.bent(i as i32));
+                let q = pose.point(*x);
                 if !close(q) { continue; }
                 let mut normal = Y;
                 let lift = wood_support_n(world, q.x, q.z, &mut normal) + 0.002 - q.y;
@@ -400,12 +444,12 @@ impl FoliageContact {
                 // Transfer the encountered part of the spray's momentum
                 // through the joint. The material point can slide along
                 // the surface but loses normal speed against the facet.
-                let velocity = pose.direction(self.work[i].velocity);
+                let velocity = pose.direction(w.velocity);
                 let along = dot(velocity, normal);
                 let inward = max(0., -along);
                 let slip = velocity - normal * along;
                 let friction = slip * min(0.73, 0.54 * inward / max(0.0001, length(slip)));
-                self.points[i].shift += up * lift - local(&pose, friction) * dt;
+                *x += up * lift - local(&pose, friction) * dt;
                 let impact = (normal * inward - friction) * n.mass;
                 let j = length(impact);
                 impulse += impact;
@@ -413,32 +457,35 @@ impl FoliageContact {
                 center += q * j;
                 total += j;
             }
-            if total > 0. { self.constrain(s, l.a); }
+            if total > 0. { FoliageContact::constrain(edges, nodes, bent, l.a); }
             // A stone can pass between the corners of a broad leaf. Test
             // the clipped triangle itself against the visible rock faces.
-            for i in nodes.clone() { self.work[i].at = pose.point(self.bent(i as i32)); }
+            for (w, &x) in work.iter_mut().zip(&*bent) { w.at = pose.point(x); }
             if rock && let Some(stones) = world.stone_contact() {
-                for f in &self.faces[s.face..s.last_face] {
+                for f in faces {
                     let mut hit = StoneOverlap::default();
-                    let [a, b, c] = f.at.map(|i| self.work[i as usize].at);
+                    let at = index(f);
+                    let [a, b, c] = at.map(|i| work[i].at);
                     stones.intersect(world, a, b, c, &mut hit);
                     if hit.normal.y <= 0. || hit.gap >= 0. { continue; }
                     let lift = 0.001 - hit.gap / hit.normal.y;
-                    for i in f.at.map(|i| i as usize) {
-                        if self.nodes[i].length == 0. { continue; }
-                        self.work[i].at.y += lift;
-                        self.points[i].shift += up * lift;
+                    for i in at.into_iter().filter(|&i| nodes[i].length != 0.) {
+                        work[i].at.y += lift;
+                        bent[i] += up * lift;
                     }
                 }
             }
-            for i in nodes.clone() {
-                let q = self.work[i].at;
-                if self.nodes[i].length == 0. || total == 0. || !close(q) { continue; }
-                let lift = wood_support(world, q.x, q.z) + 0.002 - q.y;
-                if lift > 0. { self.points[i].shift += up * lift; }
+            if total > 0. {
+                for ((n, w), x) in nodes.iter().zip(&*work).zip(&mut *bent) {
+                    let q = w.at;
+                    if n.length == 0. || !close(q) { continue; }
+                    let lift = wood_support(world, q.x, q.z) + 0.002 - q.y;
+                    if lift > 0. { *x += up * lift; }
+                }
             }
         }
-        for (p, w) in self.points[nodes.clone()].iter_mut().zip(&self.work[nodes]) {
+        for (((n, p), w), &x) in nodes.iter().zip(points).zip(&*work).zip(&*bent) {
+            p.shift = x - n.rest;
             let v = (p.shift - w.before) / dt;
             let speed = length(v);
             p.velocity = if settled { V3::ZERO } else if speed > 27. { v * (27. / speed) } else { v };
@@ -447,21 +494,11 @@ impl FoliageContact {
             // Flexible tissue arrests the incident momentum over a finite
             // crush distance, avoiding frame-rate-dependent failure peaks.
             let incoming = total / max(0.0001, l.kilograms());
-            let demand = load(moment, impulse, dt + 0.029 * s.radius / max(1., incoming), s.neck);
-            if demand > self.overload {
-                self.overload = demand;
-                self.tear_point = center / total;
-                self.tear_impulse = impulse;
-                if demand > 1. { self.torn = s.limb; }
-            }
+            result.demand = load(moment, impulse, dt + 0.029 * s.radius / max(1., incoming), s.neck);
         }
-        // Drag and impact can remove kinetic energy from the moving trunk.
-        // Once a support is quiet, static friction takes the remaining load.
-        if breeze.is_none() && !settled && motion.quiet == 0. && motion.fitted() {
-            let reaction = pose.direction(air) * dt + impulse;
-            if length_squared(reaction) > 1.0e-15 {
-                motion.resist_branch(body, s.limb, if total > 0. { center / total } else { root }, reaction);
-            }
-        }
+        result.impulse = impulse;
+        result.at = if total > 0. { center / total } else { root };
+        result.total = pose.direction(air) * dt + impulse;
+        result
     }
 }

@@ -157,7 +157,7 @@ fn main() {
         // Undo one lashing from the gate and rebind its two particular
         // branches through the ordinary build controls.
         let frame = p.stock[1].clone();
-        e.look_at(route.w.housing.gate_target(0, 0));
+        e.look_at(route.w.housing.gate_target());
         assert!(Actions::build_mode(route.w) && Actions::build(route.w, e, true));
         let p = plan(&route);
         assert!(p.courses(1) == 0 && frame.len() == p.stock[1].len() + 3);
@@ -174,7 +174,7 @@ fn main() {
         route.equip(Bow).unwrap();
         // The light gate rails can be knocked out of their lashings
         // at full draw. Use less force to leave a rail to catch the point.
-        let target = route.w.housing.gate_target(0, 0);
+        let target = route.w.housing.gate_target();
         let gate = shoot(&mut route, &mut e, target, 0.215);
         assert!(plan(&route).local(gate.point.xz(), 0).y > 0.8);
         e.look_at(gate.point);
@@ -214,7 +214,7 @@ fn main() {
         // Weave inside the doorway, put the recovered arrow away and take
         // it back. A loaded basket cannot be dismantled.
         route.equip(Count).unwrap();
-        let step = p.world(0., 1.47);
+        let step = p.world(0., 1.47, 0);
         let w = &mut *route.w;
         let mut entry = Eye::new(up(step, w.floor(step) + 1.58), 0., -0.65);
         // A torn gate panel can leave loose fibre directly in the
@@ -229,9 +229,9 @@ fn main() {
         assert!(p.contains(w.storage.baskets[0].p.xz(), 0.));
         entry.look_at(w.storage.focus(0));
         assert!(Storage::target(w, entry) == 0 && w.survival.inv.prefer(rear.object.id));
-        assert!(w.storage.shift(0, &mut w.survival.inv, Arrow, 1) && same(&w.storage.baskets[0].find(Arrow), &rear.object));
+        assert!(w.storage.shift(0, &mut w.survival.inv, Arrow, 1, 0) && same(&w.storage.baskets[0].find(Arrow).cloned(), &rear.object));
         assert!(!Storage::dismantle(w, entry) && w.survival.inv.find_id(rear.object.id).is_none());
-        assert!(w.storage.shift(0, &mut w.survival.inv, Arrow, -1) && same(&w.survival.inv.find_id(rear.object.id), &rear.object));
+        assert!(w.storage.shift(0, &mut w.survival.inv, Arrow, -1, 0) && same(&w.survival.inv.find_id(rear.object.id), &rear.object));
         assert!(Storage::dismantle(w, entry) && w.storage.baskets.is_empty());
         for piece in &ribs { assert!(same(&w.survival.inv.find_id(piece.id), piece)); }
         assert!(Actions::interact(w, e) && !w.housing.houses[0].plan.open[0]);
@@ -241,7 +241,7 @@ fn main() {
         if lost != 0 {
             assert!(lost & !(7 << 8) == 0 && !w.housing.sheltered(p.center));
             route.collect(Fibre, lost.count_ones() as i32, Count).unwrap();
-            e.look_at(route.w.housing.gate_target(0, 0));
+            e.look_at(route.w.housing.gate_target());
             assert!(Actions::build_mode(route.w) && Actions::build(route.w, e, false) && plan(&route).lost[1] == 0);
         }
         assert!(route.w.housing.sheltered(p.center));

@@ -30,8 +30,7 @@ fn old_mineral() {
     stock.set_mass(125000);
     stock.shape.block(V3::ZERO, V3::splat(0.018), 0x78716e, STONE);
     let mut state = MineralState { legacy: true, original: stock.shape.clone(), initial_mg: stock.milligrams() as i32, ..Default::default() };
-    let mut rock = StoneRock::default();
-    assert!(mineral::source(&mut rock, &stock.shape, stock.shape.v.len() as i32, 0, stock.seed as i32, true, None));
+    let mut rock = mineral::source(&stock.shape, stock.shape.v.len(), 0, stock.seed as i32, true, Some(&stock)).unwrap();
     let atom = rock.grid.at(V3::ZERO);
     state.cracks.push(Crack { atom, joules: 0.0002 });
     stock.mineral_state = Some(Arc::new(state));

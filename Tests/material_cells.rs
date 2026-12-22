@@ -37,7 +37,7 @@ fn block(kind: Kind, id: u64) -> ArtifactRef {
     assert!(cells::kind(&a) == kind && work::material(&a).kind == kind);
     Arc::new(a)
 }
-fn tear(a: &Artifact, n: V3, offset: f32) -> shaping::Split { shaping::fracture(a, &a.shape, n, offset, Method::default()) }
+fn tear(a: &Artifact, n: V3, offset: f32) -> shaping::Split { shaping::fracture(a, &a.shape, n, offset, Method::Strike) }
 fn section(kind: Kind) {
     let a = block(kind, 317);
     let n = unit(v3(0.11, 1., -0.03));

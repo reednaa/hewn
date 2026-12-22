@@ -475,6 +475,7 @@ impl Housing {
         for (id, h) in (0..).zip(houses.iter()) {
             for slot in 0..6 {
                 let part = h.plan.part_at(slot);
+                if part == HousePart::Empty { continue; }
                 let side = match part { HousePart::Deck => 0, HousePart::Roof => h.plan.gable, _ => slot - 1 };
                 let start = solids.v.len();
                 house_art::draw(&mut Assembly::listed(solids, members, id, slot), &h.plan, part, side);

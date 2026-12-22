@@ -10,7 +10,11 @@ fn world(scene: i32) -> Box<World> {
     p.build(None).unwrap();
     p
 }
-fn bench() -> Bench { Bench { book: Some(Rc::new(RefCell::new(starters()))), ..Default::default() } }
+fn bench() -> Bench {
+    let mut bench = Bench::default();
+    bench.book = Some(Rc::new(RefCell::new(starters())));
+    bench
+}
 fn role(kind: Item) -> Role { Role { kind, ..Default::default() } }
 /// Work on chosen pieces, outside of a plan.
 fn act(w: &mut World, eye: Eye, step: &Step, a: u64, b: u64) -> Attempt { perform(w, eye, step, a, b, false, &[]) }
@@ -154,7 +158,7 @@ fn main() {
     let flake = *w.actions.edge.flakes.iter().find(|&&v| v >= 0).unwrap();
     let contact = WoodImpact { energy: 40., motion: X * 4., normal: -X, flake, ..Default::default() };
     let load = EdgeContact::new(&w.actions.edge, &contact, Item::Assembly);
-    let loss = load.abrade(w, &contact, Item::Assembly, 6.0e7, 40.);
+    let loss = load.abrade(&mut w.survival.inv, &mut w.forest.debris, &contact, Item::Assembly, 6.0e7, 40.);
     let joint = held(w, joint.id);
     assert!(loss > 0 && joint.parts[1].edge_loss() == loss);
     assert!(mass(w) + loss as i64 == original);

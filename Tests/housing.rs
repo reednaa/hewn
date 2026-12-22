@@ -103,10 +103,10 @@ fn siting(w: &mut World) {
     prepare(w);
     supply(w, P::Deck);
     for (tilt, bias) in [(0., -5.), (1.2, 0.)] {
-        let (cells, rims) = (w.bed.cells.to_vec(), w.bed.rims.iter().map(|r| r.y).collect::<Vec<_>>());
+        let (cells, rims) = (w.bed.cells.iter().map(|c| c.base).collect::<Vec<_>>(), w.bed.rims.iter().map(|r| r.y).collect::<Vec<_>>());
         skew(w, tilt, bias);
         blocked(w, e, false);
-        for (c, old) in w.bed.cells.iter_mut().zip(cells) { c.base = old.base; }
+        for (c, old) in w.bed.cells.iter_mut().zip(cells) { c.base = old; }
         for (r, y) in w.bed.rims.iter_mut().zip(rims) { r.y = y; }
     }
     let edge = eye_at(w, v2(17.9, 12.));

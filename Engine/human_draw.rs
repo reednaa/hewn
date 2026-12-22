@@ -35,7 +35,8 @@ pub struct HumanDraw {
     pub surface: Option<Pipeline>,
     pub ms_surface: Option<Pipeline>,
     pub depth: Option<Pipeline>,
-    key: Vec<u32>,
+    /// Scratch space for the appearance being looked up.
+    pub key: Vec<u32>,
 }
 
 impl HumanDraw {

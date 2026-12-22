@@ -729,7 +729,7 @@ impl Forest {
         for i in 0..w.forest().trees.len() {
             if w.forest().trees[i].stir <= 0. { continue; }
             let mut leaves = take(&mut w.forest_mut().trees[i].leaves);
-            leaves.step(w, &w.forest().trees[i].shape, &Frame::default(), &mut TimberDynamics::default(), dt, false, breeze);
+            leaves.step(&w.still(), &w.forest().trees[i].shape, &Frame::default(), &mut TimberDynamics::default(), dt, false, breeze);
             let t = &mut w.forest_mut().trees[i];
             t.stir = max(0., t.stir - dt);
             if t.stir > 0. { t.leaves = leaves; }
@@ -744,7 +744,7 @@ impl Forest {
         let mut changed = false;
         for p in wood.iter_mut().filter(|p| p.stir > 0. && p.resting) {
             p.stir = max(0., p.stir - dt);
-            p.leaves.step(w, &p.shape, &p.pose, &mut p.motion, dt, p.stir == 0., breeze);
+            p.leaves.step(&w.still(), &p.shape, &p.pose, &mut p.motion, dt, p.stir == 0., breeze);
             changed |= p.stir == 0.;
         }
         let (bed, house) = (w.bed_revision().unwrap_or(0), w.housing_revision());
@@ -854,7 +854,7 @@ impl Forest {
     }
     /// Bend the leaves of a body that just moved. True if one tore off.
     fn settle_leaves<W: ForestWorld + ?Sized>(w: &mut W, p: &mut Downwood, dt: f32, settled: bool) -> bool {
-        p.leaves.step(w, &p.shape, &p.pose, &mut p.motion, dt, settled, None);
+        p.leaves.step(&w.still(), &p.shape, &p.pose, &mut p.motion, dt, settled, None);
         p.pose.origin.y += p.leaves.joint_lift;
         Self::release_leaves(&mut w.forest_mut().debris, p)
     }

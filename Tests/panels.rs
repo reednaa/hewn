@@ -1,6 +1,7 @@
 use hewn::archive::{self, Archive};
 use hewn::exhibit::*;
 use hewn::interface::*;
+use hewn::workbench::work;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use PanelLayout as L;
 
@@ -111,7 +112,8 @@ fn pack() {
     let last = sticks.last().unwrap();
     p.drag_piece(w, last.id, L::PLACE_BUTTON);
     assert!(!p.ui.open && w.housing.free_build);
-    Housing::free_preview(w, e);
+    let inv = w.survival.inv.clone();
+    Housing::free_preview(w, e, &inv);
     assert!(is(&w.housing.candidate.member, last));
     p.ui.show(w, -1);
     let target = &sticks[1];

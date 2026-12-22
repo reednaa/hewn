@@ -2,7 +2,7 @@ use hewn::archive;
 use hewn::exhibit::*;
 use hewn::interface::*;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
-use work::*;
+use hewn::workbench::work::*;
 
 fn landscape() -> Box<World> {
     let mut p = Box::new(World::new());
@@ -55,7 +55,7 @@ fn outline() {
         aim.major = 0.02;
         aim.minor = 0.01;
         aim.spread = 0.025;
-        aim.project(&w);
+        aim.project(&*w);
         let mut ink = Mesh::default();
         aim.draw(&mut ink);
         assert!(ink.v.iter().all(|v| v.x.abs() < width + 0.002 && v.z.abs() < width + 0.002));
@@ -77,14 +77,14 @@ fn extract_ore(w: &mut World, mount: &ArtifactRef) -> ArtifactRef {
                 let p = at + radial(i as f32 * PI / 8.).xz() * 0.62;
                 let mut eye = Eye::at(up(p, w.floor(p) + 1.13));
                 eye.look_at(w.survival.focus(id));
-                let hit = ImpactEstimate::predict(w, eye).contact;
+                let hit = ImpactEstimate::predict(w, eye, false).contact;
                 if hit.surface != Impact::Source || hit.source != id { continue; }
                 let obj = w.survival.contact(id, hit.face).object;
                 let load = EdgeContact::new(&w.actions.edge, &hit, w.actions.held);
                 let Some(obj) = obj.filter(|o| load.normal >= o.grams as f32 * 0.006 && load.pressure > 1.5e6) else { continue };
                 let before = archive::capture(w, eye, 1.).unwrap();
                 let mut lines = Mesh::default();
-                ImpactEstimate::predict(w, eye).draw(&mut lines);
+                ImpactEstimate::predict(w, eye, true).draw(&mut lines);
                 assert!(!lines.v.is_empty() && lines.v[0].attrs == CONTACT_LINE);
                 assert!(archive::capture(w, eye, 1.).unwrap() == before);
                 assert!(Actions::use_(w, eye));
@@ -135,21 +135,21 @@ fn industry() {
     route.craft(Item::Cord, 1).unwrap();
     let old_mass = stock_milligrams(route.w.survival.inv.stock());
     let fit = |w: &mut World, eye: Eye, wagon: bool, obj: &ArtifactRef| {
-        let message = Industry::act(w, eye, wagon, 0, Some(obj));
+        let message = Industry::act(w, eye, wagon, 0, Some(obj.clone()));
         assert!(w.survival.inv.find_id(obj.id).is_none(), "{message}");
     };
     let w = &mut *route.w;
     for kind in Bloomery::BILL {
         let hearth = &w.industry.hearth;
-        let part = w.survival.inv.of(kind).into_iter().find(|a| a.matter.ore == 0 && hearth.accepts(hearth.parts.len(), a)).unwrap();
+        let part = w.survival.inv.of(kind).into_iter().find(|a| a.matter.ore == 0 && Bloomery::accepts(hearth.parts.len(), a)).unwrap();
         fit(w, eye, false, &part);
     }
     let (hearth, bag) = (&mut w.industry.hearth, &mut w.survival.inv);
     assert!(hearth.complete());
-    assert!(hearth.feed(bag, &ore));
+    assert!(hearth.feed(bag, Some(ore.clone())));
     assert!(!hearth.pump());
     let stick = bag.find(Item::Stick).unwrap();
-    assert!(hearth.char_wood(bag, &stick));
+    assert!(hearth.char_wood(bag, Some(stick)));
     let heat = |hearth: &mut Bloomery| {
         for _ in 0..30 { if hearth.ready() { break; } assert!(hearth.pump()); }
         assert!(hearth.ready());
@@ -189,19 +189,17 @@ fn industry() {
     }
     let (shop, bag) = (&mut w.industry, &mut w.survival.inv);
     let cold = bag.find_id(iron.id).unwrap();
-    assert!(shop.hearth.feed(bag, &cold));
+    assert!(shop.hearth.feed(bag, Some(cold)));
     heat(&mut shop.hearth);
     assert!(shop.hearth.tap(bag));
     let bar = bag.find_id(iron.id).unwrap();
     let hot = bar.matter.temperature;
-    assert!(hot >= 850. && shop.cart.complete() && shop.cart.load(bag, &bar));
+    assert!(hot >= 850. && shop.cart.complete() && shop.cart.load(bag, Some(bar)));
     Industry::advance(w, eye, 1.);
     assert!(w.industry.cart.cargo.last().unwrap().matter.temperature == hot - 8.);
-    let mut cart = std::mem::take(&mut w.industry.cart);
-    cart.hitched = true;
-    for _ in 0..10 { cart.shift(w, eye, 0.05); }
-    assert!(cart.spin[0] != 0. && cart.spin[1] != 0.);
-    w.industry.cart = cart;
+    w.industry.cart.hitched = true;
+    for _ in 0..10 { Cart::shift(w, eye, 0.05); }
+    assert!(w.industry.cart.spin.iter().all(|&s| s != 0.));
     checkpoint(w, eye);
 }
 fn main() {

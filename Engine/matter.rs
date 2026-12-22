@@ -77,7 +77,10 @@ impl Mix {
         for i in 0..SUBSTANCES {
             if n <= 0 { break; }
             let available = self.amount[i];
-            let moved = if total == n { available } else { ((n as i128 * available as i128) / total as i128) as Units };
+            let moved = if total == n { available } else {
+                // The product fits a word for any load that a tool can carry.
+                n.checked_mul(available).map_or_else(|| (n as i128 * available as i128 / total as i128) as Units, |p| p / total)
+            };
             result.amount[i] = moved;
             self.amount[i] -= moved;
             n -= moved;
