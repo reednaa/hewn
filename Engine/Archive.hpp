@@ -22,7 +22,7 @@ struct Archive {
     std::span<const uint8_t> src{};
     Bytes out;
     size_t cursor=0;
-    int version=13;
+    int version=18;
     template<class T>
     void scalar(T& t){
         static_assert(std::is_arithmetic_v<T>);
@@ -256,6 +256,16 @@ struct Archive {
         check(validItem(a->item)&&a->grams>=0&&a->grams<=10000000&&a->length>=0&&a->length<100.f&&
             a->diameter>=0&&a->diameter<50.f&&a->flex>=0&&a->flex<=1.f);
         scalar(a->extraMg);
+        if(version>=18){
+            (*this)(a->cellSeed,a->cellOrigin,a->damageNormal);
+            check(simd_length(a->cellOrigin)<500&&simd_length(a->damageNormal)<1.001f);
+            auto& m=a->matter;
+            (*this)(m.ore,m.iron,m.carbon,m.slag,m.temperature);
+            check(m.valid(a->milligrams()));
+            std::vector<char> bytes(a->name.begin(),a->name.end());
+            list(bytes,96,[&](char& c){scalar(c);check(c);});
+            if constexpr(reading)a->name.assign(bytes.begin(),bytes.end());
+        }
         list(a->ancestors,256,[&](uint64_t& parent){scalar(parent);check(parent&&parent!=id);});
         scalar(a->mineralOrigin);
         list(a->sourceCells,1000000,[&](int& cell){scalar(cell);check(cell>=0);});
@@ -268,10 +278,11 @@ struct Archive {
             check(a->item==Item::Stone);
             auto h=a->mineralState?std::make_shared<MineralState>(*a->mineralState):std::make_shared<MineralState>();
             scalar(h->initialMg);
+            if(version>=18)value(h->legacy);else if constexpr(reading)h->legacy=true;
             check(h->initialMg>=a->milligrams());
             geometry(h->original);
             StoneRock rock;
-            check(mineral::source(rock,h->original,int(h->original.v.size()),0,int(a->seed)));
+            check(mineral::source(rock,h->original,int(h->original.v.size()),0,int(a->seed),h->legacy,a.get()));
             check(rock.original.v.size()==h->original.v.size());
             int prev=-1;
             list(h->removed,100000,[&](int& id){
@@ -400,7 +411,12 @@ struct Archive {
                 return;
             }
             (*this)(chip.origin,chip.uid,chip.milligrams,chip.velocity,chip.omega,chip.age,chip.settled,chip.foliage,chip.crushed,chip.mineral);
-            check(chip.origin&&chip.milligrams>0&&chip.age>=0);
+            auto& matter=chip.matter;
+            if(version>=18&&chip.mineral){
+                (*this)(matter.ore,matter.iron,matter.carbon,matter.slag,matter.temperature,chip.cellSeed,chip.cellOrigin);
+                check(simd_length(chip.cellOrigin)<500);
+            }
+            check(chip.origin&&chip.milligrams>0&&chip.age>=0&&matter.valid(chip.milligrams));
             list(chip.atoms,1000000,[&](int& id){scalar(id);check(id>=0);});
             check(!chip.atoms.empty());
             pose(chip.pose);
@@ -416,6 +432,7 @@ struct Archive {
     void minerals(World& w){
         list(w.stoneDamage.rocks,100000,[&](StoneRock& rock){
             (*this)(rock.face,rock.milligrams);
+            if(version>=18)value(rock.grid.legacy);else if constexpr(reading)rock.grid.legacy=true;
             check(rock.face>=0&&rock.face%3==0&&rock.milligrams>=0);
             list(rock.grid.pages,mineral::Grid::maxPages,[&](uint64_t& key){scalar(key);});
             list(rock.removed,16000000,[&](int& id){scalar(id);check(id>=0);});
@@ -632,15 +649,16 @@ struct Archive {
     }
     void scene(World& w,Eye& eye,float& clock){
         expect(0x5357424d); // SWBM
-        if constexpr(!reading)if(w.arm.active)version=14;
+        if constexpr(!reading)if(w.arm.active&&version<18)version=14;
         scalar(version);
-        check(version==12||version==13||version==14);
+        check(version==12||version==13||version==14||version==18);
         expect(int(lroundf(WoodGrid{}.pitch*1.e6f)));
         expect(int(lroundf(mineral::pitch*1.e6f)));
         expect(w.scene);expect(w.island);expect(int(w.style));expect(w.study);
         (*this)(eye.p,eye.yaw,eye.pitch,eye.fov,clock);
         check(simd_length(eye.p)<500&&fabsf(eye.pitch)<=1.58f&&eye.fov>15&&eye.fov<145&&clock>=0);
-        if(version==14)forearm(w.arm);
+        if(version>=18)value(w.arm.active);
+        if(version==14||(version>=18&&w.arm.active))forearm(w.arm);
         soil(w);minerals(w);meadow(w);life(w);motion(w);pockets(w);homesite(w.home);
         expect(0x53574245);
         if constexpr(reading)check(cursor==src.size());

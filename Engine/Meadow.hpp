@@ -361,7 +361,7 @@ struct Meadow {
         V3 relative=hit.velocity-c.velocity;
         float speed=simd_length(relative),kg=weight(c)*1.e-9f;
         float work=std::min(.5f*kg*sq(speed),sweep.energy-sweep.spent);
-        float cost=.086f*simd_length(stem.shape.zw)*(1-at);
+        float cost=stem.shearWork(at);
         if(speed<=1.8f||work<=cost||kg<=0)return false;
         Cutting tip=ribbon.interval(c,at,c.hi),base=ribbon.interval(c,c.lo,at);
         if(!weight(tip)||!weight(base))return false;
@@ -460,9 +460,10 @@ struct Meadow {
             float v=simd_length(hit.velocity);
             float kg=(stem.micrograms(retained[id])+(head?head->micrograms:0))*1.e-9f;
             float work=std::min(.5f*kg*sq(v),sweep.energy-sweep.spent);
-            float cost=.086f*simd_length(live.width(depth));
+            float at=stem.interfaceAt(depth);
+            float cost=stem.shearWork(at);
             if(sweep.sharp&&v>1.8f&&work>cost){
-                depth=stem.interfaceAt(depth);
+                depth=at;
                 if(depth>=retained[id])return;
                 float launch=std::min({2.7f,v*.17f,sqrtf((work-cost)/std::max(kg,1.e-9f))});
                 V3 flight=unit(hit.velocity+Y*(.12f*v))*launch;

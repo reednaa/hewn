@@ -4,7 +4,7 @@
 namespace sw::voronoi {
 
 // The product of a planar site set and a line of sites is a 3D Voronoi
-// diagram. Its axial faces follow the grain of a branch or a mineral seam.
+// diagram. It supplies timber footprints and archived mineral prisms.
 // The hash varies the stagger between rows. Binary fractions make common
 // corners identical even if built from the opposite side of a tile.
 inline float stagger(int row){

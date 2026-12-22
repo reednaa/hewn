@@ -34,8 +34,8 @@ inline V3 local(const WoodGrid& g,V3 p){
     return q;
 }
 
-struct Polygon {
-    V3 p[24];
+template<int capacity> struct PolygonBuffer {
+    V3 p[capacity];
     int count=0;
     void push(V3 v){
         if(!count||simd_distance_squared(v,p[count-1])>1.e-12f)p[count++]=v;
@@ -51,7 +51,7 @@ struct Polygon {
     // of the limb, including its taper and either previously cut end.
     void trim(V3 n,float limit){
         if(count<3){count=0;return;}
-        Polygon q;
+        PolygonBuffer q;
         V3 a=p[count-1];
         float da=simd_dot(n,a)-limit;
         for(int i=0;i<count;++i){
@@ -65,7 +65,7 @@ struct Polygon {
         count=q.count;
         std::copy_n(q.p,count,p);
     }
-    void divide(int axis,float value,Polygon& low,Polygon& high)const{
+    void divide(int axis,float value,PolygonBuffer& low,PolygonBuffer& high)const{
         V3 a=p[count-1];
         float da=a[axis]-value;
         for(int i=0;i<count;i++){
@@ -83,6 +83,7 @@ struct Polygon {
         low.finish();high.finish();
     }
 };
+using Polygon=PolygonBuffer<24>;
 
 // The same transverse Voronoi polygon supplies the bond section,
 // exposed fracture surfaces, fragment volume and chip contact skin.

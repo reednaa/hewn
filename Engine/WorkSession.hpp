@@ -1,5 +1,6 @@
 #pragma once
 #include "World.hpp"
+#include "Forging.hpp"
 
 namespace sw::work {
 struct Attempt {
@@ -11,7 +12,7 @@ inline V3 siteAt(const World& w,Eye eye){
     V2 p=eye.p.xz+cross(Y,eye.right()).xz*1.42f;
     return up(p,w.ground(p.x,p.y));
 }
-// The visible cut line and the physical separation use the same plane.
+// The preview and the physical fracture start from the same guide.
 inline float cutOffset(const Artifact& a,const Step& s,V3 n){
     auto box=bounds(a.shape);
     float d=simd_dot(n,box.mid()+box.size()*s.at);
@@ -25,6 +26,7 @@ inline float cutOffset(const Artifact& a,const Step& s,V3 n){
 }
 inline Result shape(ArtifactRef a,ArtifactRef b,const Step& s){
     Result r;
+    if(a->matter.iron&&s.op<=Op::Grind)return Forging(*a,b.get(),s).strike(a,b,s);
     if(s.op==Op::Bend){
         if(material(*a).kind!=Substance::Wood||a->length<=.01f){r.why="Choose flexible wood";return r;}
         float change=sqrtf(2*s.effort/std::max(1.f,measure(*a).stiffness));
@@ -93,7 +95,7 @@ inline Attempt perform(World& w,Eye eye,Step s,uint64_t target=0,uint64_t tool=0
     if(s.needsTool()&&!b)return fail(s.tool.sharp?"Select a sharper edge":"Choose a second "+std::string(itemName(s.tool.kind)));
     if(!following){
         s.target=Role::observed(*a);
-        if(b){s.tool=Role::observed(*b);s.tool.sharp=s.op==Op::Scrape;}
+        if(b){s.tool=Role::observed(*b);s.tool.sharp=s.op==Op::Scrape&&!a->matter.iron;}
     }
     if(s.placed()){
         if(!job.anchored){job.site=siteAt(w,eye);job.anchored=true;}

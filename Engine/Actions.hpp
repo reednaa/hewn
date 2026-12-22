@@ -334,16 +334,30 @@ struct Actions {
         auto a=std::make_shared<Artifact>();
         a->id=specimenId(c.origin,0x41000000u+uint32_t(c.atoms.front()));
         a->seed=uint32_t(a->id);a->item=Item::Stone;a->setMass(c.milligrams);
+        a->matter=c.matter;
         a->mineralOrigin=c.origin;a->sourceCells=c.atoms;
-        a->shape=c.shape;
+        a->cellSeed=c.cellSeed;a->cellOrigin=c.cellOrigin;
+        // World chips are born in the outcrop's pose. Return the skin
+        // to its bedding frame before storing a handheld fragment.
+        if(!a->cellSeed)for(auto& rock:w.stoneDamage.rocks){
+            auto& g=rock.grid;
+            if(rock.source!=c.origin||g.legacy)continue;
+            shaping::Frame frame{g.local({}),{g.x.x,g.y.x,g.z.x},
+                {g.x.y,g.y.y,g.z.y},{g.x.z,g.y.z,g.z.z}};
+            shaping::rigid(a->shape,c.shape,frame);
+            a->cellSeed=g.structure.field.seed;
+            break;
+        }
+        if(a->shape.v.empty())a->shape=c.shape;
         auto box=shaping::bounds(a->shape);
+        if(a->cellSeed)a->cellOrigin+=box.mid();
         shaping::center(a->shape,box.mid());
         a->length=box.size().y;a->diameter=std::max(box.size().x,box.size().z);
         if(!w.survival.inv.put(a)){flash("Make room for the chip");return false;}
         w.survival.inv.prefer(a->id);
         debris.chips.erase(debris.chips.begin()+pick);
         debris.rebuild();sound(Cue::Pickup);
-        flash("Stone chip   "+std::to_string(a->milligrams())+" mg");
+        flash(specimenName(*a)+"   "+std::to_string(a->milligrams())+" mg");
         return true;
     }
     template<class W>
@@ -451,7 +465,7 @@ struct Actions {
             sound(Cue::Stone);
             if(freed&&s.inv.put(obj)){
                 s.replace(at);
-                flash("Freed "+std::to_string(obj->grams)+" g of chert"+(mg?"    Edge chipped":""),1.4f);
+                flash("Freed "+std::to_string(obj->grams)+" g of "+specimenName(*obj)+(mg?"    Edge chipped":""),1.4f);
             }else if((freed||!at.embedded)&&work>.018f&&s.replace(at)){
                 loosen(w,obj,at.pose,hit,(work-cut.spent)*.25f);
                 flash(freed?"Stone freed   Pack full":"Loose stone struck",1.2f);

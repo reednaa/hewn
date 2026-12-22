@@ -25,6 +25,32 @@ static void oldGrain(){
     assert(restored.state==original.state&&restored.bonds==original.bonds);
 }
 
+static void oldMineral(){
+    auto stock=std::make_shared<Artifact>();
+    stock->id=474;stock->seed=472;stock->item=Item::Stone;
+    stock->setMass(125000);
+    stock->shape.block({},V3{.018f,.018f,.018f},0x78716e,Stone);
+    auto state=std::make_shared<MineralState>();
+    state->legacy=true;state->original=stock->shape;state->initialMg=int(stock->milligrams());
+    StoneRock rock;
+    assert(mineral::source(rock,stock->shape,int(stock->shape.v.size()),0,int(stock->seed),true));
+    int atom=rock.grid.at({});
+    state->cracks.push_back({atom,.0002f});
+    stock->mineralState=state;
+    ArtifactRef current=stock;
+    for(int version:{13,archive::Archive<false>{}.version}){
+        archive::Archive<false> writer;
+        writer.version=version;writer.specimen(current);
+        archive::Archive<true> reader{writer.out};
+        reader.version=version;
+        ArtifactRef loaded;
+        reader.specimen(loaded);
+        assert(reader.cursor==writer.out.size()&&loaded->mineralState->legacy);
+        assert(loaded->mineralState->cracks[0].atom==atom);
+        current=loaded;
+    }
+}
+
 static void verify(World& scene,Eye eye,float time,const char* label){
     auto data=archive::capture(scene,eye,time);
     auto restored=std::make_unique<World>();
@@ -63,7 +89,7 @@ static void verify(World& scene,Eye eye,float time,const char* label){
 }
 
 int main(){
-    oldGrain();
+    oldGrain();oldMineral();
     for(int scene=0;scene<3;scene++){
         auto w=std::make_unique<World>();
         w->scene=scene;

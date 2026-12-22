@@ -22,9 +22,6 @@ inline Units pressSoil(Bed& bed,const TimberStrike& hit,float area=0,V2 edge={})
         float along=simd_dot(d,edge)/std::max(1.e-10f,simd_length_squared(edge));
         return simd_length_squared(d-edge*std::clamp(along,-.5f,.5f));
     };
-    // Approximate dry bearing pressure in Pa. Wet loam and recently
-    // disturbed grains yield more readily than intact gravel.
-    constexpr float bearing[]{41000,54000,82500,193000};
     Units total=0;
     float work=hit.joules*.45f;
     std::vector<int> patch;
@@ -43,14 +40,9 @@ inline Units pressSoil(Bed& bed,const TimberStrike& hit,float area=0,V2 edge={})
         V2 d=col.site-site;
         float q=distance2(d)/sq(spread);
         if(q>=1||work<=0)return;
-        float strength=bearing[col.cover()]*(1.f-.41f*col.moisture)*(col.loose.volume()?.43f:1.f);
-        float excess=saturate(1-strength/std::max(.01f,peak*2*(1-q)));
-        if(excess<=0)return;
-        float energy=std::min(work,hit.joules*.45f*excess*2*(1-q)*col.area/(pi*sq(spread)));
-        float volume=std::min(energy/strength,col.area*.074f);
-        Units amount=std::min(col.volume(),Units(volume*cubicMetre));
-        if(amount<=0)return;
-        V2 outward=simd_length_squared(d)>1.e-9f?simd_normalize(d):radial(tau*random2(id,17,32)).xz;
+        float pressure=std::max(.01f,peak*2*(1-q));
+        if(pressure<=col.bearing().pressure)return;
+        V2 outward=simd_length_squared(d)>1.e-9f?simd_normalize(d):radial(tau*random2(col.source,17,32)).xz;
         int rim=-1;
         for(int delta:{0,1,-1,2,-2,3,-3,4}){
             V2 n=outward;
@@ -64,8 +56,23 @@ inline Units pressSoil(Bed& bed,const TimberStrike& hit,float area=0,V2 edge={})
             rim=candidate;break;
         }
         if(rim<0)return;
-        auto material=col.extract(amount);
-        work-=float(material.volume()/cubicMetre)*strength;
+        // Once the loose cover yields, pay for each newly exposed
+        // band at its own pressure. A thin soft cap cannot carry a
+        // strike straight through the compacted material underneath it.
+        float local=std::min(work,hit.joules*.45f*2*(1-q)*col.area/(pi*sq(spread)));
+        Units limit=col.units(.074f);
+        Mix material;
+        while(local>0&&limit>0){
+            auto layer=col.bearing();
+            if(!layer.amount||pressure<=layer.pressure)break;
+            float cost=layer.pressure/(1-layer.pressure/pressure);
+            Units n=std::min({limit,layer.amount,Units(std::min(double(limit),local*cubicMetre/cost))});
+            if(!n)break;
+            material+=col.extract(n);
+            float spent=float(n/cubicMetre)*cost;
+            work-=spent;local-=spent;limit-=n;
+        }
+        if(!material.volume())return;
         total+=material.volume();
         bed.touch(id);
         bed.deposit(rim,material);

@@ -273,12 +273,17 @@ struct Bench {
             if(cursor.op<=Op::Grind){
                 auto n=rotation(cursor.angles).x;
                 float d=cutOffset(*input,cursor,n);
-                auto cut=cleave(input->shape,n,d);
-                if(w.actions.estimates){
+                if(w.actions.estimates&&input->matter.iron){
+                    Forging(*input,u.get(),cursor).draw(model,*input);
+                    for(auto& v:model.v)if((v.attrs&255)==Steel)
+                        v.albedo=mixColor(v.albedo,0xff792c,smooth(540,1200,input->matter.temperature));
+                }else if(w.actions.estimates){
+                    auto method=cursor.op==Op::Scrape?Method::Scrape:Method::Strike;
+                    auto cut=fracture(*input,input->shape,n,d,method);
                     float r=std::clamp(input->diameter*.007f,.00022f,.0016f);
                     for(auto& seam:cut.seams)model.rod(seam.p,seam.q,r,r,5,0xffffff,ContactLine);
                     auto offset=std::min(input->diameter*.16f,.002f*sqrtf(cursor.effort));
-                    auto shadow=cleave(input->shape,n,d+(cursor.side?offset:-offset));
+                    auto shadow=fracture(*input,input->shape,n,d+(cursor.side?offset:-offset),method);
                     for(auto& seam:shadow.seams){
                         auto a=seam.p,b=seam.q;
                         int count=std::clamp(int(simd_distance(a,b)/(r*6)),1,16);
@@ -318,6 +323,9 @@ struct Bench {
             char buf[128];
             snprintf(buf,sizeof(buf),"%.1f cm long    %.1f mm tip    %.0f deg edge    %.2f kg m2",t->length*100,m.tip*1000,m.wedge*180/pi,m.inertia);
             detail=buf;
+            if(t->matter.iron)detail=std::to_string(int(t->matter.temperature))+" °C    /    "+
+                std::to_string(int(m.size.x*1000))+" × "+std::to_string(int(m.size.y*1000))+" × "+
+                std::to_string(int(m.size.z*1000))+" mm";
             if(!showResult&&cursor.op==Op::Bind&&u){
                 auto cord=inv.find(Item::Cord);
                 float load=cord?strength(*cord,wrapRadius(*t,*u)):0;
@@ -459,7 +467,11 @@ struct Bench {
         showResult=result.complete&&!cursor.placed()&&result.id;
         if(auto p=w.survival.inv.find(result.id)){
             a=result.id;
-            if(result.complete)status=std::string(itemName(p->item))+" ready";
+            if(result.complete){
+                if(p->matter.iron&&!following&&cursor.op<=Op::Grind){
+                    showResult=false;status.clear();
+                }else status=result.message=="Work complete"?specimenName(*p)+" ready":result.message;
+            }
             else if(following){cursor.target.from=-1;job.steps[job.done.size()]=cursor;}
             if(!w.survival.inv.find(b))b=0;
         }

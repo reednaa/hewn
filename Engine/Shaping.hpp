@@ -1,5 +1,6 @@
 #pragma once
-#include "Artifact.hpp"
+#include "MaterialCells.hpp"
+#include "FracturePatch.hpp"
 #include <bit>
 
 namespace sw::shaping {
@@ -105,13 +106,117 @@ struct Split {
     Mesh left,right;
     std::vector<Scar> seams;
     size_t surfaceLeft=0,surfaceRight=0;
-    double oldArea=0,leftArea=0,rightArea=0;
+    double oldArea=0,leftArea=0,rightArea=0,bondArea=0;
     bool ok()const{return surfaceLeft>0&&surfaceRight>0;}
+};
+
+// A blow can wander out to the skin. A guide holds the rim closer to
+// the intended line, and a scraping edge constrains the whole path.
+enum class Method { Strike, Guided, Scrape };
+struct Section {
+    cells::Structure stock;
+    Method method;
+    float room;
+    Section(const Artifact& a,const Mesh& m,V3 n,float offset,Method how):stock(a),method(how){
+        float low=INFINITY,high=-INFINITY;
+        for(auto& v:m.v){
+            float d=simd_dot(xyz(v),n)-offset;
+            low=std::min(low,d);high=std::max(high,d);
+        }
+        room=.45f*std::max(0.f,std::min(-low,high));
+    }
+    cells::Structure::Crossing sample(V3 p,V3 axis)const{
+        auto hit=stock.crossing(p,axis);
+        hit.height=std::clamp(hit.height,-room,room);
+        if(method==Method::Scrape)hit.height*=.08f;
+        else if(method==Method::Guided)hit.height*=.62f;
+        return hit;
+    }
+    V3 intersect(V3 a,V3 b,float da,float db,V3 n)const{
+        if(da>0)return intersect(b,a,db,da,n);
+        float t=-da/(db-da);
+        V3 p=blend(a,b,t);
+        if(method==Method::Guided||t==0||t==1)return p;
+        // Keep the intersection on this physical edge, even at grazing
+        // incidence. Both incident triangles use the same traversal.
+        float travel=.45f*std::min(t,1-t);
+        float shift=sample(p,n).height/std::max(db-da,simd_distance(a,b)*.45f);
+        return blend(a,b,t+std::clamp(shift,-travel,travel));
+    }
+    void cap(Split& cut,const std::vector<V3>& chain,V3 center,V3 n,float offset,C tint,uint32_t attr)const{
+        struct Point {V3 p;float cost;};
+        auto project=[&](V3 p){return p+n*(offset-simd_dot(p,n));};
+        center=project(center);
+        float radius=0;
+        for(auto p:chain)radius=std::max(radius,simd_length((p-center)/stock.scale));
+        auto lift=[&](V3 p,bool boundary){
+            V3 q=project(p);
+            auto hit=sample(q,n);
+            return Point{boundary?p:q+n*hit.height,hit.resistance};
+        };
+        auto emit=[&](Point a,Point b,Point c){
+            V3 normal=cross(b.p-a.p,c.p-a.p);
+            float twice=simd_length(normal);
+            if(twice<1.e-12f)return;
+            if(simd_dot(normal,n)<0){std::swap(b,c);normal=-normal;}
+            normal/=twice;
+            cut.bondArea+=double(twice)*(a.cost+b.cost+c.cost)/6.;
+            cut.left.tri(a.p,b.p,c.p,tint,attr,normal);
+            cut.right.tri(a.p,c.p,b.p,tint,attr,-normal);
+        };
+        if(method==Method::Strike){
+            // Sample across the section at bundle spacing. Cap the number
+            // of samples along either dimension on very large sections.
+            V3 u=unit(cross(fabsf(n.y)<.9f?Y:X,n)),v=cross(n,u);
+            float du=1/simd_length(u/stock.scale),dv=1/simd_length(v/stock.scale);
+            FracturePatch patch;
+            patch.points.push_back({});
+            V2 low{},high{};
+            for(auto p:chain){
+                V2 q{simd_dot(p-center,u)/du,simd_dot(p-center,v)/dv};
+                patch.points.push_back(q);
+                low=simd_min(low,q);high=simd_max(high,q);
+            }
+            if(patch.start()){
+                std::vector<Point> points{lift(center,false)};
+                for(size_t j=1;j<patch.points.size();j++)points.push_back(lift(chain[j-1],true));
+                int nx=std::clamp(int(ceilf(high.x-low.x)),1,22);
+                int ny=std::clamp(int(ceilf(high.y-low.y)),1,22);
+                V2 step=(high-low)/V2{float(nx),float(ny)};
+                for(int y=0;y<ny;y++)for(int x=0;x<nx;x++){
+                    V2 q=low+step*V2{x+.5f,y+.5f};
+                    V3 p=center+u*(du*q.x)+v*(dv*q.y);
+                    V3 local=stock.local(p);
+                    V3 seed=stock.field.site(stock.field.address(local));
+                    V3 delta=(seed-local)*stock.scale;
+                    q+=simd_clamp(V2{simd_dot(delta,u)/du,simd_dot(delta,v)/dv},-.35f*step,.35f*step);
+                    if(simd_length_squared(q/step)<.12f||!patch.insert(q))continue;
+                    points.push_back(lift(center+u*(du*q.x)+v*(dv*q.y),false));
+                }
+                for(auto f:patch.faces)emit(points[f.a],points[f.b],points[f.c]);
+                return;
+            }
+        }
+        // Guided cuts have a fixed edge. Sample inward from each actual
+        // rim vertex. A scrape only spans the narrow strip under the edge.
+        int rings=method==Method::Scrape?1:std::clamp(int(ceilf(radius*.5f)),2,8);
+        std::array<Point,9> prev{},cur{};
+        cur[0]=prev[0]=lift(center,false);
+        for(size_t j=0;j<chain.size();j++){
+            for(int k=1;k<=rings;k++){
+                cur[k]=k==rings?lift(chain[j],true):lift(blend(center,project(chain[j]),float(k)/rings),false);
+                if(!j)continue;
+                emit(prev[k-1],prev[k],cur[k]);
+                if(k>1)emit(prev[k-1],cur[k],cur[k-1]);
+            }
+            prev=cur;
+        }
+    }
 };
 
 // Clip actual triangles. Untouched faces keep their vertex records. Each
 // severed face contributes a segment to the new surfaces on both halves.
-inline Split cleave(const Mesh& original,V3 axis,float offset){
+inline Split cleave(const Mesh& original,V3 axis,float offset,const Section* section=nullptr){
     Split cut;
     for(size_t i=0;i+2<original.v.size();i+=3){
         const Vertex* src=&original.v[i];
@@ -135,7 +240,8 @@ inline Split cleave(const Mesh& original,V3 axis,float offset){
                 int k=(j+1)%3;
                 if((d[j]>0)==bool(which))polygon[n++]=p[j];
                 if((d[j]>0)!=(d[k]>0)){
-                    V3 contact=blend(p[j],p[k],d[j]/(d[j]-d[k]));
+                    V3 contact=section?section->intersect(p[j],p[k],d[j],d[k],axis):
+                        blend(p[j],p[k],d[j]/(d[j]-d[k]));
                     polygon[n++]=contact;
                     hit[m++]=contact;
                 }
@@ -180,15 +286,23 @@ inline Split cleave(const Mesh& original,V3 axis,float offset){
         V3 center{};
         for(auto& p:chain)center+=p;
         center/=float(chain.size());
+        C inner=mixColor(first.color,(first.material&255)==Stone?0xacbace:0xf6c27a,.42f);
+        if(section){
+            section->cap(cut,chain,center,axis,offset,inner,first.material);
+            continue;
+        }
         for(size_t j=1;j<chain.size();j++){
             V3 a=chain[j-1],b=chain[j];
             if(simd_dot(cross(a-center,b-center),axis)<0)std::swap(a,b);
-            C inner=mixColor(first.color,(first.material&255)==Stone?0xacbace:0xf6c27a,.42f);
             cut.left.tri(center,a,b,inner,first.material,axis);
             cut.right.tri(center,b,a,inner,first.material,-axis);
         }
     }
     return cut;
+}
+inline Split fracture(const Artifact& a,const Mesh& mesh,V3 n,float offset,Method how=Method::Strike){
+    Section section(a,mesh,n,offset,how);
+    return cleave(mesh,n,offset,&section);
 }
 inline void center(Mesh& m,V3 mid){
     for(auto& v:m.v){v.x-=mid.x;v.y-=mid.y;v.z-=mid.z;}
@@ -204,6 +318,7 @@ inline std::shared_ptr<Artifact> fragment(ArtifactRef original,Mesh mesh,int ind
     p->diameter=std::max(ext.size().x,ext.size().z);
     p->flex=original->flex;p->curve=original->curve;
     if(type==Item::Stick)p->diameter=original->diameter*.57f;
+    p->cellSeed=cells::seed(*original);p->cellOrigin=original->cellOrigin+ext.mid();
     center(mesh,ext.mid());
     p->shape=std::move(mesh);
     return p;
@@ -224,9 +339,9 @@ inline Stock thirds(ArtifactRef src,Item type,V3 axis,bool strip){
         b=std::min(hi-.00001f,src->diameter*shaftCutRatio);
         if(a>=b){a=blend(lo,hi,.33f);b=blend(lo,hi,.67f);}
     }
-    auto first=cleave(src->shape,axis,a);
+    auto first=fracture(*src,src->shape,axis,a,Method::Guided);
     if(!first.ok())return {};
-    auto second=cleave(first.right,axis,b);
+    auto second=fracture(*src,first.right,axis,b,Method::Guided);
     if(!second.ok())return {};
     Mesh shards[3]={std::move(first.left),std::move(second.left),std::move(second.right)};
     double weights[3]{},total=0;
@@ -235,12 +350,14 @@ inline Stock thirds(ArtifactRef src,Item type,V3 axis,bool strip){
         total+=weights[i];
     }
     Stock result;
+    auto matter=src->matter;
     int left=src->grams;
     for(int i=0;i<3;i++){
         int part=i==2?left:std::clamp(int(std::lround(weights[i]/total*left)),1,left-2+i);
         auto child=fragment(src,std::move(shards[i]),i,type,part);
         // Preserve the sub-gram remainder exactly through secondary knapping.
         if(i==2)child->extraMg=src->extraMg;
+        child->matter=partition(matter,int64_t(left)*1000+src->extraMg,child->milligrams());
         result.push_back(child);
         left-=part;total-=weights[i];
     }

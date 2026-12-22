@@ -63,7 +63,7 @@ struct StoneEdge {
             if(samples.size()<768){
                 samples.push_back(p);
                 // A custom grip keeps the vertex address in the assembled skin.
-                flakes.push_back((v.attrs&255)==Stone?int(i):-1);
+                flakes.push_back(((v.attrs&255)==Stone||(v.attrs&255)==Steel)?int(i):-1);
             }
         }
         if(samples.empty())return;

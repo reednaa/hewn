@@ -20,10 +20,12 @@ struct MineralFracture {
 
     bool cut(const ArtifactRef& part,const shaping::Frame& pose,V3 localPoint,
              V3 out,V3 motion,float joules,StoneDriver driver){
-        if(!part||joules<=.00001f||(part->item!=Item::Stone))return false;
+        if(!part||joules<=.00001f||part->item!=Item::Stone)return false;
+        // In the forging range the bloom flows under the hammer.
+        if(part->matter.iron&&part->matter.temperature>=640)return false;
         StoneRock r;
         auto& original=part->original();
-        if(!mineral::source(r,original,int(original.v.size()),0,int(part->seed))||
+        if(!mineral::source(r,original,int(original.v.size()),0,int(part->seed),part->mineralState&&part->mineralState->legacy,part.get())||
             r.original.v.size()!=original.v.size()||r.count()>2000000)return false;
         auto h=part->mineralState?std::make_shared<MineralState>(*part->mineralState):std::make_shared<MineralState>();
         if(!part->mineralState){
@@ -72,6 +74,8 @@ struct MineralFracture {
                 if(share<=0||nano<share)return false;
                 int later=int(groups.size()-chips.size());
                 chip.milligrams=later?std::clamp(int(llround(double(mg)*share/nano)),1,mg-later):mg;
+                chip.matter=partition(after->matter,next+mg,chip.milligrams);
+                chip.cellSeed=cells::seed(*part);chip.cellOrigin=part->cellOrigin;
                 nano-=share;mg-=chip.milligrams;
                 RNG scatter{hash32(uint32_t(part->id)^uint32_t(chip.atoms.front()))};
                 V3 d=radial(scatter.f()*tau)+Y*scatter.range(-1,1);

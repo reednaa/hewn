@@ -49,6 +49,7 @@ struct MineralState {
     struct Crack {int atom;float joules;};
     Mesh original;
     int initialMg=0;
+    bool legacy=false;
     std::vector<int> removed;
     std::vector<Crack> cracks;
 };
@@ -56,10 +57,23 @@ struct MineralState {
 // the length, +X points right and +Z points toward the viewer. Curve is the
 // signed midpoint displacement in metres. Flex ranges from 0 (stiff) to 1.
 struct Artifact {
+    // Material fractions are measured in milligrams, independent of the name.
+    struct Composition {
+        int64_t ore=0,iron=0,carbon=0,slag=0;
+        float temperature=20;
+        bool valid(int64_t mass)const{
+            for(auto n:{ore,iron,carbon,slag})if(n<0||n>mass)return false;
+            return ore+iron+carbon+slag<=mass&&temperature>=0&&temperature<=2500;
+        }
+    } matter;
+    std::string name;
     uint64_t id=0;
     Item item=Item::Count;
     int grams=0;
     uint32_t seed=0;
+    // Locate recentered fragments in their original material field.
+    uint32_t cellSeed=0;
+    V3 cellOrigin{},damageNormal{};
     float length=0,diameter=0,flex=0,curve=0;
     Mesh shape;
     Stock parts;
@@ -88,6 +102,30 @@ struct Artifact {
     }
 };
 
+// Split each constituent in sequence from the unassigned mass. Rounding the
+// cumulative share keeps both products bounded by their own measured weights.
+inline Artifact::Composition partition(Artifact::Composition& left,int64_t mass,int64_t take){
+    Artifact::Composition part;
+    part.temperature=left.temperature;
+    for(auto field:{&Artifact::Composition::ore,&Artifact::Composition::iron,
+                    &Artifact::Composition::carbon,&Artifact::Composition::slag}){
+        auto amount=left.*field;
+        auto share=mass?int64_t(llround(double(take)*amount/mass)):0;
+        part.*field=share;left.*field-=share;mass-=amount;take-=share;
+    }
+    return part;
+}
+inline std::string specimenName(const Artifact& a){
+    if(!a.name.empty())return a.name;
+    if(a.matter.iron)return a.matter.temperature>=640?"Hot iron":"Iron";
+    if(a.matter.ore)return "Iron ore";
+    if(a.matter.carbon)return "Charcoal";
+    if(a.matter.slag)return "Slag";
+    if(a.item==Item::Assembly&&a.parts.size()>1&&a.parts[1]->item==Item::Stone)
+        return a.parts[1]->matter.iron?"Mounted iron":"Mounted stone";
+    return itemName(a.item);
+}
+
 // Deterministic child identities. The same split of the same parent after a
 // reload gets the same identity. The seed for a surface is separate.
 inline uint64_t specimenId(uint64_t origin,uint32_t split) {
@@ -99,7 +137,7 @@ inline uint64_t specimenId(uint64_t origin,uint32_t split) {
 }
 
 inline bool validArtifact(const ArtifactRef& a) {
-    return a && a->id && validItem(a->item) && a->grams>=0 && a->milligrams()>0 && a->extraMg>=0 && a->extraMg<1000 &&
+    return a && a->id && validItem(a->item) && a->matter.valid(a->milligrams()) && a->grams>=0 && a->milligrams()>0 && a->extraMg>=0 && a->extraMg<1000 &&
            !a->shape.v.empty() && a->shape.v.size()%3==0 &&
            std::isfinite(a->length) && a->length>=0 &&
            std::isfinite(a->diameter) && a->diameter>=0 &&

@@ -36,7 +36,7 @@ build/display-controls: Trials/Display/Interaction.mm Engine/*.mm Engine/*.hpp M
 	$(CXX) $(CPPFLAGS) -mmacosx-version-min=14.0 -fobjc-arc $< $(FRAMEWORKS) -o $@
 
 .PHONY: test
-PHYSICS := Voronoi Vegetation StoneDamage EdgeWear BranchStrain Trample Ruin Valley Throw PlayModes Workshop Panels Display
+PHYSICS := Voronoi MaterialCells Vegetation StoneDamage EdgeWear BranchStrain Trample Ruin Valley Throw PlayModes Workshop Panels Display
 PHYSICS += PhysicsKernels Home Forearm
 PHYSICS_TESTS := $(addprefix build/test-,$(PHYSICS))
 

@@ -19,6 +19,9 @@ struct WoodChip {
     uint32_t uid=0;
     std::vector<int> atoms;
     int milligrams=0;
+    Artifact::Composition matter;
+    uint32_t cellSeed=0;
+    V3 cellOrigin{};
     V3 velocity{},omega{};
     float age=0;
     bool settled=false;

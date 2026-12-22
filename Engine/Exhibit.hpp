@@ -132,7 +132,7 @@ struct Exhibit {
                 f.eye=w.camera(0);
                 id=outcrop(f);
                 site=f.cutSite(w.forest.trees[id]);
-                f.weaken(id,w.scene==0?2:0);
+                f.weaken(id,w.scene==0?1:0);
                 f.equip(Count);
                 operatorEye=f.eye;
             }else if(shot=="fell"||shot=="notch"||shot=="cutaway"){
