@@ -7,17 +7,51 @@ namespace sw {
 // The stone edge is sampled from the triangles belonging to the two or
 // three chips bound to the shaft. Nothing in this file targets a tree.
 enum class Motion : uint8_t { Standard, Swing, Thrust, Scrape, Scoop, Draw };
+// Contact in the plane perpendicular to the active face. Measure the outer
+// skin, not the bounding box of the head (or the name of the assembly).
+struct ContactProfile {
+    float span=0,depth=0,area=0,edge=0,point=0;
+    static ContactProfile measure(const Mesh& m,V3 axis,V3 tangent,float wear){
+        float top=-INFINITY;
+        for(auto& v:m.v)top=std::max(top,simd_dot(shaping::xyz(v),axis));
+        V3 side=cross(axis,tangent);
+        V2 lo{INFINITY,INFINITY},hi=-lo;
+        auto project=[&](V3 p){
+            V2 s{simd_dot(p,tangent),simd_dot(p,side)};
+            lo=simd_min(lo,s);hi=simd_max(hi,s);
+        };
+        float plane=top-.0025f;
+        for(size_t k=0;k+2<m.v.size();k+=3)for(int i=0;i<3;++i){
+            V3 a=shaping::xyz(m.v[k+i]),b=shaping::xyz(m.v[k+(i+1)%3]);
+            float u=simd_dot(a,axis)-plane,v=simd_dot(b,axis)-plane;
+            if(u>=0)project(a);
+            if((u>=0)!=(v>=0))project(blend(a,b,u/(u-v)));
+        }
+        V2 dims=simd_max(hi-lo,V2{.0015f,.0015f});
+        float span=std::max(dims.x,dims.y),depth=std::min(dims.x,dims.y)+.003f*wear;
+        float edge=saturate((span/depth-1.2f)/4.f)*saturate(1-depth/.023f);
+        return {span,depth,std::clamp(.32f*span*depth,.000017f,.005f),edge,
+                saturate(1-span/.03f)*saturate(1-depth/.023f)};
+    }
+};
 struct StoneEdge {
+    ContactProfile profile;
+    int quarter=0;
+    void orient(shaping::Frame& f)const{
+        for(int k=0;k<quarter;++k){auto x=f.x;f.x=-f.z;f.z=x;}
+    }
     Motion mode=Motion::Standard;
     bool hard=true;
-    void grasp(const Artifact& a,Motion how,V3 hand){
+    void grasp(const Artifact& a,Motion how,V3 hand,int side=0){
         *this={};tool=a.id;mode=how;loss=a.edgeLoss();
         auto box=shaping::bounds(a.shape);
         grip=hand;
         bool end=mode==Motion::Thrust||a.item==Item::Stick||a.item==Item::Log;
-        V3 axis=end?Y:X;
-        auto top=simd_dot(box.hi,axis);
-        float band=std::min(.014f,simd_dot(box.size(),axis)*.17f);
+        quarter=end?0:side%4;
+        V3 axis=end?Y:std::array{X,Z,-X,-Z}[quarter];
+        profile=ContactProfile::measure(a.shape,axis,end?X:Y,a.wear);
+        auto top=simd_dot(box.mid(),axis)+.5f*simd_dot(box.size(),simd_abs(axis));
+        float band=std::min(.014f,simd_dot(box.size(),simd_abs(axis))*.17f);
         shaping::Extents patch;
         int stone=0;
         for(size_t i=0;i<a.shape.v.size();i++){
@@ -25,7 +59,7 @@ struct StoneEdge {
             V3 p=shaping::xyz(v);
             if(simd_dot(p,axis)<top-band)continue;
             patch.add(p);
-            stone+=(v.attrs&255)==Stone;
+            stone+=(v.attrs&255)==Stone||(v.attrs&255)==Steel;
             if(samples.size()<768){
                 samples.push_back(p);
                 // A custom grip keeps the vertex address in the assembled skin.
@@ -35,14 +69,14 @@ struct StoneEdge {
         if(samples.empty())return;
         center=patch.mid();hard=stone>0;
         width=std::max(.004f,end?patch.size().x:patch.size().y);
-        thickness=std::max(.002f,patch.size().z);
+        thickness=profile.depth;
         auto m=work::measure(a);
         float lever=std::max(.04f,simd_distance(grip,center));
         float inertia=m.inertia+a.milligrams()*1.e-6f*(simd_distance_squared(m.center,hand)-simd_distance_squared(m.center,a.grip));
         kg=.22f+std::clamp(inertia/sq(lever),0.f,a.milligrams()*1.e-6f);
         if(mode==Motion::Scrape)kg*=.19f;
         flat=(hard?.0007f:.005f)+a.wear*.005f;
-        cutting=(hard?.91f:std::clamp(.005f/thickness,.08f,.45f))/(1+flat*120);
+        cutting=(hard?.14f+.86f*std::max(profile.edge,profile.point*.5f):.09f)/(1+flat*120);
     }
     uint64_t tool=0;
     std::vector<V3> samples;
@@ -121,7 +155,7 @@ struct StrikePose {
 };
 inline StrikePose strokePose(Eye eye,const StoneEdge& blade,float phase,float time,float pull=0){
     V3 f=eye.forward(),r=eye.right(),u=eye.top();
-    if(blade.mode!=Motion::Standard){
+    if(blade.mode!=Motion::Standard&&blade.mode!=Motion::Swing){
         float reach=smooth(.24f,.55f,phase)*(1-smooth(.55f,1.f,phase));
         bool thrust=blade.mode==Motion::Thrust;
         float angle=blend(-.91f,.15f,reach);
@@ -130,6 +164,7 @@ inline StrikePose strokePose(Eye eye,const StoneEdge& blade,float phase,float ti
         auto pose=shaping::along({},axis,thrust?r:unit(f-r*.15f));
         V3 hand=eye.p+f*(.32f+reach*(thrust?.47f:.32f))+r*(.24f-.22f*reach)-u*(.19f-.16f*reach);
         if(!thrust)hand+=r*(.28f*(1-reach));
+        blade.orient(pose);
         pose.origin=hand-pose.direction(blade.grip);
         return {pose,hand,pose.point(blade.center)};
     }
@@ -158,6 +193,7 @@ inline StrikePose strokePose(Eye eye,const StoneEdge& blade,float phase,float ti
     V3 edge=blend(blend(idleEdge,eye.p,pull),path,ready);
     V3 y=unit(blend(idleY,strikeY,ready));
     auto pose=shaping::along({},y,unit(blend(idleX,strikeX,ready)));
+    blade.orient(pose);
     pose.origin=edge-pose.direction(blade.center);
     return {pose,pose.point(blade.grip),edge};
 }

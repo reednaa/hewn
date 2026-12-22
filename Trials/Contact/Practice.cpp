@@ -46,7 +46,7 @@ int main(){
             assert(std::any_of(d.begin()+before,d.end(),[](const auto& c){return c.foliage;}));
         }else assert(chips>0);
         if(lesson.face==Impact::Rock)assert(b->actions.edge.loss>0);
-        archive::store(std::string("Output/Field/")+lesson.name+".subw",data);
+        archive::store(std::string("Output/Field/")+lesson.name+".hewn",data);
         printf("%s, %zu bytes, %zu detached fragments, %d severed stems\n",lesson.name,data.size(),chips,b->meadow.cuts-cuts);
     }
 }

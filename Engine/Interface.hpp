@@ -1,51 +1,53 @@
 #pragma once
-#include "Workbench.hpp"
+#include "PanelLayout.hpp"
 
 namespace sw {
-struct Rect {
-    float x,y,w,h;
-    float cx()const{return x+w*.5f;}
-    float cy()const{return y+h*.5f;}
-    bool contains(V2 p)const{return p.x>=x&&p.y>=y&&p.x<x+w&&p.y<y+h;}
-    Rect inset(float n)const{return {x+n,y+n,w-2*n,h-2*n};}
-};
-struct Interface {
+enum class PanelAction {None,Search,Save,Size,ToolSize,Share};
+struct Interface : PanelLayout {
     work::Bench bench;
-    bool open=false,notes=false,carried=false,hidden=false,locked=false;
-    int recipe=0,slot=0,basket=-1;
+    bool open=false,notes=false,hidden=false,locked=false;
+    bool axePractice=false,survival=false,homeHints=true;
+    bool catalog=false,carried=true,models=false,grip=false,orbiting=false,usingTool=false,adjusting=false;
+    int basket=-1,packPage=0,storagePage=0;
+    Item selectedModel=Item::Count;
+    uint64_t focus=0,pinned=0;
     V2 pointer{-1,-1};
     float rotation=-.72f;
-    uint64_t pinned=0;
     std::vector<size_t> lineage;
     size_t page=0;
-    static constexpr Rect previousObject{586,205,45,40},nextObject{1090,205,45,40};
-    static constexpr Rect turnButton{586,574,114,55},parentButton{708,574,112,55};
-    static constexpr Rect makeButton{828,574,147,55},moreButton{982,574,154,55};
-    static Rect partCell(int k){return {float(586+111*k),473,105,79};}
-    static Rect needCell(int k){return {float(586+185*k),469,176,65};}
+    enum class Gesture {None,Item,Aim,Turn,Inspect};
+    Gesture gesture=Gesture::None;
+    struct Drag {
+        uint64_t id=0;
+        Item model=Item::Count;
+        bool right=false,moving=false;
+        V2 start{};
+    } drag;
     static std::string tag(uint64_t id){
         char code[16];snprintf(code,sizeof(code),"%06X",unsigned(id&0xffffff));
         return code;
     }
-    void resetInspection(){lineage.clear();page=0;}
-    void chooseSlot(int i,bool left=true){
-        resetInspection();
-        slot=i;carried=left;
+    void cancel(){gesture=Gesture::None;drag={};}
+    void chooseModel(Item kind){
+        selectedModel=kind;
+        bench.status=std::string(itemName(kind))+" model selected. Click a slot.";
     }
-    Stock choices(const World& w)const{
-        Item item=Item(slot);
-        if(carried)return w.survival.inv.of(item);
-        if(w.storage.valid(basket))return workshop::of(w.storage.baskets[basket].contents,item);
+    void resetInspection(){lineage.clear();page=0;}
+    void back(){if(!lineage.empty())lineage.pop_back();page=0;}
+    void rotate(float amount){rotation=fmodf(rotation+amount,tau);}
+    bool working()const{return bench.open&&!catalog;}
+    bool storing()const{return basket>=0&&!bench.open;}
+    bool mockups()const{return working()&&models;}
+    const Pockets& layout(const World& w,bool right=false)const{
+        return right?w.storage.baskets.at(basket).pockets:w.survival.inv.pockets;
+    }
+    ArtifactRef find(const World& w,uint64_t id,bool right=false)const{
+        if(!id)return {};
+        if(!right)return w.survival.inv.find(id);
+        if(w.storage.valid(basket))for(auto& a:w.storage.baskets[basket].contents)if(a->id==id)return a;
         return {};
     }
-    bool pairing(const Stock& list)const{
-        return basket<0&&carried&&slot==int(Item::Stick)&&list.size()>=2&&list[0]->id==pinned;
-    }
-    ArtifactRef selected(const World& w)const{
-        auto list=choices(w);
-        if(list.empty())return {};
-        return list[pairing(list)?1:0];
-    }
+    ArtifactRef selected(const World& w)const{return find(w,focus,!carried);}
     ArtifactRef subjectObject(const World& w)const{
         auto object=selected(w);
         for(auto k:lineage){
@@ -54,169 +56,496 @@ struct Interface {
         }
         return object;
     }
-    void cycleObject(World& w,int delta){
-        Stock options=choices(w);
-        if(options.size()<2)return;
+    void select(const World& w,uint64_t id,bool right=false,bool reveal=false){
+        if(!find(w,id,right))return;
+        if(focus!=id)resetInspection();
+        focus=id;carried=!right;
+        if(reveal)(right?storagePage:packPage)=std::max(0,layout(w,right).locate(id)/Pockets::pageSize);
+    }
+    void sync(World& w){
         auto& inv=w.survival.inv;
-        if(carried&&Item(slot)==Item::Log&&inv.hauled()){
-            w.actions.flash("Release the hauled timber first");return;
+        inv.arrange();
+        packPage=std::clamp(packPage,0,inv.pockets.pages()-1);
+        if(!w.storage.valid(basket))basket=-1;
+        else{
+            auto& box=w.storage.baskets[basket];
+            box.pockets.sync(box.contents);
+            storagePage=std::clamp(storagePage,0,box.pockets.pages()-1);
         }
-        if(carried&&Item(slot)==w.actions.held&&(w.tool.busy()||w.tool.load.volume()||w.actions.swing>0)){
-            w.actions.flash("Finish using the tool first");return;
+        if(!inv.find(pinned))pinned=0;
+        if(!selected(w)||(!carried&&!storing())){
+            resetInspection();focus=0;carried=true;
+            for(auto id:inv.pockets.slots)if(id){select(w,id,false,true);break;}
+            if(!focus&&storing())for(auto id:layout(w,true).slots)if(id){select(w,id,true,true);break;}
         }
-        bool pair=pairing(options);
-        if(pair)options.erase(options.begin());
-        auto current=options[0];
-        std::sort(options.begin(),options.end(),[](auto& l,auto& r){return l->id<r->id;});
-        int index=int(std::find(options.begin(),options.end(),current)-options.begin());
-        auto next=options[(index+delta+int(options.size()))%int(options.size())];
-        if(carried){
-            inv.prefer(next->id);
-            if(pair)inv.prefer(pinned);
-        }else w.storage.prefer(basket,next->id);
-        resetInspection();
+    }
+    void show(World& w,int storage=-1){
+        if(w.housing.active)w.housing.toggle();
+        w.actions.release();w.tool.tipping=false;w.meadow.mower.powered=false;
+        open=true;notes=false;bench.open=catalog=false;cancel();
+        resetInspection();pinned=0;rotation=-.72f;pointer={-1,-1};
+        basket=storage;storagePage=0;sync(w);
+    }
+    void close(){cancel();bench.open=catalog=open=notes=false;basket=-1;}
+    void inventory(World& w){
+        bench.open=catalog=false;models=false;sync(w);
+        if(bench.showResult)select(w,bench.a,false,true);
+    }
+    void library(World& w){
+        if(bench.key.empty()&&bench.filter.empty())bench.key="field.Stone@1";
+        bench.open=catalog=true;bench.list();sync(w);
+    }
+    void workView(World& w){
+        catalog=false;models=grip=orbiting=usingTool=adjusting=false;selectedModel=Item::Count;
+        bench.open=true;
+        if(w.notebook.job.active())bench.show(w);
+        else if(!bench.preview&&bench.draft.steps.empty())bench.fresh(w);
+        else if(bench.showResult&&!w.survival.inv.find(bench.a))bench.fresh(w);
+        else bench.refresh(w);
+        sync(w);
+    }
+    void follow(World& w,bool start){
+        if(bench.key.empty())return;
+        bench.edit(w,start);workView(w);models=!start;
+    }
+    void newWork(World& w,ArtifactRef obj={}){
+        bench.fresh(w,obj);workView(w);
+    }
+    void cycleObject(World& w,int delta){
+        auto p=selected(w);if(!p)return;
+        auto list=carried?w.survival.inv.of(p->item):w.storage.baskets[basket].of(p->item);
+        int i=int(std::find(list.begin(),list.end(),p)-list.begin());
+        int n=int(list.size());
+        select(w,list[(i+delta+n)%n]->id,!carried,true);
+    }
+    void navigate(World& w,int x,int y){
+        auto& grid=layout(w,!carried);
+        int i=grid.locate(focus),n=grid.pages()*Pockets::pageSize;
+        for(int k=0;k<n;k++){
+            i=(i+x+Pockets::columns*y+n)%n;
+            if(grid.at(i)){select(w,grid.at(i),!carried,true);return;}
+        }
+    }
+    void toggleSide(const World& w){
+        if(!storing())return;
+        for(auto id:layout(w,carried).slots)if(id){select(w,id,carried,true);break;}
     }
     static bool canUnlash(Item item){
         return item==Item::Assembly||item==Item::Bow||item==Item::Axe||item==Item::Pick||item==Item::Spade||item==Item::Pack;
     }
-    bool unlash(World& w){
-        if(basket>=0||!carried||!lineage.empty())return false;
-        auto joint=selected(w);
-        if(!w.actions.unlash(w,joint))return false;
-        pinned=0;
-        chooseSlot(int(joint->parts[0]->item));
-        return true;
+    void unlash(World& w){
+        if(storing()||!carried||!lineage.empty())return;
+        auto obj=selected(w);
+        if(w.actions.unlash(w,obj)){pinned=0;sync(w);select(w,obj->parts[0]->id,false,true);}
     }
     void pairBranch(World& w){
-        auto objects=choices(w);
-        if(objects.size()<2||slot!=int(Item::Stick)||!carried)return;
-        pinned=pairing(objects)?0:objects[0]->id;
-        resetInspection();
-    }
-    void toggleSide(){carried=!carried;resetInspection();}
-    void back(){if(!lineage.empty())lineage.pop_back();page=0;}
-    void rotate(float amount){rotation=fmodf(rotation+amount,tau);}
-
-    static constexpr float width=1280.f,height=720.f;
-    static constexpr Rect panel{106,58,1068,604};
-    static constexpr Rect craftButton{954,574,182,55};
-    static constexpr Rect putButton{143,574,181,55};
-    static constexpr Rect dropButton{332,574,191,55};
-    static constexpr Rect closeButton{1088,78,56,44};
-    static Rect cell(int index,bool right=false){
-        return {float((right?653:143)+(index%4)*(right?122:96)),
-                float(203+94*(index/4)),right?115.f:90.f,88.f};
-    }
-    static Rect recipeCell(int index){
-        return {float(586+278*(index%2)),float(202+53*(index/2)),272.f,47.f};
-    }
-    static V2 logical(V2 mouse,V2 view){
-        float scale=std::min(view.x/width,view.y/height);
-        return (mouse-view*.5f)/scale+V2{width,height}*.5f;
-    }
-    Item subject()const{return recipes[recipe].item;}
-    void show(World& w,int storage=-1){
-        if(w.housing.active)w.housing.toggle();
-        w.actions.release();
-        w.tool.tipping=false;
-        w.meadow.mower.powered=false;
-        open=true;notes=false;resetInspection();pinned=0;rotation=-.72f;
-        pointer={-1,-1};basket=storage;carried=storage>=0;
-    }
-    void close(){bench.open=false;open=notes=false;basket=-1;}
-    void navigate(int x,int y){
-        if(!open)return;
-        if(carried||basket>=0)chooseSlot((slot+x+4*y+itemCount)%itemCount,carried);
-        else recipe=(recipe+x+2*y+int(recipes.size()))%int(recipes.size());
-    }
-    template<class W>
-    void transfer(W& w,bool deposit,bool all){
-        if constexpr(requires{w.storage.baskets;}){
-            auto& st=w.storage;
+        auto obj=selected(w);
+        if(!obj||obj->item!=Item::Stick)return;
+        if(pinned==obj->id){pinned=0;return;}
+        if(pinned){
             auto& inv=w.survival.inv;
-            if(!st.valid(basket))return;
-            Item item=Item(slot);
-            if(deposit&&w.actions.held==item&&(w.tool.busy()||w.tool.load.volume())){
-                w.actions.flash("Empty the spade first");return;
-            }
-            int qty=1;
-            if(all)qty=st.transferLimit(basket,inv,item,deposit);
-            if(st.move(basket,inv,item,deposit?qty:-qty)){
-                if(item==w.actions.held&&!inv.has(item))w.actions.equip(w,Item::Count);
-                w.actions.sound(Cue::Pickup);
-            }
-            w.actions.flash(st.feedback);
+            newWork(w,inv.find(pinned));
+            bench.operation(w,work::Op::String);
+            bench.assign(w,1,obj);bench.refresh(w);pinned=0;
+        }else{pinned=obj->id;cycleObject(w,1);}
+    }
+    static ArtifactRef shortcut(const Inventory& inv,int slot){
+        if(slot<=0||slot>4)return {};
+        auto obj=inv.find(inv.shortcuts[slot-1]);
+        return obj&&obj!=inv.hauled()?obj:inv.find(belt[slot]);
+    }
+    static bool equip(World& w,const ArtifactRef& obj){
+        auto& inv=w.survival.inv;
+        if(!obj||obj==inv.hauled())return false;
+        if(obj->item==Item::Arrow&&inv.has(Item::Bow)){
+            if(!w.actions.equip(w,Item::Bow))return false;
+            inv.prefer(obj->id);
+            return true;
         }
+        if(slotFor(obj->item)>0){
+            if(w.tool.busy()||w.tool.load.volume()){
+                w.actions.flash("Finish using the spade first");return false;
+            }
+            inv.prefer(obj->id);
+            return w.actions.equip(w,obj->item);
+        }
+        return w.actions.useObject(w,obj,Motion::Swing,work::nearest(*obj,obj->grip));
+    }
+    static bool quickUse(World& w,int slot){
+        auto object=shortcut(w.survival.inv,slot);
+        return object?equip(w,object):w.actions.equip(w,belt[slot]);
+    }
+    void place(World& w,ArtifactRef obj){
+        if(!obj)return;
+        auto& inv=w.survival.inv;
+        if(obj->item==Item::Cord||obj->item==Item::Fibre){
+            w.actions.flash("Weave or bind loose strands before building");return;
+        }
+        if(!w.actions.buildMode(w))return;
+        auto& h=w.housing;
+        h.freeBuild=true;h.hinged=false;h.tilt={};
+        auto& stock=inv.stock();
+        h.choiceIndex=obj==inv.hauled()?0:int(bool(inv.hauled()))+int(std::find(stock.begin(),stock.end(),obj)-stock.begin());
+        close();
+    }
+    void transfer(World& w,bool all=false,int destination=-1){
+        auto& st=w.storage;auto& inv=w.survival.inv;
+        auto obj=selected(w);if(!storing()||!obj)return;
+        bool deposit=carried;
+        auto kind=obj->item;
+        if(deposit&&obj==inv.hauled()){w.actions.flash("Set the timber down first");return;}
+        bool held=deposit&&kind==w.actions.held&&(all||obj==inv.find(kind));
+        if(held&&(w.tool.busy()||w.tool.load.volume()||w.actions.swing>0)){
+            w.actions.flash("Finish using the tool first");return;
+        }
+        auto& to=deposit?st.baskets[basket].pockets:inv.pockets;
+        if(destination>=0&&to.at(destination)){w.actions.flash("Choose an empty slot");return;}
+        int qty=all?st.transferLimit(basket,inv,kind,deposit):1;
+        if(st.move(basket,inv,kind,deposit?qty:-qty,all?0:obj->id)){
+            if(held)w.actions.equip(w,Item::Count);
+            w.actions.sound(Cue::Pickup);
+            sync(w);
+            if(destination>=0)to.move(obj->id,destination);
+            select(w,obj->id,deposit,true);
+        }
+        w.actions.flash(st.feedback);
     }
     void primary(World& w,bool all=false){
-        if(!open)return;
-        if(basket>=0){transfer(w,carried,all);return;}
-        if(carried){
-            Item item=Item(slot);
-            if(slotFor(item)>0&&w.actions.equip(w,item))close();
-            else if(item==Item::Stick&&w.survival.inv.has(item,2))pairBranch(w);
-            else if(slotFor(item)<0)w.actions.flash(w.survival.guidance(item));
-        }else bench.guide(w,itemName(subject()));
+        if(storing()){transfer(w,all);return;}
+        auto obj=selected(w);if(!obj)return;
+        if(slotFor(obj->item)>0){if(equip(w,obj))close();}
+        else if(obj->item==Item::Stick&&w.survival.inv.has(Item::Stick,2))pairBranch(w);
+        else newWork(w,obj);
     }
     void discard(World& w,Eye e,bool all){
-        if(!open||!carried||basket>=0)return;
-        Item item=Item(slot);
-        int n=all?w.survival.inv.count(item):1;
-        if(!w.survival.inv.has(item)||n<=0){w.actions.flash("Nothing in this slot");return;}
-        if(pinned&&item==Item::Stick){
-            if(auto second=selected(w))w.survival.inv.prefer(second->id);
-            pinned=0;
-        }
-        resetInspection();
-        w.actions.discard(w,e,{item,n});
+        auto obj=selected(w);
+        if(!open||!carried||storing()||!obj||!lineage.empty())return;
+        Item item=obj->item;
+        w.actions.discard(w,e,{item,all?w.survival.inv.count(item):1},all?0:obj->id);
+        sync(w);
     }
-    void click(World& w,Eye e,V2 p,bool twice,bool alternate,bool all){
+    void apply(World& w,Eye eye,bool repeat){
+        auto& b=bench;
+        if(b.showResult)return;
+        b.apply(w,eye,repeat);
+        models=usingTool=grip=orbiting=false;
+        sync(w);
+        if(b.showResult){
+            adjusting=false;
+            select(w,b.a,false,true);
+            if(auto result=w.survival.inv.find(b.a)){
+                if(result->item==Item::Assembly)b.cursor.grip=result->grip;
+                b.motion=result->item==Item::Bow?5:result->item==Item::Spade?4:1;
+            }
+        }
+        b.refresh(w);
+    }
+    void undo(World& w){
+        auto& b=bench;
+        if(b.draft.steps.empty()||b.following)return;
+        b.cursor=b.draft.steps.back();b.draft.steps.pop_back();b.recorded=false;
+        b.a=b.b=0;b.showResult=false;b.gather(w.survival.inv);b.status="Last step reopened";
+    }
+    void link(bool second){
+        auto& b=bench;
+        if(b.following||b.grouped()||b.draft.steps.empty()||(second&&!b.cursor.needsTool()))return;
+        auto& role=second?b.cursor.tool:b.cursor.target;
+        role.from=role.from<0?int(b.draft.steps.size())-1:-1;
+        (second?b.b:b.a)=0;
+        b.status=role.from<0?"Link removed":"Linked to step "+std::to_string(role.from+1);
+    }
+    void adjust(int index,int d){
+        auto& s=bench.cursor;
+        if(index==0){
+            if(s.op==work::Op::Weave)s.strands=std::clamp(s.strands+d,2,40);
+            else s.effort=std::clamp(s.effort+d,1.f,50.f);
+        }else if(index==4)s.at.z+=d*.006f;
+        else s.angles[index-1]+=d*pi/24;
+    }
+    int socketAt(V2 p)const{
+        if(!working()||bench.showResult||usingTool)return -1;
+        if(bench.grouped()){
+            for(int i=0;i<int(bench.inputs.size());i++)if(supplyCell(i).contains(p))return i;
+        }else for(int i=0;i<=int(bench.cursor.needsTool());i++)if(roleCell(i).contains(p))return i;
+        return -1;
+    }
+    static Rect viewRect(const work::Bench& b){
+        auto r=previewWork;
+        if(b.grouped()&&!b.showResult&&b.inputs.size()>7){r.y+=62;r.h-=62;}
+        return r;
+    }
+    int tileAt(V2 p,bool right)const{
+        for(int i=0;i<Pockets::pageSize;i++)if(cell(i,right).contains(p))return i;
+        return -1;
+    }
+    int indexAt(V2 p,bool right)const{
+        int i=tileAt(p,right);
+        return i<0?-1:i+(right?storagePage:packPage)*Pockets::pageSize;
+    }
+    void changePage(const World& w,bool right,int d){
+        int& pageNo=right?storagePage:packPage;
+        pageNo=std::clamp(pageNo+d,0,layout(w,right).pages()-1);
+    }
+    void scroll(World& w,V2 pos,float delta){
+        if(!delta)return;
+        int d=delta>0?-1:1;
+        if(pos.x<477||(storing()&&pos.x>800)){
+            if(!mockups())changePage(w,pos.x>800,d);
+        }else if(catalog)bench.browse(d);
+        else if(working()&&viewRect(bench).contains(pos)){
+            bench.zoom=std::clamp(bench.zoom*expf(.02f*delta),.35f,6.f);bench.refresh(w);
+        }else if(!storing())rotate(delta*.031f);
+    }
+    void assign(World& w,int index,const Drag& held){
+        if(held.right)return;
+        if(bench.assign(w,index,find(w,held.id),held.model))selectedModel=Item::Count;
+        bench.refresh(w);
+    }
+    void release(World& w,Eye eye,V2 p,bool twice=false,bool all=false){
         pointer=p;
-        if(notes||closeButton.contains(p)){close();return;}
-        if(!open)return;
-        for(int i=0;i<itemCount;i++){
-            bool here=cell(i).contains(p);
-            if(here||(basket>=0&&cell(i,true).contains(p))){
-                chooseSlot(i,here);
-                if(alternate&&basket<0)discard(w,e,all);
-                else if(twice)primary(w,all);
-                return;
+        auto held=drag;
+        bool item=gesture==Gesture::Item;
+        cancel();
+        if(!item||!open)return;
+        auto obj=find(w,held.id,held.right);
+        if(!held.moving&&simd_distance(p,held.start)<5){
+            if(validItem(held.model)){
+                chooseModel(held.model);return;
             }
-        }
-        if(basket>=0){
-            if(putButton.contains(p))transfer(w,true,all);
-            if(craftButton.contains(p))transfer(w,false,all);
+            if(!obj)return;
+            select(w,held.id,held.right);
+            if(!held.right&&!bench.open&&!storing()&&obj->item==Item::Arrow&&w.actions.held!=Item::Arrow)
+                w.survival.inv.prefer(obj->id);
+            if(twice&&!bench.open)primary(w,all);
             return;
         }
-        if(putButton.contains(p)&&carried){primary(w);return;}
-        if(dropButton.contains(p)){discard(w,e,all);return;}
-        if(carried&&selected(w)){
-            if(previousObject.contains(p))cycleObject(w,-1);
-            else if(nextObject.contains(p))cycleObject(w,1);
-            else if(turnButton.contains(p))rotate(.72f);
-            else if(parentButton.contains(p))back();
-            else if(makeButton.contains(p))bench.show(w,selected(w));
-            else if(moreButton.contains(p)){
-                auto count=subjectObject(w)->parts.size();
-                if(count>5)page=(page+5)%((count+4)/5*5);
-                else unlash(w);
-            }else for(int i=0;i<5;i++)if(partCell(i).contains(p)){
-                size_t j=page+i;
-                if(j<subjectObject(w)->parts.size()){
-                    lineage.push_back(j);page=0;
-                }
+        if(int index=socketAt(p);index>=0){assign(w,index,held);return;}
+        if(!obj)return;
+        if(working()&&previewWork.contains(p)&&!bench.grouped()&&!bench.showResult&&!usingTool){
+            assign(w,bench.cursor.needsTool()&&bench.a&&bench.a!=held.id?1:0,held);return;
+        }
+        if(!held.right&&workTab.contains(p)){newWork(w,obj);return;}
+        bool right=storing()&&p.x>800;
+        int to=indexAt(p,right);
+        if(to>=0&&!mockups()){
+            if(held.right==right){
+                auto& grid=right?w.storage.baskets[basket].pockets:w.survival.inv.pockets;
+                grid.move(held.id,to);sync(w);select(w,held.id,right,true);
+            }else{
+                select(w,held.id,held.right);transfer(w,false,to);
             }
             return;
         }
-        for(int i=0;i<int(recipes.size());i++)
-            if(recipeCell(i).contains(p)){
-                recipe=i;carried=false;
-                if(twice)primary(w);
-                return;
+        if(working())return;
+        if(storing()){
+            if(storeButton.contains(p)){select(w,held.id,held.right);transfer(w);}
+            return;
+        }
+        for(int i=1;i<=4;++i)if(quick(i).contains(p)){
+            w.survival.inv.pin(i-1,held.id);return;
+        }
+        if(catalog)return;
+        if(makeButton.contains(p))newWork(w,obj);
+        else if(putButton.contains(p)){if(equip(w,obj))close();}
+        else if(placeButton.contains(p))place(w,obj);
+        else if(dropButton.contains(p)){select(w,held.id);discard(w,eye,false);}
+        else if(throwButton.contains(p)&&w.actions.cast(w,eye,obj))close();
+    }
+    void move(World& w,V2 p,V2 delta,bool mark){
+        pointer=p;
+        if(gesture==Gesture::Item){
+            if(simd_distance(p,drag.start)>=5)drag.moving=true;
+        }else if(gesture==Gesture::Inspect)rotate(delta.x*.016f);
+        else if(gesture==Gesture::Turn){
+            bench.orbit+=V3{delta.y,delta.x,0}*.013f;bench.refresh(w);
+        }else if(gesture==Gesture::Aim&&previewWork.contains(p)){
+            bench.point(w,p,mark||grip);bench.refresh(w);
+        }
+    }
+    void kitClick(World& w,Eye e,V2 p,bool all){
+        if(storing()){
+            if(storeButton.contains(p)||storeAllButton.contains(p))transfer(w,all||storeAllButton.contains(p));
+            else if(dismantleButton.contains(p)&&w.storage.target(w,e)==basket){
+                if(w.storage.dismantle(w,e,w.survival.inv)){w.actions.sound(Cue::Knock);close();}
+                w.actions.flash(w.storage.feedback);
             }
-        auto& cost=recipes[recipe].inputs;
-        for(int k=0;k<int(cost.size());k++)if(needCell(k).contains(p)){chooseSlot(int(cost[k].item));return;}
-        if(craftButton.contains(p)){carried=false;primary(w);}
+            return;
+        }
+        for(int i=0;i<5;i++)if(quick(i).contains(p)){
+            if(quickUse(w,i))close();
+            return;
+        }
+        auto obj=selected(w);
+        if(!obj){
+            if(makeButton.contains(p))library(w);
+            return;
+        }
+        if(previousObject.contains(p)||nextObject.contains(p))cycleObject(w,previousObject.contains(p)?-1:1);
+        else if(previewBox.contains(p))gesture=Gesture::Inspect;
+        else if(turnButton.contains(p))rotate(.72f);
+        else if(parentButton.contains(p))back();
+        else if(moreButton.contains(p)){
+            auto parts=subjectObject(w)->parts.size();
+            if(parts>6)page=(page+6)%((parts+5)/6*6);
+        }else if(unlashButton.contains(p))unlash(w);
+        else if(pairButton.contains(p)&&lineage.empty())pairBranch(w);
+        else if(lineage.empty()&&makeButton.contains(p))newWork(w,obj);
+        else if(lineage.empty()&&putButton.contains(p)){if(equip(w,obj))close();}
+        else if(lineage.empty()&&placeButton.contains(p))place(w,obj);
+        else if(dropButton.contains(p))discard(w,e,all);
+        else if(lineage.empty()&&throwButton.contains(p)){if(w.actions.cast(w,e,obj))close();}
+        else for(int i=0;i<6;i++)if(partCell(i).contains(p)&&i+page<subjectObject(w)->parts.size()){
+            lineage.push_back(i+page);page=0;break;
+        }
+    }
+    std::string suggestion()const{
+        if(!bench.showResult||!bench.book)return {};
+        if(axePractice){
+            if(bench.cursor.op==work::Op::Strike)return "field.Cord@1";
+            if(bench.cursor.op==work::Op::Twist)return "field.Axe@1";
+        }
+        switch(bench.cursor.op){
+            case work::Op::Strike:return "field.stake@1";
+            case work::Op::Twist:return "field.hatchet@1";
+            default:return {};
+        }
+    }
+    PanelAction workClick(World& w,Eye e,V2 p,bool mark){
+        using enum PanelAction;
+        auto& b=bench;
+        auto& s=b.cursor;
+        if(int index=socketAt(p);index>=0){
+            if(mockups()){
+                if(validItem(selectedModel))assign(w,index,{0,selectedModel});
+                else b.status="Choose a model on the left first";
+            }else if(auto obj=selected(w))assign(w,index,{obj->id});
+            return None;
+        }
+        if(b.following&&p.x<477&&p.y>500)return None;
+        if(b.showResult&&workMore.contains(p)){newWork(w,w.survival.inv.find(b.a));return None;}
+        if(b.showResult&&nextRecipe.contains(p)){
+            if(!suggestion().empty()){
+                b.filter.clear();b.key=suggestion();b.list();follow(w,true);
+            }
+            return None;
+        }
+        if(addButton.contains(p)&&!b.following&&!b.showResult)b.append(false);
+        else if(undoButton.contains(p)&&!b.showResult)undo(w);
+        else if(learnButton.contains(p)){
+            b.learn(w,e);usingTool=false;
+        }else if(saveButton.contains(p)){
+            if(b.showResult){
+                b.learn(w,e);
+                if(b.showResult)return None;
+                b.refresh(w);
+            }
+            return Save;
+        }else if(modelButton.contains(p)&&!b.following&&!b.showResult&&!b.grouped())models=true;
+        else if(realButton.contains(p))models=false;
+        else if(resetButton.contains(p)){b.zoom=1;b.orbit={};}
+        else if(aimButton.contains(p)){orbiting=grip=false;}
+        else if(orbitButton.contains(p)){orbiting=true;grip=false;}
+        else if(zoomIn.contains(p)||zoomOut.contains(p))b.zoom=std::clamp(b.zoom*(zoomIn.contains(p)?1.25f:.8f),.35f,6.f);
+        else if(viewRect(b).contains(p)){
+            gesture=orbiting||(b.showResult&&!grip&&!mark)||(!b.showResult&&b.grouped())?Gesture::Turn:Gesture::Aim;
+            if(gesture==Gesture::Aim)b.point(w,p,grip||mark);
+        }else if(b.showResult||usingTool){
+            if(motionButton.contains(p))b.motion=b.motion%5+1;
+            else if(equipButton.contains(p)){
+                auto obj=w.survival.inv.find(b.a);
+                if(obj&&w.actions.useObject(w,obj,Motion(b.motion),work::nearest(*obj,s.grip)))close();
+                else b.status="Choose an object you can use";
+            }else if(useButton.contains(p)){grip=!grip;orbiting=false;}
+            else if(returnButton.contains(p)){if(b.showResult)inventory(w);else usingTool=false;}
+            else if(anotherButton.contains(p)){
+                if(!b.key.empty()&&b.showResult)library(w);
+                else newWork(w,w.survival.inv.find(b.a));
+            }else for(int i=0;i<5;i++)if(motionChoice(i).contains(p))b.motion=i+1;
+        }else if(applyButton.contains(p))apply(w,e,b.multiPass()&&repeatButton.contains(p));
+        else if(!b.following&&tryButton.contains(p)&&!b.grouped()&&b.a)usingTool=true;
+        else if(b.following&&!adjusting&&leaveButton.contains(p)){library(w);return None;}
+        else if(adjustButton.contains(p)&&!b.grouped())adjusting=!adjusting;
+        else if(adjusting&&!b.grouped()){
+            if(gripButton.contains(p)){grip=!grip;orbiting=false;}
+            else if(flipButton.contains(p))s.side=1-s.side;
+            else if(sizeButton.contains(p))return Size;
+            else if(toolSizeButton.contains(p)&&s.needsTool())return ToolSize;
+            else if(linkButton.contains(p))link(false);
+            else if(linkToolButton.contains(p))link(true);
+            else for(int i=0;i<5;i++)if(minus(i).contains(p)||plus(i).contains(p))adjust(i,plus(i).contains(p)?1:-1);
+        }
+        b.refresh(w);
+        return None;
+    }
+    static Rect motionChoice(int i){return {896,175+i*58.f,256,50};}
+    PanelAction press(World& w,Eye e,V2 p,bool twice=false,bool alt=false,bool all=false,bool mark=false){
+        using enum PanelAction;
+        cancel();pointer=p;
+        auto& b=bench;
+        if(closeButton.contains(p)){close();return None;}
+        if(!open)return None;
+        if(alt){
+            if(working()&&viewRect(b).contains(p))gesture=Gesture::Turn;
+            else if(!working()&&!storing()){
+                for(int i=1;i<=4;i++)if(quick(i).contains(p))w.survival.inv.pin(i-1,0);
+                auto id=layout(w).at(indexAt(p,false));
+                if(id&&!b.open){select(w,id);discard(w,e,all);}
+            }
+            return None;
+        }
+        if(kitTab.contains(p)){basket=-1;inventory(w);return None;}
+        if(storageTab.contains(p)&&basket>=0){inventory(w);return None;}
+        if(bookTab.contains(p)){library(w);return None;}
+        if(workTab.contains(p)){workView(w);return None;}
+        if(newButton.contains(p)){newWork(w);return None;}
+        if(shareButton.contains(p)){if(!b.open)library(w);return Share;}
+        for(int i=0;i<=int(storing());i++){
+            bool right=i==1;
+            if(pager(true,right).contains(p)||pager(false,right).contains(p)){
+                if(!working())changePage(w,right,pager(true,right).contains(p)?1:-1);
+                if(!working())return None;
+            }
+            int index=indexAt(p,right);
+            if(index<0)continue;
+            if(mockups()){
+                int k=tileAt(p,false);
+                if(k<itemCount){gesture=Gesture::Item;drag={0,Item(k),false,false,p};}
+                return None;
+            }
+            auto id=layout(w,right).at(index);
+            if(!id)return None;
+            gesture=Gesture::Item;drag={id,Item::Count,right,false,p};
+            return None;
+        }
+        if(catalog){
+            for(int i=0;i<5;i++)if(quick(i).contains(p)){kitClick(w,e,p,all);return None;}
+            if(searchButton.contains(p))return Search;
+            if(previousList.contains(p)||nextList.contains(p)){
+                int n=int(b.visible.size());
+                if(n)b.key=b.visible[std::clamp(b.first()+(previousList.contains(p)?-b.rows:b.rows),0,((n-1)/b.rows)*b.rows)];
+            }else if(followButton.contains(p))follow(w,true);
+            else if(editButton.contains(p))follow(w,false);
+            else if(includeButton.contains(p)&&!b.key.empty()&&!b.following){
+                b.append(true);workView(w);
+            }else for(int i=0;i<b.rows&&i+b.first()<int(b.visible.size());i++)if(recipeCell(i).contains(p)){
+                b.key=b.visible[i+b.first()];b.status.clear();
+                if(twice)follow(w,true);
+                break;
+            }
+            return None;
+        }
+        if(working()){
+            if(!mockups()&&layout(w).pages()>1&&(workPager(false).contains(p)||workPager(true).contains(p))){
+                changePage(w,false,workPager(true).contains(p)?1:-1);return None;
+            }
+            if(!b.showResult&&!usingTool&&!b.following&&!adjusting)for(int i=0;i<int(work::Op::Guide);i++){
+                if(!operationCell(i).contains(p))continue;
+                b.operation(w,work::Op(i));b.refresh(w);return None;
+            }
+            return workClick(w,e,p,mark);
+        }
+        kitClick(w,e,p,all);
+        return None;
     }
 };
 }

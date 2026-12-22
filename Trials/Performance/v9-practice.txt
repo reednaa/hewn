@@ -1,0 +1,4 @@
+Practice, 6842069 bytes, 31.104 J first swing, 278 chips or torn sprays
+Quarry, 6842069 bytes, 27.482 J first swing, 36 chips or torn sprays
+Shelter, 8797136 bytes, 21.689 J first swing, 203 chips or torn sprays
+Pick, 8477431 bytes, 68.895 J first swing, 426 chips or torn sprays

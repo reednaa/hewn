@@ -1,7 +1,11 @@
 #include "Session.hpp"
 using namespace sw;
 
-@interface IslandView: MTKView <MTKViewDelegate,NSWindowDelegate>
+static bool bundledGame(){
+    return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"game.hewn.prototype"];
+}
+
+@interface IslandView: MTKView <MTKViewDelegate,NSWindowDelegate,NSMenuItemValidation,NSMenuDelegate>
 - (instancetype)initWithGame:(Session*)game;
 - (void)installMenus:(NSMenu*)bar;
 - (void)updateTitle;
@@ -14,6 +18,7 @@ using namespace sw;
     double last,elapsed;
     Eye beforeTour;
     int frames;
+    std::string tooltip;
     id<MTLCommandBuffer> previous;
     double previousCPU;
 }
@@ -26,9 +31,9 @@ using namespace sw;
     if(self){
         session=game;
         self.colorPixelFormat=Renderer::pixel;
-        self.autoResizeDrawable=NO;
-        self.drawableSize=CGSizeMake(opt.width,opt.height);
-        self.layer.magnificationFilter=kCAFilterLinear;
+        self.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
+        self.autoResizeDrawable=opt.nativeWindow();
+        if(!opt.nativeWindow())self.drawableSize=CGSizeMake(opt.width,opt.height);
         self.preferredFramesPerSecond=60;
         self.delegate=self;
         tour=opt.loop||opt.liveTest;
@@ -40,11 +45,11 @@ using namespace sw;
 - (BOOL)acceptsFirstResponder{return YES;}
 - (void)updateTitle{
     if(session->options.tools){
-        self.window.title=@"Subw   ·   Tools sandbox   /   G mower   /   F shovel";
+        self.window.title=@"Hewn   ·   Tools sandbox   /   G mower   /   F shovel";
         return;
     }
     const auto& mode=playModes[session->slots.mode];
-    self.window.title=[NSString stringWithFormat:@"Subw   ·   %s   /   %s",mode.title,mode.hint];
+    self.window.title=[NSString stringWithFormat:@"Hewn   ·   %s   /   %s",mode.title,mode.hint];
 }
 - (void)installMenus:(NSMenu*)bar{
     if(session->options.liveTest)return;
@@ -59,8 +64,35 @@ using namespace sw;
         item.target=self;
         return item;
     };
+    auto submenu=[](NSMenu* parent,NSString* title){
+        auto item=[parent addItemWithTitle:title action:nil keyEquivalent:@""];
+        item.submenu=[[NSMenu alloc] initWithTitle:title];
+        return item.submenu;
+    };
+    auto view=menu(@"View");
+    view.delegate=self;
+    [view addItemWithTitle:@"Display" action:nil keyEquivalent:@""];
+    [view addItem:NSMenuItem.separatorItem];
+    command(view,@"Larger Interface",@selector(zoomInterface:),@"=").tag=5;
+    command(view,@"Smaller Interface",@selector(zoomInterface:),@"-").tag=-5;
+    command(view,@"Default Interface Size",@selector(zoomInterface:),@"0").tag=0;
+    [view addItem:NSMenuItem.separatorItem];
+    auto resolution=submenu(view,@"World Resolution");
+    for(int value:DisplaySettings::renderScales){
+        NSString* label=value==100?@"Native (100%)":[NSString stringWithFormat:@"%d%%",value];
+        command(resolution,label,@selector(renderScale:),@"").tag=value;
+    }
+    auto aa=submenu(view,@"Anti-Aliasing");
+    for(int i=0;i<int(std::size(aaNames));i++)
+        command(aa,[NSString stringWithUTF8String:aaNames[i]],@selector(setAA:),@"").tag=i;
+    command(view,@"White Contact Estimates",@selector(toggleEstimate:),@"");
+    command(view,@"Reset Display Settings",@selector(resetDisplay:),@"");
+    [view addItem:NSMenuItem.separatorItem];
+    auto full=command(view,@"Enter Full Screen",@selector(fullScreen:),@"f");
+    full.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagControl;
     auto library=menu(@"Recipes");
-    command(library,@"Workshop",@selector(openWorkshop:),@"p");
+    command(library,@"Inventory",@selector(openInventory:),@"i");
+    command(library,@"Recipes and Workshop",@selector(openWorkshop:),@"p");
     command(library,@"Import…",@selector(shareDesign:),@"").tag=0;
     command(library,@"Export Selected…",@selector(shareDesign:),@"").tag=1;
     command(library,@"Export Collection…",@selector(shareDesign:),@"").tag=2;
@@ -80,10 +112,66 @@ using namespace sw;
     [practice addItem:NSMenuItem.separatorItem];
     command(practice,@"Restart Current Practice…",@selector(restartPractice:),@"");
 }
+- (void)menuNeedsUpdate:(NSMenu*)menu{
+    auto size=session->renderer.frame.size;
+    if(!size.width)return;
+    [menu itemAtIndex:0].title=[NSString stringWithFormat:@"Display  %d × %d   ·   Interface  %d%%",
+            size.width,size.height,session->options.display.zoom];
+}
+- (void)fullScreen:(id)sender{[self.window toggleFullScreen:sender];}
+- (void)applyView:(DisplaySettings)settings aa:(int)aa{
+    auto& o=session->options;
+    bool relayout=settings.zoom!=o.display.zoom;
+    if(!session->updateView(aa,settings))return;
+    if(!o.liveTest&&bundledGame()){
+        NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;
+        [defaults setInteger:settings.zoom forKey:@"InterfaceSize"];
+        [defaults setInteger:settings.renderScale forKey:@"WorldResolution"];
+        [defaults setInteger:aa forKey:@"AntiAliasing"];
+    }
+    if(relayout)[self refreshPointer];
+    session->world.actions.flash("World "+std::to_string(settings.renderScale)+"%    /    "+
+        aaNames[aa]+"    /    Interface "+std::to_string(settings.zoom)+"%");
+    last=seconds();
+}
+- (void)adjustZoom:(int)step{
+    auto settings=session->options.display;
+    settings.zoom=step?std::clamp(settings.zoom+step,DisplaySettings::minZoom,DisplaySettings::maxZoom)
+                          :DisplaySettings::defaultZoom;
+    if(settings.zoom!=session->options.display.zoom)[self applyView:settings aa:session->options.aa];
+}
+- (void)zoomInterface:(NSMenuItem*)item{[self adjustZoom:int(item.tag)];}
+- (BOOL)performKeyEquivalent:(NSEvent*)e{
+    // Also support Command-Plus on shifted and keypad layouts.
+    auto flags=e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption);
+    if(e.type==NSEventTypeKeyDown&&flags==NSEventModifierFlagCommand&&[e.characters isEqualToString:@"+"]){
+        [self adjustZoom:5];
+        return YES;
+    }
+    return [super performKeyEquivalent:e];
+}
+- (void)renderScale:(NSMenuItem*)item{
+    auto settings=session->options.display;
+    settings.renderScale=int(item.tag);
+    [self applyView:settings aa:session->options.aa];
+}
+- (void)setAA:(NSMenuItem*)item{[self applyView:session->options.display aa:int(item.tag)];}
+- (void)toggleEstimate:(id)sender{
+    auto& w=session->world;
+    w.actions.estimates=!w.actions.estimates;
+    if(session->ui.working())session->ui.bench.refresh(w);
+}
+- (void)resetDisplay:(id)sender{[self applyView:DisplaySettings{} aa:Renderer::MSAA];}
+- (void)openInventory:(id)sender{
+    if(!session->ui.open)[self openPanel:-1 notes:false];
+    session->ui.inventory(session->world);
+}
 - (void)openWorkshop:(id)sender{
-    if(!session->ui.open||session->ui.basket>=0)[self openPanel:-1 notes:false];
     auto& ui=session->ui;
-    ui.bench.show(session->world,ui.carried?ui.selected(session->world):ArtifactRef{});
+    auto& w=session->world;
+    if(!ui.open)[self openPanel:-1 notes:false];
+    if(w.notebook.job.active()||ui.bench.showResult||!ui.bench.draft.steps.empty())ui.workView(w);
+    else ui.library(w);
 }
 - (void)shareDesign:(NSMenuItem*)item{
     using namespace sw::files;
@@ -117,15 +205,16 @@ using namespace sw;
             auto package=lib.subset(exportKeys);
             auto panel=[NSSavePanel savePanel];
             panel.title=@"Export designs with dependencies";
-            panel.nameFieldStringValue=@"Designs.subwrecipes";
+            panel.nameFieldStringValue=@"Designs.hewnrecipes";
             if([panel runModal]!=NSModalResponseOK)return;
             auto path=Path(panel.URL.fileSystemRepresentation);
-            if(std::filesystem::exists(path)&&std::filesystem::exists(session->libraryPath())&&
-                std::filesystem::equivalent(path,session->libraryPath()))throw std::runtime_error("Choose a separate export file");
+            auto library=session->options.forReading(session->libraryPath());
+            if(std::filesystem::exists(path)&&std::filesystem::exists(library)&&
+                std::filesystem::equivalent(path,library))throw std::runtime_error("Choose a separate export file");
             write(path,package);
             b.status="Exported "+std::to_string(package.entries.size())+" designs";
         }
-    }catch(const std::exception& e){b.status=e.what();}
+    }catch(const std::exception& e){b.status=e.what();session->world.actions.flash(b.status);}
     last=seconds();
 }
 - (void)editDesign:(NSInteger)mode{
@@ -165,11 +254,10 @@ using namespace sw;
             role.tolerance=fields[2].floatValue;s.goal=fields[3].floatValue*.001f;
             Book::require(s.valid(1024));b.cursor=s;b.refresh(session->world);return;
         }
-        Design saved=d;
+        Design saved=b.proposal();
         saved.name=str(fields[0].stringValue);saved.collection=str(fields[1].stringValue);
         if(saved.name.empty())throw std::runtime_error("Give the design a name");
         saved.author=str(fields[2].stringValue);saved.description=str(fields[3].stringValue,2048);
-        saved.steps.push_back(b.cursor);
         if(!d.id.empty())saved.parent=d.key();
         if(response==NSAlertFirstButtonReturn){
             saved.id=str([NSUUID UUID].UUIDString);saved.revision=1;
@@ -178,7 +266,7 @@ using namespace sw;
         next.entries.emplace(saved.key(),saved);
         next.validate();
         session->saveLibrary(std::move(next));
-        b.filter.clear();b.key=saved.key();b.list();b.draft=saved;b.draft.steps.pop_back();b.status="Saved to personal library";
+        b.filter.clear();b.key=saved.key();b.list();b.draft=saved;b.cursor=saved.steps.back();b.draft.steps.pop_back();b.recorded=false;b.refresh(session->world);b.status="Saved to personal library";
     }catch(const std::exception& e){b.status=e.what();}
 }
 - (void)workKey:(int)key shift:(bool)shift{
@@ -188,43 +276,28 @@ using namespace sw;
     auto& w=session->world;
     auto& s=b.cursor;
     int d=shift?-1:1;
-    if(key!=12&&key!=14&&key!=1)b.showResult=false;
     try{
+        if(key==35){ui.inventory(w);return;}
+        if(key==126||key==125){ui.library(w);b.browse(key==126?-1:1);return;}
+        if(key==3){ui.library(w);[self editDesign:0];return;}
+        if(key==37||key==2||(ui.catalog&&key==36)){ui.follow(w,key!=2);return;}
+        if(key==7){ui.newWork(w);return;}
+        if(ui.catalog)ui.workView(w);
         switch(key){
-            case 35:ui.bench.open=false;return;
-            case 126:case 125:b.browse(key==126?-1:1);break;
             case 33:case 30:b.select(w,shift,key==33?-1:1);break;
-            case 3:[self editDesign:0];break;
-            case 1:[self editDesign:1];break;
-            case 8:[self editDesign:(shift?3:2)];break;
-            case 37:b.edit(w,true);break;
-            case 2:b.edit(w,false);break;
+            case 1:
+                if(b.showResult){b.learn(w,session->player);b.refresh(w);if(b.showResult)return;}
+                [self editDesign:1];return;
+            case 8:[self editDesign:(shift?3:2)];return;
             case 40:b.learn(w,session->player);break;
-            case 0:b.append(false);break;
-            case 34:b.append(true);break;
-            case 51:if(!b.draft.steps.empty()){s=b.draft.steps.back();b.draft.steps.pop_back();}break;
-            case 45:case 46:b.placeholder(key==46,d);break;
-            case 31:{
-                s.op=Op((int(s.op)+d+int(Op::Guide))%int(Op::Guide));s.at={};s.angles={};
-                if(s.op==Op::Scrape||s.op==Op::Grind){s.at=Y*.45f;s.angles.z=.29f;}
-                if(s.op==Op::Bind)s.at=Y*.27f;
-                if(s.op==Op::Weave)s.at=X*.32f;
-                if(s.op==Op::String||s.op==Op::Weave){s.target={Item::Stick};s.tool={Item::Stick};b.a=b.b=0;}
-                break;
-            }
-            case 15:s.angles.z+=d*sw::pi/24;break;
-            case 17:s.angles.x+=d*sw::pi/24;break;
-            case 16:s.angles.y+=d*sw::pi/24;break;
+            case 0:case 34:if(!b.following)b.append(key==34);break;
+            case 51:ui.undo(w);break;
+            case 45:case 46:if(!b.following&&!b.grouped()){b.showResult=false;b.placeholder(key==46,d);}break;
+            case 31:b.operation(w,Op((int(s.op)+d+int(Op::Guide))%int(Op::Guide)));ui.usingTool=false;break;
+            case 15:case 17:case 16:ui.adjust(key==15?3:key==17?1:2,d);break;
             case 123:case 124:s.at.z+=(key==123?-1:1)*(shift?.1f:.006f);break;
-            case 24:case 27:
-                if(s.op==Op::Weave){s.strands=std::clamp(s.strands+(key==24?1:-1),2,40);break;}
-                s.effort=std::clamp(s.effort+(key==24?1:-1)*(shift?5.f:1.f),1.f,50.f);break;
-            case 9:{
-                auto& role=shift?s.tool:s.target;
-                role.from=role.from<0?int(b.draft.steps.size())-1:-1;
-                if(role.from>=0)(shift?b.b:b.a)=0;
-                break;
-            }
+            case 24:case 27:ui.adjust(0,(key==24?1:-1)*(shift&&s.op!=Op::Weave?5:1));break;
+            case 9:ui.link(shift);break;
             case 38:s.side=1-s.side;break;
             case 12:b.motion=1+(b.motion%5);break;
             case 14:{
@@ -232,42 +305,27 @@ using namespace sw;
                 if(obj&&w.actions.useObject(w,obj,Motion(b.motion),nearest(*obj,s.grip))){[self closePanel];return;}
                 b.status="Choose an object you can hold";break;
             }
-            case 36:case 49:b.apply(w,session->player,shift);break;
-            case 7:
-                b.draft={};b.following=false;w.notebook.job={};b.cursor={};
-                b.a=b.b=0;b.show(w);
-                b.status="New draft / physical changes kept";break;
+            case 36:case 49:ui.apply(w,session->player,shift);return;
         }
         b.refresh(w);
     }catch(const std::exception& e){b.status=e.what();}
 }
-- (void)workClick:(NSEvent*)event{
-    auto& b=session->ui.bench;
-    auto p=[self panelPoint:event];
-    bool shift=event.modifierFlags&NSEventModifierFlagShift;
-    if(Interface::closeButton.contains(p)){[self closePanel];return;}
-    if(p.x<380){
-        int i=b.first()+int(floorf((p.y-190)/37));
-        if(p.y<185)[self editDesign:0];
-        else if(p.y>=586)[self workKey:p.x<250?37:2 shift:false];
-        else if(i>=0&&i<int(b.visible.size())&&p.y<523){
-            b.key=b.visible[i];if(event.clickCount>=2)[self workKey:37 shift:false];
-        }
-    }else if(p.x>897){
-        if(p.y<228)[self workKey:31 shift:shift];
-        else if(p.y<320)b.select(session->world,false,shift?-1:1);
-        else if(p.y<400)b.select(session->world,true,shift?-1:1);
-        else if(p.y<434)[self editDesign:(shift?3:2)];
-        else if(p.y<454)[self workKey:9 shift:shift];
-        else if(p.y<481)[self workKey:38 shift:false];
-        else if(p.y<527)[self workKey:12 shift:false];
-        else if(p.y<579)[self workKey:14 shift:false];
-        else{auto menu=[NSApp.mainMenu itemWithTitle:@"Recipes"].submenu;[NSMenu popUpContextMenu:menu withEvent:event forView:self];}
-    }else if(p.y>590)[self workKey:p.x<540?1:p.x<705?40:36 shift:false];
-    else if(p.y>=b.y&&p.y<b.y+b.height)b.point(session->world,p,keys[5]||shift);
-    b.refresh(session->world);
-}
 - (BOOL)validateMenuItem:(NSMenuItem*)item{
+    auto& opt=session->options;
+    if(item.action==@selector(renderScale:)||item.action==@selector(setAA:)){
+        int active=item.action==@selector(renderScale:)?opt.display.renderScale:opt.aa;
+        item.state=item.tag==active?NSControlStateValueOn:NSControlStateValueOff;
+        return YES;
+    }
+    if(item.action==@selector(toggleEstimate:)){item.state=session->world.actions.estimates?NSControlStateValueOn:NSControlStateValueOff;return YES;}
+    if(item.action==@selector(zoomInterface:)){
+        if(item.tag==0)return opt.display.zoom!=DisplaySettings::defaultZoom;
+        return item.tag>0?opt.display.zoom<DisplaySettings::maxZoom:opt.display.zoom>DisplaySettings::minZoom;
+    }
+    if(item.action==@selector(fullScreen:)){
+        item.title=self.window.styleMask&NSWindowStyleMaskFullScreen?@"Exit Full Screen":@"Enter Full Screen";
+        return YES;
+    }
     if(item.action==@selector(switchPractice:)){
         bool active=item.tag==session->slots.mode;
         item.state=active?NSControlStateValueOn:NSControlStateValueOff;
@@ -341,7 +399,7 @@ using namespace sw;
     }
 }
 - (void)windowDidResignKey:(NSNotification*)n{
-    resumeLock=false;[self setLocked:NO];keys.fill(false);
+    session->ui.cancel();resumeLock=false;[self setLocked:NO];keys.fill(false);
 }
 - (void)windowWillClose:(NSNotification*)n{[self setLocked:NO];[NSApp terminate:nil];}
 - (void)stopTour{
@@ -351,14 +409,23 @@ using namespace sw;
         session->walker={};
     }
 }
-- (V2)panelPoint:(NSEvent*)event{
-    auto p=[self convertPoint:event.locationInWindow fromView:nil];
+- (V2)pointInInterface:(NSPoint)location{
+    auto p=[self convertPoint:location fromView:nil];
     auto s=self.bounds.size;
-    return Interface::logical(V2{float(p.x),float(self.flipped?p.y:s.height-p.y)},V2{float(s.width),float(s.height)});
+    if(s.width<=0||s.height<=0)return V2{-1,-1};
+    return session->renderer.hud.viewport.fromView(
+        {float(p.x),float(self.flipped?p.y:s.height-p.y)},{float(s.width),float(s.height)});
+}
+- (V2)panelPoint:(NSEvent*)event{return [self pointInInterface:event.locationInWindow];}
+- (void)refreshPointer{
+    // A drag started under the old layout could now be over a different
+    // slot. Leave the object in place and refresh hover at the real cursor.
+    session->ui.cancel();
+    if(!locked)session->ui.pointer=[self pointInInterface:self.window.mouseLocationOutsideOfEventStream];
 }
 - (void)closePanel{
     session->ui.close();keys.fill(false);
-    [self setLocked:resumeLock];
+    [self setLocked:resumeLock||session->world.housing.active];
 }
 - (void)openPanel:(int)basket notes:(bool)notes{
     [self stopTour];
@@ -369,22 +436,43 @@ using namespace sw;
     ui.hidden=false;
     ui.show(session->world,basket);
     ui.open=!notes;ui.notes=notes;
+    [self refreshPointer];
 }
 - (void)pressPanel:(NSEvent*)event alternate:(bool)alternate{
     auto& ui=session->ui;
-    if(ui.bench.open){if(!alternate)[self workClick:event];return;}
+    auto p=[self panelPoint:event];
     if(ui.notes){
-        if(ui.closeButton.contains([self panelPoint:event])||ui.craftButton.contains([self panelPoint:event]))[self closePanel];
+        if(ui.closeButton.contains(p)||ui.craftButton.contains(p))[self closePanel];
         return;
     }
-    ui.click(session->world,session->player,[self panelPoint:event],event.clickCount==2,alternate,
-             event.modifierFlags&NSEventModifierFlagShift);
+    bool shift=event.modifierFlags&NSEventModifierFlagShift;
+    try{
+        auto action=ui.press(session->world,session->player,p,event.clickCount==2,alternate,shift,keys[5]||shift);
+        switch(action){
+            case PanelAction::Search:[self editDesign:0];break;
+            case PanelAction::Save:[self editDesign:1];break;
+            case PanelAction::Size:[self editDesign:2];break;
+            case PanelAction::ToolSize:[self editDesign:3];break;
+            case PanelAction::Share:{
+                auto menu=[NSApp.mainMenu itemWithTitle:@"Recipes"].submenu;
+                [NSMenu popUpContextMenu:menu withEvent:event forView:self];break;
+            }
+            default:break;
+        }
+    }catch(const std::exception& error){session->world.actions.flash(error.what());}
     if(!ui.open)[self closePanel];
 }
 - (void)mouseDown:(NSEvent*)event{
     if(session->options.liveTest)return;
     if(session->ui.open||session->ui.notes){[self pressPanel:event alternate:false];return;}
-    if(!locked){[self stopTour];[self setLocked:YES];return;}
+    if(!locked){
+        auto p=[self panelPoint:event];
+        if(!session->ui.hidden&&!tour){
+            if(Interface::kitEntry.contains(p)){[self openInventory:nil];return;}
+            if(Interface::workEntry.contains(p)){[self openWorkshop:nil];return;}
+        }
+        [self stopTour];[self setLocked:YES];return;
+    }
     auto& w=session->world;
     auto& eye=session->player;
     if(!w.housing.active&&!validItem(w.actions.held)&&!w.tool.equipped&&!w.meadow.mower.equipped){
@@ -394,6 +482,13 @@ using namespace sw;
     w.actions.use(w,eye);
 }
 - (void)mouseUp:(NSEvent*)event{
+    auto& ui=session->ui;
+    if(ui.open){
+        ui.release(session->world,session->player,[self panelPoint:event],event.clickCount==2,
+                   event.modifierFlags&NSEventModifierFlagShift);
+        if(!ui.open)[self closePanel];
+        return;
+    }
     if(locked&&!session->ui.open&&!session->ui.notes)
         session->world.actions.releaseUse(session->world,session->player);
 }
@@ -404,45 +499,39 @@ using namespace sw;
     auto& w=session->world;
     if(w.housing.active){w.actions.buildMode(w);return;}
     if(w.actions.drawingTool()){w.actions.release();return;}
+    if(w.actions.striking()){[self openInventory:nil];return;}
+    if(!validItem(w.actions.held)&&!w.tool.equipped&&!w.meadow.mower.equipped){
+        [self openInventory:nil];return;
+    }
     if(w.tool.equipped){
         w.tool.tipping=true;
         w.tool.fling=event.modifierFlags&NSEventModifierFlagShift;
     }
 }
-- (void)rightMouseUp:(NSEvent*)event{session->world.tool.tipping=false;}
+- (void)rightMouseUp:(NSEvent*)event{session->ui.cancel();session->world.tool.tipping=false;}
 - (void)mouseMoved:(NSEvent*)e{
-    if(session->ui.open||session->ui.notes){session->ui.pointer=[self panelPoint:e];return;}
-    if(!locked)return;
+    if(!locked){session->ui.pointer=[self panelPoint:e];return;}
     session->player.yaw+=float(e.deltaX)*.0025f;
     session->player.pitch=std::clamp(session->player.pitch-float(e.deltaY)*.0025f,-1.54f,1.54f);
 }
 - (void)mouseDragged:(NSEvent*)e{
     auto& ui=session->ui;
-    if(ui.bench.open){
-        auto& b=ui.bench;
-        b.point(session->world,[self panelPoint:e],keys[5]||(e.modifierFlags&NSEventModifierFlagShift));
-        b.refresh(session->world);return;
-    }
-    if(ui.open&&ui.carried&&ui.basket<0&&ui.pointer.x>550.f){ui.rotate(float(e.deltaX)*.016f);return;}
-    [self mouseMoved:e];
+    if(!ui.open){[self mouseMoved:e];return;}
+    auto p=[self panelPoint:e];
+    ui.move(session->world,p,p-ui.pointer,keys[5]||(e.modifierFlags&NSEventModifierFlagShift));
 }
 - (void)scrollWheel:(NSEvent*)e{
     auto& ui=session->ui;
-    if(ui.bench.open){
-        auto& b=ui.bench;
-        if([self panelPoint:e].x<380)b.browse(e.scrollingDeltaY>0?-1:1);
-        else b.zoom=std::clamp(b.zoom*expf(.02f*float(e.scrollingDeltaY)),.35f,6.f);
-        b.refresh(session->world);return;
+    if(ui.open){ui.scroll(session->world,[self panelPoint:e],float(e.scrollingDeltaY));return;}
+    auto& w=session->world;
+    if(locked&&w.actions.striking()&&!w.housing.active){
+        if(e.phase==NSEventPhaseBegan||(!e.hasPreciseScrollingDeltas&&e.scrollingDeltaY!=0))w.actions.turnFace(w,e.scrollingDeltaY>0?1:-1);
+        return;
     }
     auto& h=session->world.housing;
-    if(h.active&&h.freeBuild){h.reach=std::clamp(h.reach+.018f*float(e.scrollingDeltaY),.55f,3.2f);return;}
-    if(ui.open&&ui.carried&&ui.basket<0)ui.rotate(float(e.scrollingDeltaY)*.031f);
+    if(h.active&&h.freeBuild)h.reach=std::clamp(h.reach+.018f*float(e.scrollingDeltaY),.55f,3.2f);
 }
-- (void)rightMouseDragged:(NSEvent*)e{
-    auto& b=session->ui.bench;
-    if(b.open){b.orbit+=V3{float(e.deltaY),float(e.deltaX),0}*.013f;b.refresh(session->world);return;}
-    [self mouseMoved:e];
-}
+- (void)rightMouseDragged:(NSEvent*)e{[self mouseDragged:e];}
 - (void)keyDown:(NSEvent*)e{
     if(session->options.liveTest)return;
     auto& game=*session;
@@ -469,11 +558,11 @@ using namespace sw;
         if(key==53||key==48||key==34||key==4){[self closePanel];return;}
         if(ui.notes)return;
         switch(key){
-            case 123:case 0:ui.navigate(-1,0);break;
-            case 124:case 2:ui.navigate(1,0);break;
-            case 125:case 1:ui.navigate(0,1);break;
-            case 126:case 13:ui.navigate(0,-1);break;
-            case 12:if(!e.isARepeat)ui.toggleSide();break;
+            case 123:case 0:ui.navigate(w,-1,0);break;
+            case 124:case 2:ui.navigate(w,1,0);break;
+            case 125:case 1:ui.navigate(w,0,1);break;
+            case 126:case 13:ui.navigate(w,0,-1);break;
+            case 12:if(!e.isARepeat){if(ui.storing())ui.toggleSide(w);else ui.library(w);}break;
             case 33:case 30:if(!e.isARepeat)ui.cycleObject(w,key==33?-1:1);break;
             case 15:ui.rotate(shift?-.48f:.48f);break;
             case 51:ui.back();break;
@@ -507,7 +596,7 @@ using namespace sw;
     if(key==38){ui.hidden=!ui.hidden;return;}
     if(key==37){game.renderer.look=(game.renderer.look+1)%4;return;}
     if(key==9){game.renderer.inspect=(game.renderer.inspect+1)%4;return;}
-    if(key==40){game.changeAA();last=seconds();return;}
+    if(key==40){[self applyView:game.options.display aa:(game.options.aa+1)%int(std::size(aaNames))];return;}
     [self stopTour];
     if(key==26||key==28||key==25||key==101){
         a.release();keys.fill(false);
@@ -518,9 +607,19 @@ using namespace sw;
         return;
     }
     if(key==96){game.save();return;}
+    if(w.arm.active&&!w.housing.active&&(key==15||key==33||key==30)){
+        if(shift&&key==15){[self restartPractice:nil];return;}
+        if(key==15){
+            if(w.arm.inspecting||w.arm.turn>0)a.flash("Q   Return the arm to rest first");
+            else if(a.striking())a.flash("Equip the bow to try a shot");
+            else if(a.bow.incoming(w))a.sound(Cue::Twang);
+            else a.flash(a.bow.drawing||w.arm.reach>0?"Lower the bow first":"Need a bow and an arrow");
+        }else w.arm.lane=(w.arm.lane+(key==33?-1:1)+Forearm::laneCount)%Forearm::laneCount;
+        return;
+    }
     if(key<256)keys[key]=true;
     switch(key){
-        case 18:case 19:case 20:case 21:case 23:a.equip(w,belt[key==23?4:key-18]);break;
+        case 18:case 19:case 20:case 21:case 23:ui.quickUse(w,key==23?4:key-18);break;
         case 14:{
             if(w.housing.active)break;
             if(shift){a.recoverChip(w,eye);break;}
@@ -529,12 +628,27 @@ using namespace sw;
             else a.interact(w,eye);
             break;
         }
-        case 11:a.buildMode(w);w.housing.freeBuild=w.housing.active;break;
-        case 12:if(w.housing.active)w.housing.cycle();break;
+        case 11:a.buildMode(w);w.housing.freeBuild=w.housing.active&&!shift;break;
+        case 45:
+            if(ui.survival){
+                if(shift)ui.homeHints=!ui.homeHints;
+                else if(w.housing.survey)w.housing.toggle();
+                else{
+                    ui.homeHints=true;
+                    w.home.work(w,eye);
+                    if(w.housing.survey)[self setLocked:YES];
+                }
+            }
+            break;
+        case 12:
+            if(w.housing.active)w.housing.cycle();
+            else if(w.arm.active&&!a.bow.drawing&&!a.striking())w.arm.inspecting=!w.arm.inspecting;
+            break;
         case 15:if(w.housing.active)w.housing.rotate();break;
         case 7:
             if(w.housing.active)a.build(w,eye,true);
             else if(w.survival.inv.hauled())a.setDown(w,eye);
+            else if(w.home.aimed(w,eye))w.home.packUp(w,eye);
             else if(w.storage.target(w,eye)>=0){
                 if(w.storage.dismantle(w,eye,w.survival.inv))a.sound(Cue::Knock);
                 a.flash(w.storage.feedback);
@@ -543,7 +657,7 @@ using namespace sw;
         case 8:
             if(!w.housing.active){
                 [self openWorkshop:nil];
-                ui.bench.guide(w,"basket");
+                ui.bench.guide(w,"basket");ui.workView(w);
             }
             break;
         case 49:
@@ -605,8 +719,22 @@ using namespace sw;
         }
         auto drawable=view.currentDrawable;
         if(!drawable)return;
+        int width=int(drawable.texture.width),height=int(drawable.texture.height);
+        auto& size=game.renderer.frame.size;
+        if(size.width!=width||size.height!=height){
+            if(!game.display(width,height))return;
+            [self refreshPointer];
+        }
         ui.locked=locked||opt.liveTest;
-        auto cmd=game.renderer.render(world,eye,game.time,drawable.texture,tour&&!opt.hud?nullptr:&ui);
+        auto overlay=tour&&!opt.hud?nullptr:&ui;
+        auto cmd=game.renderer.render(world,eye,game.time,drawable.texture,overlay);
+        const auto& hint=game.renderer.hud.fullLabel;
+        if(!overlay||ui.hidden){
+            if(!tooltip.empty()){tooltip.clear();self.toolTip=nil;}
+        }else if(tooltip!=hint){
+            tooltip=hint;
+            self.toolTip=hint.empty()?nil:[NSString stringWithUTF8String:hint.c_str()];
+        }
         [cmd presentDrawable:drawable];
         [cmd commit];
         double cpu=(seconds()-begin)*1000;
@@ -640,7 +768,7 @@ static void play(Session& game){
     NSMenuItem* root=[NSMenuItem new];
     [bar addItem:root];
     NSMenu* menu=[NSMenu new];
-    [menu addItemWithTitle:@"Quit Subw" action:@selector(terminate:) keyEquivalent:@"q"];
+    [menu addItemWithTitle:@"Quit Hewn" action:@selector(terminate:) keyEquivalent:@"q"];
     root.submenu=menu;
     auto view=[[IslandView alloc] initWithGame:&game];
     [view installMenus:bar];
@@ -651,7 +779,11 @@ static void play(Session& game){
     window.releasedWhenClosed=NO;
     window.contentView=view;
     [view updateTitle];
-    window.contentAspectRatio=view.frame.size;
+    if(game.options.nativeWindow()){
+        auto available=NSScreen.mainScreen.visibleFrame.size;
+        window.contentMinSize=NSMakeSize(MIN(1010.,available.width*.88),MIN(600.,available.height*.86));
+        window.collectionBehavior=NSWindowCollectionBehaviorFullScreenPrimary;
+    }else window.contentAspectRatio=view.frame.size;
     window.delegate=view;
     window.acceptsMouseMovedEvents=YES;
     [window center];
@@ -666,10 +798,27 @@ int main(int argc,char** argv){
     @autoreleasepool {
         try {
             Options opt(argc,argv);
-            if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"game.subw.prototype"]&&opt.saveRoot=="Saves"){
+            if(bundledGame()){
                 NSURL *support=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
                     inDomains:NSUserDomainMask].firstObject;
-                if(support)opt.saveRoot=std::filesystem::path(support.fileSystemRepresentation)/"Subw"/"Saves";
+                if(support){
+                    auto base=std::filesystem::path(support.fileSystemRepresentation);
+                    if(opt.saveRoot=="Saves")opt.saveRoot=base/"Hewn"/"Saves";
+                    if(opt.saveRoot.parent_path()==base/"Hewn")
+                        opt.previousSaveRoot=base/"Subw"/opt.saveRoot.filename();
+                }
+            }
+            if(opt.nativeWindow()&&!opt.liveTest&&bundledGame()){
+                NSUserDefaults* defaults=NSUserDefaults.standardUserDefaults;
+                [defaults addSuiteNamed:@"game.subw.prototype"];
+                NSInteger zoom=[defaults integerForKey:@"InterfaceSize"];
+                NSInteger scale=[defaults integerForKey:@"WorldResolution"];
+                NSInteger aa=[defaults integerForKey:@"AntiAliasing"];
+                if(!opt.explicitZoom&&zoom>=DisplaySettings::minZoom&&zoom<=DisplaySettings::maxZoom)
+                    opt.display.zoom=int(zoom);
+                if(!opt.explicitScale)for(int q:DisplaySettings::renderScales)if(q==scale)opt.display.renderScale=q;
+                if(!opt.explicitAA&&[defaults objectForKey:@"AntiAliasing"]&&aa>=0&&aa<NSInteger(std::size(aaNames)))
+                    opt.aa=int(aa);
             }
             Session game(opt);
             if(opt.window())play(game);else game.capture();

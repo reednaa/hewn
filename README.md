@@ -1,30 +1,78 @@
-# Subw
+# Hewn
 
-A first-person survival prototype for Apple Silicon. The ordinary start puts you in a wild cove with empty hands. Explore the river and tarn too. The near-term goal is to gather, make tools and put a roof over your head while keeping every particular component identifiable.
+A first-person survival prototype for Apple Silicon. Start empty-handed in a wild cove, knap a stone, bind it to a branch and build a home. The pieces keep their shape and history as you work them.
 
-[Watch grass and leaves in motion](Output/Field/Growth.mp4) · [Step through the simulation](Output/Field/Growth.html) · [Cove](Output/Field/Meadow.png) · [Low pine](Output/Field/LowPine.png) · [Autumn river](Output/Field/Amber.png) · [Tarn](Output/Field/Dusk.png)
+[**Download Hewn for macOS**](https://github.com/reednaa/hewn/releases/latest/download/Hewn.app.zip) · [Release notes and checksum](https://github.com/reednaa/hewn/releases/latest) · [Build from source](#build-and-inspect)
 
-[Watch the 43-second contact study](Output/Field/Contact.mp4) · [Compare the fresh and chipped axe](Output/Field/Flint.mp4) · [Scrub the soil impact](Output/Field/Ground.html) · [Inspect the shelter](Output/Field/Shelter.png) · [See a cut section in a footing](Output/Field/Timber.png)
+![Pines and wildflowers overlooking the sea arch](Output/Field/Meadow.png)
+
+[Low pine](Output/Field/LowPine.png) · [Autumn river](Output/Field/Amber.png) · [Tarn](Output/Field/Dusk.png) · [Replay a soil impact](Output/Field/Ground.html) · [Inspect the shelter](Output/Field/Shelter.png) · [See a cut section in a footing](Output/Field/Timber.png)
+
+[Try the crafting study](Trials/Crafting/index.html) in a browser. Open the HTML file locally and drag one stone onto the other, or tap each stone in turn. This standalone prototype uses simplified material rules and its own journal files. It leaves game saves untouched.
 
 ## Play
 
-Double-click [Subw.app](Output/Subw.app) in Finder on an Apple Silicon Mac running macOS 14 or later. You can also unpack [Subw.app.zip](Output/Subw.app.zip) and move the app anywhere. The app is signed locally and includes its shaders and practice starts. The [complete grass and leaf kit](Output/Subw-Field-11.zip) adds the film, an offline frame viewer, stills and an example recipe file. Unpack it and open `Field/Growth.html` in a browser to step through a cut.
+On an Apple Silicon Mac running macOS 14 or later, unzip `Hewn.app.zip` and open `Hewn.app` in Finder. The app includes its shaders and practice starts. The release uses an ad hoc signature and has not been notarized by Apple.
 
-You start empty-handed in the cove. **Click** to capture the mouse and use **WASD** to move. Press **E** to gather, **I** for inventory, **P** for the [workshop](Output/Field/Workshop.png), **B** for free building and **H** for field notes. Press **Esc** to release the pointer and use the menu bar.
+You start empty-handed in the cove. Click the landscape to look around and use **WASD** to move. Look at a branch, stone or flax and click with empty hands to gather it. **E** works too. With empty hands, **right-click** to open the [inventory](Output/Display/Inventory.png). You can also click **Inventory** or **Recipes** at the bottom of the screen when the pointer is free. **Esc** releases it.
+
+### Build your first home
+
+[See the finished cove home](Output/Home/Home.png)
+
+1. Look down along the path. Gather the fallen sticks and blue flax with **E**. Those two pickups are enough to start. The gold dot points to a useful find.
+2. Press **N** and look over a clearing. **Q** searches nearby if the ground is blocked, **R** turns the plan and right-click cancels. Click to set a wind spindle beside the future doorway. It uses three sticks and four flax stems. Up to four more stems go onto the spindle.
+3. Gather loose stones and fallen poles. The first footings take four stones and two poles. Press **N** away from home to find the spindle. Press **N** beside it to deliver what you have. The site keeps partial deliveries and fits each part when ready. The counts include both what you carry and what you’ve delivered.
+4. Watch the spindle twist pairs of flax into cord while you work. Deliveries set aside the raw flax needed for the current part and feed spare pairs to the spindle. Once the gate and back wall are up, fit the roof and finish both sides. Open the gate with **E**, step inside and close it for shelter.
+
+With empty hands, aim at the spindle and press **E** to take finished cord for other projects, even while building. If the spindle has no finished cord, **E** loads flax instead. It takes up to four pairs at a time and works while you’re playing in that landscape. **N** also operates the spindle once the house is complete.
+
+**Shift+N** toggles the guide. With no timber in tow, aim at the spindle and press **X** to dismantle it. The loose materials stay on the ground and the house stays up. You can have one spindle per landscape. **Shift+B** opens the house builder for repairs, changes, extra brush or another house. **B** keeps free placement.
+
+### Try drag-and-drop immediately
+
+Choose **Practice → Inventory and Crafting**. The practice gathers sticks, stones and fibres in its own copy of the cove and [opens the pack](Output/Display/Practice.png). Drag an object to an empty cell or swap two pieces. You can turn the selected piece by dragging its large preview.
+
+1. Click **Recipes → Knap stone → Start recipe**. Pick two stones and click **Strike**.
+2. Choose **Next / Cord** and click **Twist**. Choose **Next / Axe**.
+3. Drag the branch and worked stone you want into the matching slots. Click **Make Axe** and **View in inventory**. Drag the axe to a quick slot, then click the slot to equip it.
+
+**Practice → Return to Survival** takes you back to your original landscape and pack. The two worlds have separate save files.
+
+### Adjust the display
+
+The window renders at the display’s native pixel density with 4× MSAA and a 110% interface. Resize the window freely or press **⌃⌘F** for full screen. Compare [the previous and current picture](Output/Display/BeforeAfter.png) or inspect the [cove](Output/Display/Cove.png) and [workshop](Output/Display/Workshop.png) at full resolution.
+
+- Hover over a shortened label to read its full text. Press **⌘+** or **⌘=** to enlarge the interface, **⌘−** to shrink it, and **⌘0** to return to 110%.
+- If movement feels slow on a large display, choose **View → World Resolution → 85%** or **70%**. Text, controls and item previews keep their native resolution.
+- **View → Anti-Aliasing** changes edge smoothing. Ultra is expensive at full screen. The app remembers your choices. **View → Reset Display Settings** restores the defaults.
+
+### Arrange your gear
+
+Use **I** or **Tab** for inventory. **P** opens recipes or returns to an active project. With the pointer free, click the **Inventory**, **Recipes** and **Workbench** tabs to switch views.
+
+- Drag a piece to an empty slot or onto another piece to swap them. Scroll over the grid or use the page arrows for more room. Each page holds 20 objects. Weight limits how much you can carry.
+- Click an object to inspect it. Drag the large model to turn it. Click a component to see where it came from and **Back** to return. **Unlash** recovers the parts of a joint.
+- Drag items onto quick slots **2–5**. Click a slot to equip that exact piece, or right-click to restore the default. Slot **1** frees your hands.
+- Drag an item onto **Work on**, **Equip**, **Place in world**, **Drop** or **Throw**. You can also select an object and click the action. **Drop** leaves it loose in front of you. **Place in world** opens a building preview. Aim, scroll for reach, then click to fit it or right-click to cancel.
+- Open a [basket](Output/Display/Storage.png) with an empty-handed click or **E**. Drag a piece to an empty slot on the opposite side, double-click it, or use **Store matching items** or **Take matching items**. The weight bars show how much room each side has.
+
+Your landscape save keeps pack positions, basket positions and quick slots. This build opens earlier version 12 saves and assigns initial slots to those items. Older builds cannot read the extra layout data after you save again.
 
 ### Try a tool immediately
 
-Choose a scene from the **Practice** menu. Click once in the window to capture the mouse, then click again to swing.
+Choose a scene from the **Practice** menu. In tool practices, click once in the landscape to capture the mouse, then click again to swing.
 
 | Practice menu | What to try |
 | --- | --- |
+| Inventory and Crafting | Open the pack with gathered materials and make your first axe. |
 | Fell a Pine | Strike the trunk with the axe, then move around it to reach the remaining wood. |
 | Chip a Boulder | Hold **Control** for a moment to crouch, then swing the axe at the rock. |
 | Cut Wood with a Pick | See how the point cuts into a pine. |
 | Break a Shelter Post | Strike the near corner post and step away from the frame. |
 | Brush a Low Pine | Walk into the leaves, back away, then click to cut through the moving bough. |
 | Cut Meadow Grass | Hold **Control** to crouch, swing low, then walk through the loose clippings. |
-| Mower Sandbox | Click or press **Space** to power the blades. Walk with **W**. Use **[** to lower the blade and **]** to raise it. |
+| Mower Sandbox | Click or press **Space** to power the blades. Walk with **W**. Use **J** to lower the blade and **K** to raise it. |
 
 Use **Practice → Restart Current Practice** for a fresh attempt or **Practice → Return to Survival** to pick up where you left off. Each practice keeps its own progress and saves. Powered equipment stays in the sandbox.
 
@@ -38,52 +86,58 @@ Press **8** to visit the autumn river. Look down as you walk through the fallen 
 
 Hold **Shift** to run, **Control** to crouch and press **Space** to jump. Press **7**, **8** or **9** to switch landscapes. Switching keeps the previous landscape in memory until you quit.
 
-**Save before quitting.** Use **⌘S** to save the current landscape. To restore it, select the same mode and landscape and press **⌘O**. The function keys **F5** and **F9** also save and load. World saves go in `~/Library/Application Support/Subw/Saves/v12`. The personal recipe library lives alongside that folder in `Saves/Library.subwrecipes`. The command-line build uses `Saves` in its working directory unless you pass `--save-dir`.
+**Save before quitting.** Use **⌘S** to save the current landscape. To restore it, select the same mode and landscape and press **⌘O**. The function keys **F5** and **F9** also save and load. World saves go in `~/Library/Application Support/Hewn/Saves/v12`. The personal recipe library lives alongside that folder in `Saves/Library.hewnrecipes`. The command-line build uses `Saves` in its working directory unless you pass `--save-dir`.
 
-The earlier [Field Study 09 kit](Output/Subw-Field-09.zip) includes the film, interactive replay and four optional command launchers. Keep those launchers beside their matching app and Field directory. The [0.9.1 game checks](Trials/Performance/player-091.txt) cover the practice menu. Current workshop tests cover [material work and free construction](Tests/Workshop.cpp) and [library sharing](Tests/Recipes.mm). See the [contact study](Trials/Contact/README.md) for CPU timings.
+Hewn checks for earlier saves and recipe books when no new copy exists. Saving writes a new `.hewn` landscape or `.hewnrecipes` library and leaves the original in place.
+
+The [contact study](Trials/Contact/README.md) explains how to generate the practice starts for the four optional command launchers. Keep those launchers beside their matching app and Field directory. The [0.9.1 game checks](Trials/Performance/player-091.txt) cover the practice menu. Current workshop tests cover [dragging and item selection](Tests/Panels.cpp), [material work and free construction](Tests/Workshop.cpp) and [library sharing](Tests/Recipes.mm).
 
 ## From two stones to a sharpened stick
 
-1. Gather fallen sticks, stones and flax with **E**. Press **P**. Choose **Knap stone** with the arrow keys or click its name. Press **L** to follow it. The gold line shows the cut. Drag over the stone to change it, or try the suggested angle first. Press **Enter** to strike.
-2. Inspect both pieces with **[ ]**. Each is still stone. Whether it can scrape wood depends on the edge left by the break. A light blow might only start a crack. Strike again in the same place to extend it. **Shift+E** picks up a settled chip from a world impact.
-3. Choose **Sharpened stake** and press **L**. Watch the tip measurement while you press **Enter** for each pass. **Shift+Enter** repeats consecutive scrapes or grinds on the same piece with the same tool. It stops for a missed cut, an incomplete step, a change of tool or after 32 passes.
-4. With the finished stick selected, press **K** to capture its history and **S** to save the design. That history can include how you made the edge. Choose **Thrust** with **Q**, mark a grip near the base with **Shift+click**, then press **E** to equip. Click in the world to use it.
+1. Gather two stones and a stick. Open [Recipes](Output/Display/Recipes.png), choose **Knap stone** and click **Start recipe**. The [workbench](Output/Display/Workshop.png) fills the two slots with suitable pieces. Drag a different stone into a slot to replace it. You can also click the stone, then click the slot.
+2. Follow the gold line. Click **Strike** to try the suggested cut, or drag over the model to move the line first. A light blow may start a crack. Strike again to extend it. Each fragment is still stone. Its new edge determines whether it can scrape wood.
+3. Click **Next / Sharpened stake**. The guide looks for a sharp stone and a stick. Try **Scrape** once, then **Repeat passes**. This repeats consecutive scrapes or grinds on the same piece with the same tool. It stops for a missed cut, an incomplete step, a change of tool or after 32 passes.
+4. On the result screen, **Save recipe** traces how you made the piece, including earlier work on the edge. To use a finished stick, select **Thrust**, click **Set grip**, click near the base, then **Equip**.
 
-For an axe, follow **Cord** to twist two fibres. Follow **Single edge hatchet** with a stick, a sharp stone and the cord. Move the stone close to the end of the stick. The fit depends on the actual gap, radius and cord length. Choose **Swing** and equip it. A hard blow can loosen the binding. Use **U** in the inventory to unlash a joint and recover its parts.
+For an axe, start **Cord** and twist two fibres. Next, choose **Single edge hatchet** with a stick, a sharp stone and cord. Drag the stone close to the end of the stick. **Adjust fit and angle** opens the fine controls. Click **Bind** when the surfaces meet. Choose **Swing** and equip the result. A hard blow can loosen the binding.
 
 ## Design and share
 
-In the workshop, **X** starts a new draft and clears the active guide. Physical changes stay in the world. Make a mock-up before gathering, or work directly on objects and learn the result with **K**. In Place or Hinge mode, **K** captures nearby construction, including recorded work on the materials. Save a draft before you leave the landscape. A world save keeps guide progress and the last 512 recorded operations.
+Choose **+ New recipe** for a fresh draft. Pick an action and drag real pieces from **My items** or stand-ins from **Models**. **Add step** records the current setup. **Undo step** reopens the last addition. **Trace steps** learns a design from the selected object or, in Place or Hinge mode, from nearby construction. **Save recipe** includes the step you are editing. Save drafts before starting a different guide or leaving the landscape. A world save keeps guide progress and the last 512 recorded operations.
+
+### Optional shortcuts
+
+Use **I** or **Tab** for inventory, **P** for recipes or an active job, **B** for free building and **H** for field notes.
 
 | Workshop controls | Action |
 | --- | --- |
-| **[ ]** or **Shift+[ ]** | Choose a target or second piece |
+| **J / K** or **Shift+J / Shift+K** | Choose a target or second piece |
 | **O** or **Shift+O** | Cycle operations in either direction |
 | **N**, **M** | Cycle through stand-ins for the target and tool |
 | **C**, **Shift+C** | Set target or tool dimensions in metres, fractional tolerance and the finished tip goal in mm. Zero skips a dimension or goal. |
 | Left drag, right drag, wheel | Aim or position, orbit the view, zoom |
 | **R T Y**, **← →** | Rotate on three axes and change depth. Shift reverses rotation or takes larger depth steps. |
-| **+ −**, **J** | Set effort or the number of fibres in a weave. J picks a cut side or seats a placed part on the ground. |
+| **+ −**, **Z** | Set effort or the number of fibres in a weave. Z picks a cut side or seats a placed part on the ground. |
 | **G+click**, **Q**, **E** | Set grip, choose swing, thrust, scrape, scoop or draw, then equip |
 | **A**, **I**, **Backspace** | Append the current step, insert the selected recipe, or return to the previous draft step |
 | **V**, **Shift+V** | Link the previous output to the target or tool |
 | **F**, **↑ ↓**, **L**, **D** | Search, select, follow, or edit a copy of a design |
-| **S**, **K** | Save including the current step, or learn from the selected object |
+| **S**, **U** | Save including the current step, or learn from the selected object |
 | **P**, **Esc** | Return to inventory or leave the workshop |
 
 ### Sketch a recipe before gathering
 
-For a two-step cutting tool, press **X** and leave the first operation on **Strike**. Use **N** and **M** to cycle to stone stand-ins, then aim the cut and press **A**. Press **O** until you reach **Bind**. Change the target to a stick and use **Shift+V** to put the earlier stone result in the tool slot. Drag the edge into contact, mark the grip and press **S**. When you follow it, bring two stones, a stick and a cord. To include making the cord in the same design, insert the **Cord** recipe with **I** before appending the strike. **Enter** always works on real stock.
+For a two-step cutting tool, choose **+ New recipe** and leave the first operation on **Strike**. Under **Models**, drag a stone into each slot. Aim the cut and click **Add step**. Choose **Bind** and drag a stick into the first slot. Open **Adjust fit and angle** and click **Link 2** to use the earlier stone result in the second slot. Set the grip and angle, then click **Save recipe**. When you follow it, bring two stones, a stick and a cord. To include making cord, select the **Cord** recipe and choose **Add to current draft** before recording the strike.
 
 ### Share a design or library
 
-**S** records the name, author, collection and description. Keep a variant or add a revision to a personal design. A saved recipe becomes available in every landscape. Use the Mac **Recipes** menu to export the selected design, its collection or your entire library. A portable `.subwrecipes` file includes the referenced designs. It contains instructions and metadata. Recipients gather their own materials.
+**Save recipe** records the name, author, collection and description. Keep a variant or add a revision to a personal design. A saved recipe becomes available in every landscape. Use **Share** or the Mac **Recipes** menu to export the selected design, its collection or your entire library. A portable `.hewnrecipes` file includes the referenced designs. It contains instructions and metadata. Recipients gather their own materials.
 
-Try **Recipes → Import** with [Camp.subwrecipes](Output/Field/Camp.subwrecipes). Check the preview and confirm the import. On level ground with two sticks and two fibres, select **Pivoting crossbar**, press **L** and apply each of the three steps. Press **Esc**, aim at the arm and press **E** to pivot it. Importing the same file again skips duplicates. Conflicting designs get variants and their callers follow the imported versions.
+Try **Recipes → Import** with [Camp.hewnrecipes](Output/Field/Camp.hewnrecipes). Check the preview and confirm the import. On level ground with two sticks and two fibres, select **Pivoting crossbar**, click **Start recipe** and apply each of the three steps. Press **Esc**, aim at the arm and press **E** to pivot it. Importing the same file again skips duplicates. Conflicting designs get variants and their callers follow the imported versions.
 
 ## Field guides and equipment
 
-**I** or **Tab** opens the inventory. Switch sides with **Q**. Choose a field guide with **Enter** to open it in the workshop. Choose an object to inspect it. Cycle specimens with **[ ]**. Rotate with **R** or drag. **X** drops selected stock. The following guides use particular arrangements of parts.
+Select a guide to check its first step. The pack stays visible while you work. Numbers on the tiles match the slots on the bench. Some guides require a sharp edge or a particular length as well as enough material.
 
 | Work | Materials |
 | --- | --- |
@@ -95,7 +149,7 @@ Try **Recipes → Import** with [Camp.subwrecipes](Output/Field/Camp.subwrecipes
 | Frame pack, 8 to 26 kg capacity | 2 sticks, 6 fibres, 2 cords |
 | Basket | 4 sticks, 8 fibres, 2 cords |
 
-Use **1** for hands, **2** for the guided axe, **3** for the pick, **4** for the bow and **5** for the spade. Hold left mouse to draw and release to shoot. Right click cancels. **E** recovers arrows. A thin pointed shaft can serve as a projectile when the arrows run out. With the spade, aim down and click to dig. Hold right mouse to pour or add Shift to throw.
+By default, use **1** for hands, **2** for the guided axe, **3** for the pick, **4** for the bow and **5** for the spade. Hold left mouse to draw and release to shoot. Right click cancels. **E** recovers arrows. A thin pointed shaft can serve as a projectile when the arrows run out. With the spade, aim down and click to dig. Hold right mouse to pour or add Shift to throw.
 
 **C** opens the basket guide. Apply it on dry ground. **E** opens a basket. Double-click or press Enter to transfer an object. Shift transfers the group. **X** dismantles an empty basket.
 
@@ -116,6 +170,13 @@ For a compact example, use the **A-frame shelter** guide on level ground. The fi
 
 ## Build and inspect
 
+Run `make arm` to try [The Draw Hand](BODY.md#first-native-trial) in the cove.
+Select a shot height with **J** and **K**, press **R** to send an arrow towards
+the right forearm, then hold left mouse to test your grip. **Shift+R** restarts
+the practice after confirmation. [View the native trial](Trials/Body/Native.png).
+
+Run `make test` for the simulation and layout tests. On a Mac with an active display, `make test-display` checks Metal rendering and `make test-controls` drives the native window with local mouse events. See [display measurements and replay instructions](Trials/Display/README.md).
+
 Use the Xcode command line tools and macOS frameworks. The engine generates its own geometry. Blender and an MCP connection are optional.
 
 ```sh
@@ -126,11 +187,15 @@ make practice
 make -j4 test
 make bench
 make recipe-example
-./build/subw --shot workshop --hud --png build/workshop.png
-./build/subw --tools
-./build/subw --shot cutaway --window-test 430 --hud --fps 60 --report build/live.csv
+./build/hewn --shot workshop --hud --png build/workshop.png
+./build/hewn --tools
+./build/hewn --shot cutaway --window-test 430 --hud --fps 60 --report build/live.csv
 ```
 
-Run launch commands individually. The tools sandbox exposes a test mower with **G** and a shovel with **F**. Space toggles mower power. **K** cycles anti-aliasing, **J** toggles the overlay and **T** toggles the camera tour. Run `bash Trials/Growth/Film.sh` with FFmpeg for the vegetation recording. Run `bash Scripts/Film.sh` with FFmpeg to reproduce the silent slow-motion film. Run `sh Trials/Contact/build.sh` with Node installed to rebuild the interactive map. [Replay and practice checks](Trials/Contact/README.md) explain how to test the recordings and regenerate the starts.
+Run launch commands individually. The tools sandbox exposes a test mower with **G** and a shovel with **F**. Space toggles mower power. **O** cycles anti-aliasing, **U** toggles the overlay and **T** toggles the camera tour. Run `bash Trials/Growth/Film.sh` with FFmpeg for the vegetation recording. Run `bash Scripts/Film.sh` with FFmpeg to reproduce the silent slow-motion film. Run `sh Trials/Contact/build.sh` with Node installed to rebuild the interactive map. [Replay and practice checks](Trials/Contact/README.md) explain how to test the recordings and regenerate the starts.
 
-This is a local experimental build. Version 0.11.0 uses save format 12. Start a fresh world. Earlier saves stay separate and have no conversion path. The first-person build uses the same simulation as the captures. Food, exposure, continuous structural loading, automation and multiplayer remain future work. See [Design](DESIGN.md) and [Architecture](ARCHITECTURE.md) for the physical rules and current approximations. The [resolution tests](Trials/FineMatter/README.md) cover local wood and stone down to 4 mm in play and experimental wood down to 1.25 mm.
+Saving a landscape keeps the homesite, deliveries, spindle and any partly twisted pair of stems. Reopen those saves with the updated app. The first-person build uses the same simulation as the captures. Food, exposure, continuous structural loading, general machinery and multiplayer remain future work. See [Design](DESIGN.md) and [Architecture](ARCHITECTURE.md) for the physical rules and current approximations. The [resolution tests](Trials/FineMatter/README.md) cover local wood and stone down to 4 mm in play and experimental wood down to 1.25 mm.
+
+## Releases
+
+[GitHub Actions](https://github.com/reednaa/hewn/actions/workflows/macos.yml) runs the tests and packages the app on pull requests and pushes to `main`. To publish, update `CFBundleShortVersionString` and increment `CFBundleVersion` in `Engine/Info.plist`, commit the change and push a matching `vX.Y.Z` tag. The tag build checks the version, runs the tests, verifies the unpacked app and publishes `Hewn.app.zip` and its SHA-256 checksum. To verify a download, put both files in the same directory and run `shasum -a 256 -c Hewn.app.zip.sha256`.

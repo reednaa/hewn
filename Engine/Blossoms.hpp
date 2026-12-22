@@ -1,6 +1,7 @@
 #pragma once
 #include "GrassPose.hpp"
 #include "PlantSweep.hpp"
+#include "VertexRuns.hpp"
 
 namespace sw {
 
@@ -85,13 +86,20 @@ struct Blossoms {
     }
     template<class W>void living(Mesh& out,const W& w)const{
         auto& m=w.meadow;
-        for(int i=0;i<int(heads.size());i++){
-            int id=first+i;
-            if(m.retained[id]!=1)continue;
+        appendRuns(out,heads.size(),[&](size_t i){
+            int id=first+int(i);
+            if(m.retained[id]!=1)return 0;
             auto cell=m.stems[id].cell;
-            if(!w.supportMask.empty()&&w.supportMask[cell].y>1.99f)continue;
-            draw(out,heads[i],frame(m.ribbon(w.bed,id)));
-        }
+            if(!w.supportMask.empty()&&w.supportMask[cell].y>1.99f)return 0;
+            return heads[i].end-heads[i].first;
+        },[&](size_t i,Vertex* dst){
+            auto f=frame(m.ribbon(w.bed,first+int(i)));
+            const auto& h=heads[i];
+            for(int j=h.first;j<h.end;j++){
+                const auto& p=points[j];
+                *dst++=Vertex(f.point(p.p),f.direction(p.n),p.tint,Petal);
+            }
+        });
     }
     void test(const Head& h,const shaping::Frame& f,const PlantSweep& sweep,PlantSweep::Hit& hit)const{
         if(!sweep.near(f.origin-h.radius,f.origin+h.radius))return;

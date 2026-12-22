@@ -1,5 +1,6 @@
 #pragma once
 #include "Assembly.hpp"
+#include "Pockets.hpp"
 
 namespace sw {
 struct Pattern {
@@ -122,6 +123,17 @@ class Inventory {
         return nullptr;
     }
 public:
+    Pockets pockets;
+    std::array<uint64_t,4> shortcuts{};
+    void arrange(){
+        pockets.sync(carried,external);
+        for(auto& id:shortcuts)if(id&&(!find(id)||find(id)==external))id=0;
+    }
+    void pin(int index,uint64_t id){
+        if(index<0||index>=int(shortcuts.size())||(id&&(!find(id)||find(id)==external)))return;
+        for(auto& other:shortcuts)if(other==id)other=0;
+        shortcuts[index]=id;
+    }
     static constexpr int handCapacity=8000,packCapacity=26000;
     bool operator==(const Inventory& other) const {
         if (carried.size()!=other.carried.size()||bool(external)!=bool(other.external)) return false;
@@ -250,13 +262,13 @@ public:
         return true;
     }
 
-    Stock ingredients(Item item) const {
+    Stock ingredients(Item item,bool manual=false) const {
         auto* recipe=recipeFor(item);
         if (!recipe) return {};
         Stock selected,unused;
         auto all=available();
         // A guide prefers broad stock for knapping, smaller pieces for mounting.
-        std::stable_partition(all.begin(),all.end(),[&](const auto& a){
+        if(!manual)std::stable_partition(all.begin(),all.end(),[&](const auto& a){
             return a->item!=Item::Stone || (a->ancestors.empty()==(item==Item::Stone));
         });
         if (!splitStock(all,recipe->inputs,selected,unused)) return {};
@@ -274,9 +286,9 @@ public:
         return true;
     }
     bool canCraft(Item item) const {return reason(item).empty();}
-    bool craft(Item item) {
-        if (!canCraft(item)) return false;
-        Stock inputs=ingredients(item),products;
+    bool craft(Item item,bool manual=false) {
+        if (!reason(item,manual).empty()) return false;
+        Stock inputs=ingredients(item,manual),products;
         if(inputs.empty())return false;
         if(item==Item::Stone){
             auto available=of(Item::Stone);
@@ -293,7 +305,7 @@ public:
         prefer(products.front()->id);
         return true;
     }
-    std::string reason(Item item) const {
+    std::string reason(Item item,bool manual=false) const {
         const auto* r=recipeFor(item);
         if (!r) return "Gather this in the world";
         if (item==Item::Pack&&has(item)) return "Frame pack already worn";
@@ -305,7 +317,7 @@ public:
             }
         }
         if(item!=Item::Stone){
-            for(auto& part:ingredients(item))if(part->item==Item::Stone&&
+            for(auto& part:ingredients(item,manual))if(part->item==Item::Stone&&
                 (part->milligrams()<3000||part->length<.01f||part->wear>=2.f))
                 return "Select a larger usable stone edge";
         }

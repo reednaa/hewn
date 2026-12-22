@@ -19,6 +19,8 @@
 #include "Housing.hpp"
 #include "Storage.hpp"
 #include "Actions.hpp"
+#include "Home.hpp"
+#include "ImpactEstimate.hpp"
 #include "SurfaceIndex.hpp"
 
 namespace sw {
@@ -35,7 +37,9 @@ struct World : Landscape {
     StoneDamage stoneDamage;
     Survival survival;
     Housing housing;
+    Home home;
     Storage storage;
+    Forearm arm;
     Actions actions;
     work::Notebook notebook;
     int structureRevision=0;
@@ -109,6 +113,7 @@ struct World : Landscape {
         stoneContact.maxLift(lift);
     }
     void indexRocks(){
+        ++rockRevision;
         rockIndex.build(props,0,true);
         stoneContact.build(props);
         syncAnchors();
@@ -263,6 +268,8 @@ struct World : Landscape {
         p=slideRock(p,previous,previousHeight);
         if(!forest.wood.empty())p=forest.constrain(p,floor(p));
         p=storage.constrain(p,previous);
+        if(home.marked()&&simd_distance_squared(p,home.position())<sq(.31f)&&
+           simd_distance_squared(previous,home.position())>simd_distance_squared(p,home.position()))return previous;
         p=housing.constrain(p,previous);
         if(floor(p)>previousHeight+.435f)return previous;
         return p;
@@ -350,6 +357,8 @@ struct World : Landscape {
     void houseDraw(H& h){
         if constexpr(requires{h.falling.draw(moving);})h.falling.draw(moving);
     }
+    AimCache aim;
+    int rockRevision=0;
     Mesh moving;
     void step(Eye eye,double dt){
         auto spade=tool.primitive?survival.inv.find(actions.held):ArtifactRef{};
@@ -364,11 +373,14 @@ struct World : Landscape {
             housing.structure.revision=bed.revision;
             housing.settleFrame(*this);
         }
+        home.advance(*this,eye,dt);
         meadow.advance(*this,eye,dt);
         housing.update(*this,eye,survival.inv);
         updateCover();
         actions.draw(*this,eye);
+        aim.draw(*this,eye);
         forest.draw(moving);
+        home.draw(*this);
         houseDraw(housing);
         if(!study)wildlife.step(*this,eye,dt);
         if(housing.active)moving.v.insert(moving.v.end(),housing.preview.v.begin(),housing.preview.v.end());
@@ -398,7 +410,7 @@ struct World : Landscape {
         else e.lookAt({-.6f,2.15f,-15});
         return e;
     }
-    void build(){
+    void build(TerrainCaps* caps=nullptr){
         float s=.25f;
         for(int j=-200;j<124;j++)for(int i=-160;i<160;i++){
             float x=i*s,z=j*s;
@@ -406,7 +418,7 @@ struct World : Landscape {
             V3 a{x,height(x,z),z},b{x,height(x,z+s),z+s},c{x+s,height(x+s,z+s),z+s},d{x+s,height(x+s,z),z};
             land.quad(a,b,c,d,tint(x,z,(a.y+b.y+c.y+d.y)*.25f),Earth);
         }
-        bed.create(*this,style);
+        bed.create(*this,style,caps);
         skyline(props,scene);
         if(scene==1){
             sun=unit(V3{-.344f,.85f,.37f});

@@ -79,6 +79,9 @@ struct Storage {
         if (!inv.has(cost())) return fail("Basket needs 4 sticks, 8 fibre and 2 cord");
         V2 p=site(eye);
         if (!inside(p)) return fail("Place the basket inside the valley");
+        if constexpr(requires{w.home;})
+            if(w.home.marked()&&simd_distance(w.home.position(),p)<Basket::radius+.35f)
+                return fail("Leave room for the wind spindle");
         if constexpr (requires{w.housing.fitsBasket(p,Basket::radius);})
             if (!w.housing.fitsBasket(p,Basket::radius))
                 return fail("Keep doorways, steps and walls clear");
@@ -148,7 +151,7 @@ struct Storage {
     }
     // A transfer always moves its entire requested quantity. Positive counts
     // deposit from the pack, negative counts withdraw from this basket.
-    bool move(int id,Inventory& inv,Item item,int signedQuantity) {
+    bool move(int id,Inventory& inv,Item item,int signedQuantity,uint64_t specimen=0) {
         if (!valid(id)||!validItem(item)) return fail("Choose a basket and an item");
         auto& b=baskets[id];
         bool deposit=signedQuantity>0;
@@ -157,7 +160,12 @@ struct Storage {
         if (deposit) {
             if (!inv.has(item,signedQuantity)) return fail("Too few in your pack");
             Inventory trial=inv;
-            if (!trial.extract({{item,signedQuantity}},chosen))
+            if(specimen){
+                ArtifactRef object;
+                if(signedQuantity!=1||!trial.takeId(specimen,object)||object->item!=item)
+                    return fail("Check your selection and carrying weight");
+                chosen.push_back(object);
+            }else if (!trial.extract({{item,signedQuantity}},chosen))
                 return fail("Lighten your pack before storing it");
             for (auto& a:chosen)
                 if (!Basket::accepts(*a)) return fail("This timber is too long for a basket");
@@ -166,7 +174,11 @@ struct Storage {
             inv=std::move(trial);
         } else {
             if (signedQuantity< -b.count(item)) return fail("Too few in this basket");
-            if (!splitStock(b.contents,{{item,-signedQuantity}},chosen,remaining))
+            if(specimen){
+                for(auto& obj:b.contents)
+                    (obj->id==specimen&&obj->item==item?chosen:remaining).push_back(obj);
+                if(signedQuantity!=-1||chosen.size()!=1)return fail("Check your selection");
+            }else if (!splitStock(b.contents,{{item,-signedQuantity}},chosen,remaining))
                 return fail("No such material in this basket");
             if (!inv.put(chosen)) {
                 if (item==Item::Pack&&inv.has(item)) return fail("Frame pack already worn");

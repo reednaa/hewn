@@ -5,6 +5,26 @@
 #include <memory>
 using namespace sw;
 
+static void oldGrain(){
+    Mesh m;
+    treeparts::record(m,934);
+    treeparts::rod(m,-1,TreeRole::Trunk,{},Y,.065f,.05f,8,0x895331);
+    auto& original=wood::activate(m,0);
+    original.grain=0;
+    int id=original.cell(original.nx/2,11,original.nz/2);
+    assert(original.sever(id,1)&&original.erase(id+2));
+    archive::Archive<false> old;
+    old.version=12;
+    old.geometry(m);
+    Mesh loaded;
+    archive::Archive<true> reader{old.out};
+    reader.version=12;
+    reader.geometry(loaded);
+    auto& restored=loaded.grids.front();
+    assert(reader.cursor==old.out.size()&&!restored.grain);
+    assert(restored.state==original.state&&restored.bonds==original.bonds);
+}
+
 static void verify(World& scene,Eye eye,float time,const char* label){
     auto data=archive::capture(scene,eye,time);
     auto restored=std::make_unique<World>();
@@ -43,6 +63,7 @@ static void verify(World& scene,Eye eye,float time,const char* label){
 }
 
 int main(){
+    oldGrain();
     for(int scene=0;scene<3;scene++){
         auto w=std::make_unique<World>();
         w->scene=scene;

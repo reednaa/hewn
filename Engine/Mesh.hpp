@@ -3,16 +3,20 @@
 #include "WoodGrid.hpp"
 #include <type_traits>
 namespace sw {
-enum Material : uint8_t {Earth, Stone, Timber, Leaf, Grass, Petal, Plaster, Metal, Water, Snow, Lamp, Highland, Bloom, Foliage, Wheel, Fallen, Falls, Steel, Handle, Loose};
+enum Material : uint8_t {Earth, Stone, Timber, Leaf, Grass, Petal, Plaster, Metal, Water, Snow, Lamp, Highland, Bloom, Foliage, Wheel, Fallen, Falls, Steel, Handle, Loose, ContactLine, DamageLine};
 struct Vertex {
     float x,y,z;
     uint32_t albedo, normal, attrs;
+    // The two bulk append paths resize once and overwrite all six fields.
+    // Avoid clearing the destination first, especially for airborne debris.
+    Vertex() noexcept {}
     Vertex(V3 p,V3 n,C c,uint32_t mat):
         x(p.x),y(p.y),z(p.z),albedo(c),
-        normal(pack(n.x) | (pack(n.y)<<8) | (pack(n.z)<<16)),attrs(mat){}
+        normal(encode(n)),attrs(mat){}
     static uint32_t pack(float n){return uint32_t(127.5f+127.f*n);}
+    static uint32_t encode(V3 n){return pack(n.x) | (pack(n.y)<<8) | (pack(n.z)<<16);}
 };
-static_assert(sizeof(Vertex)==24);
+static_assert(sizeof(Vertex)==24&&std::is_trivially_copyable_v<Vertex>);
 inline V3 radial(float angle){return {cosf(angle),0,sinf(angle)};}
 inline uint32_t wind(Material m,float weight){return uint32_t(m)|(uint32_t(255.f*saturate(weight))<<8);}
 // For a harvestable tree, each original wood segment or attached spray

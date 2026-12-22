@@ -1,16 +1,21 @@
 #pragma once
 #import <Metal/Metal.h>
+#include "Display.hpp"
 #include "Interface.hpp"
 
 namespace sw {
 
-// An orthographic view of the selected objects. The models are read
-// directly from the inventory. Cache only their rendered thumbnails, with
-// invalidation on a change of selection, layout or camera rotation.
+// The hotbar and workbench draw the actual inventory meshes. Pack only
+// their visible rectangles into a sheet of drawable-resolution pixels.
 struct Inspection {
+    struct Tile {
+        NSUInteger x,y,w,h;
+        bool operator==(const Tile&)const=default;
+    };
     struct View {
         uint64_t id;
-        float x,y,w,h,roll,turn;
+        Tile tile;
+        float cx,cy,w,h,roll,turn;
         int edgeLoss;float zoom;
         bool operator==(const View&)const=default;
     };
@@ -22,6 +27,13 @@ struct Inspection {
     id<MTLRenderPipelineState> pipeline=nil;
     id<MTLDepthStencilState> test=nil;
     id<MTLTexture> samples=nil,depth=nil,sheet=nil;
+    Viewport viewport;
+    NSUInteger cursor=0,row=0,width=0,height=0;
+    void resize(Viewport next){
+        if(simd_all(viewport.pixels==next.pixels)&&viewport.scale==next.scale)return;
+        viewport=next;
+        shown.clear();
+    }
     void init(id<MTLDevice> device,id<MTLLibrary> library){
         auto pipe=[MTLRenderPipelineDescriptor new];
         pipe.vertexFunction=[library newFunctionWithName:@"inspectVertex"];
@@ -37,10 +49,25 @@ struct Inspection {
         d.depthWriteEnabled=YES;
         test=[device newDepthStencilStateWithDescriptor:d];
     }
-    void start(){wanted.clear();models.clear();}
-    void add(Rect r,const ArtifactRef& a,float roll,float turn,float zoom=1){
-        wanted.push_back({a->id,r.x,r.y,r.w,r.h,roll,turn,a->edgeLoss(),zoom});
+    void start(){
+        wanted.clear();
+        models.clear();
+        cursor=row=width=height=0;
+    }
+    V2 add(Rect r,const ArtifactRef& a,float roll,float turn,float zoom=1){
+        V2 origin=viewport.pixel({r.x,r.y});
+        V2 inset{origin.x-floorf(origin.x),origin.y-floorf(origin.y)};
+        V2 size=V2{r.w,r.h}*viewport.scale;
+        NSUInteger w=ceilf(inset.x+size.x),h=ceilf(inset.y+size.y);
+        if(cursor&&cursor+w>ceilf(768*viewport.scale)){cursor=0;row=height;}
+        Tile tile{cursor,row,w,h};
+        cursor+=w;
+        width=std::max(width,cursor);
+        height=std::max(height,row+h);
+        V2 center=inset+size*.5f;
+        wanted.push_back({a->id,tile,center.x,center.y,r.w,r.h,roll,turn,a->edgeLoss(),zoom});
         models.push_back(a.get());
+        return V2{float(tile.x),float(tile.y)}+inset;
     }
     void project(const View& v,const Mesh& shape){
         float c=cosf(v.turn),s=sinf(v.turn),l=cosf(v.roll),h=sinf(v.roll);
@@ -64,19 +91,23 @@ struct Inspection {
             float rim=sq(sq(1.f-fabsf(n.z)));
             V3 light=V3{.72f,.79f,.89f}+V3{.76f,.69f,.59f}*k;
             V3 albedo=rgb(vertex.albedo);
-            C tint=hex(light*albedo+V3{19,24,29}*rim+V3{6,6,9});
-            float u=(v.x+v.w*.5f+p.x*scale)/Interface::width;
-            float t=(v.y+v.h*.5f-p.y*scale)/Interface::height;
-            projected.push_back({2*u-1,1-2*t,.5f-.95f*p.z/size.z,tint});
+            C tint=vertex.attrs==ContactLine?0xffffff:vertex.attrs==DamageLine?0xc1cacf:hex(light*albedo+V3{19,24,29}*rim+V3{6,6,9});
+            V2 at=V2{v.cx,v.cy}+V2{p.x,-p.y}*(scale*viewport.scale);
+            V2 pos=(at/V2{float(v.tile.w),float(v.tile.h)}-.5f)*V2{2,-2};
+            projected.push_back({pos.x,pos.y,.5f-.95f*p.z/size.z,tint});
         }
     }
     id<MTLTexture> render(id<MTLDevice> device,id<MTLCommandBuffer> cmd,id<MTLTexture> fallback){
-        if(wanted.empty())return fallback;
+        if(wanted.empty()){
+            samples=depth=sheet=nil;
+            shown.clear();
+            return fallback;
+        }
         if(shown==wanted&&sheet)return sheet;
-        if(!sheet){
+        if(!sheet||sheet.width!=width||sheet.height!=height){
             auto make=[&](MTLPixelFormat fmt,bool multi)->id<MTLTexture>{
                 auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
-                        width:int(Interface::width*2) height:int(Interface::height*2) mipmapped:NO];
+                        width:width height:height mipmapped:NO];
                 if(multi){
                     d.textureType=MTLTextureType2DMultisample;
                     d.sampleCount=4;
@@ -96,6 +127,7 @@ struct Inspection {
         }
         projected.clear();
         for(size_t i=0;i<wanted.size();i++)project(wanted[i],models[i]->shape);
+        if(projected.empty())return fallback;
         auto data=[device newBufferWithBytes:projected.data() length:projected.size()*sizeof(Projected)
                     options:MTLResourceStorageModeShared];
         if(!data)throw std::runtime_error("Could not upload object preview");
@@ -115,7 +147,17 @@ struct Inspection {
         [pass setRenderPipelineState:pipeline];
         [pass setDepthStencilState:test];
         [pass setVertexBuffer:data offset:0 atIndex:0];
-        [pass drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:projected.size()];
+        NSUInteger first=0;
+        for(size_t i=0;i<wanted.size();i++){
+            auto t=wanted[i].tile;
+            NSUInteger count=models[i]->shape.v.size();
+            if(!count)continue;
+            // A zoomed workpiece must never bleed into a neighbouring slot.
+            [pass setViewport:(MTLViewport){double(t.x),double(t.y),double(t.w),double(t.h),0,1}];
+            [pass setScissorRect:(MTLScissorRect){t.x,t.y,t.w,t.h}];
+            [pass drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:first vertexCount:count];
+            first+=count;
+        }
         [pass endEncoding];
         shown=wanted;
         return sheet;

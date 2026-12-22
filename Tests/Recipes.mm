@@ -13,11 +13,18 @@ int main(){@autoreleasepool{
     auto incoming=files::decode(data);
     assert([files::encode(incoming) isEqual:data]);
     assert(files::merged(b,incoming).entries.size()==b.entries.size());
+    auto text=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    assert([text containsString:@"hewnrecipes"]&&[text containsString:@"Hewn"]);
+    auto old=[text stringByReplacingOccurrencesOfString:@"hewnrecipes" withString:@"subwrecipes"];
+    old=[old stringByReplacingOccurrencesOfString:@"Hewn" withString:@"Subw"];
+    auto imported=files::decode([old dataUsingEncoding:NSUTF8StringEncoding]);
+    assert([files::encode(imported) isEqual:data]);
+    assert(files::merged(b,imported).entries.size()==b.entries.size());
     incoming.entries.at(include.include).name="Heavy axe";
     auto merged=files::merged(b,incoming);
     assert(merged.entries.size()==b.entries.size()+2);
     assert(files::merged(merged,incoming).entries.size()==merged.entries.size());
-    assert(merged.entries.at(include.include).name=="Single edge hatchet");
+    assert(merged.entries.at(include.include).name==b.entries.at(include.include).name);
     auto rejects=[](auto f){try{f();return false;}catch(const std::exception&){return true;}};
     auto fullName=portable;
     fullName.entries.at(include.include).name=std::string(160,'X');
@@ -47,7 +54,6 @@ int main(){@autoreleasepool{
     incoming.entries.at(tower.key()).steps[0].include=tower.key();
     assert(rejects([&]{incoming.validate();}));
     assert(rejects([]{files::decode([@"{}" dataUsingEncoding:NSUTF8StringEncoding]);}));
-    auto text=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     assert(rejects([&]{files::decode([[text stringByReplacingOccurrencesOfString:@"Bind" withString:@"Run"] dataUsingEncoding:NSUTF8StringEncoding]);}));
     puts("Portable designs, conflict remapping, dependencies and invalid inputs passed.");
 }}

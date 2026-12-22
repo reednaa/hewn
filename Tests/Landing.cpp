@@ -99,7 +99,9 @@ static void replay(){
     assert(id>=0);
     auto source=f.trees[id].shape.treeId;
     int weight=Downwood::weigh(f.trees[id].shape);
-    run.weaken(id);
+    // Start square to the trunk so the tearing hinge directs the crown
+    // toward the outcrop. Both rock and soil must still take an impact.
+    run.weaken(id,2);
     auto data=archive::capture(w,run.eye,0);
     auto other=std::make_unique<World>();
     other->style=w.style;other->build();

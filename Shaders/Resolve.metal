@@ -36,8 +36,10 @@ float3 fromLumaChroma(float3 c){return float3(c.x+c.y-c.z,c.x+c.z,c.x-c.y-c.z);}
 fragment HistoryOutput temporalResolve(Screen in [[stage_in]], constant U& u [[buffer(1)]],
         constant U& last [[buffer(2)]],texture2d<float> src [[texture(0)]],
         depth2d<float> depth [[texture(1)]],texture2d<float> prev [[texture(2)]]){
-    uint2 pixel=uint2(in.pos.xy);
-    float2 uv=in.pos.xy/u.screen.xy;
+    // History and the HUD follow the drawable. Geometry and depth can be
+    // smaller on a reduced world setting. Never index those with a display pixel.
+    float2 uv=in.uv*float2(.5,-.5)+.5;
+    uint2 pixel=min(uint2(uv*u.screen.xy),uint2(u.screen.xy)-1);
     float3 ray=unproject(in.uv+u.screen.zw,u);
     float surface=u.eye.y/max(.000001,-ray.y);
     float ground=viewDepth(depth.read(pixel));
@@ -46,7 +48,7 @@ fragment HistoryOutput temporalResolve(Screen in [[stage_in]], constant U& u [[b
     float4 projected=project(u.eye.xyz+ray*distance,last);
     float2 moved=projected.xy/max(.001,projected.w)-last.screen.zw;
     float2 oldUV=moved*float2(.5,-.5)+.5;
-    float3 color=src.read(pixel).rgb;
+    float3 color=src.sample(linearClamp,uv).rgb;
     float3 current=toLumaChroma(color);
     float4 old=prev.sample(linearClamp,oldUV);
     float nearest=prev.sample(nearestClamp,oldUV).a;

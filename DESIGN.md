@@ -110,6 +110,10 @@ machines capable of working alongside you.
 
 The ground, tools, structures and player are all made of physical pieces.
 
+[A body for the player](BODY.md) follows an arrow through those pieces and
+asks what the injured hand can still do. It includes references for living
+archers, zombies and spiders.
+
 ## The starting world
 
 Begin in untouched nature. Mountains, water, soil, trees, plants and wildlife
@@ -131,6 +135,9 @@ preserve and replace.
 
 A later adventure mode could start with abandoned houses, cities and other
 structures. Keep that initial condition separate from the survival world.
+
+[A larger procedural world](WORLD.md) explores how to grow a coastline, river
+and high lake into one walkable landscape, and what should change between seeds.
 
 ## Principles
 

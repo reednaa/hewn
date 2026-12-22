@@ -17,6 +17,25 @@ struct TimberTether {
 struct TimberStump {
     V3 base{},top{};
     float radius=0;
+    const WoodGrid* wood=nullptr;
+
+    // Measure penetration against the surviving fibre underneath this
+    // contact. A long tooth on the falling piece starts in a matching
+    // recess, so it must not receive a push from the nominal section.
+    float gap(V3 point)const{
+        const auto& g=*wood;
+        V3 p=g.local(point)/g.pitch;
+        auto site=voronoi::address(p);
+        int col=g.cell(int(site.x),0,int(site.z));
+        if(col<0)return INFINITY;
+        int j=std::max(g.state.first,int(floorf(p.y-WoodGrid::relief-.0015f/g.pitch)));
+        while(j<g.state.last&&!g.solid(j*g.layer()+col))++j;
+        if(j>=g.state.last)return INFINITY;
+        while(j<g.state.last&&g.solid(j*g.layer()+col))++j;
+        V2 at=p.xz;
+        float end=j+g.endOffset({site.x,float(j),site.z},voronoi::Footprint(int(site.z)),&at);
+        return (p.y-end)*g.pitch;
+    }
 };
 // The peak surface impact in one step. Local identifies the actual material
 // point before any separation correction or a subsequent substep.
@@ -116,7 +135,8 @@ class TimberDynamics {
     std::vector<V3> corners;
     struct Facet {V3 a,b,c;};
     std::vector<Facet> facets;
-    std::vector<Sample> skins;
+    struct Skin: Sample {uint32_t uid;bool scar;};
+    std::vector<Skin> skins;
     // Fracture faces can contain thousands of tiny neighbouring triangles.
     // Bound consecutive runs separately to cull entire patches of a notch.
     struct Patch {V3 center;float radius;size_t first,end;};
@@ -137,8 +157,34 @@ class TimberDynamics {
             patches.push_back({bounds.mid(),.5f*simd_length(bounds.size()),start,facets.size()});
         }
         float r=std::max(limb.r0,limb.r1);
-        skins.push_back({(limb.a+limb.b)*.5f,.5f*simd_distance(limb.a,limb.b)+r,
-                         .5f*(limb.r0+limb.r1),first,patches.size(),int(&limb-shape.limbs.data())});
+        skins.push_back({{(limb.a+limb.b)*.5f,.5f*simd_distance(limb.a,limb.b)+r,
+                         .5f*(limb.r0+limb.r1),first,patches.size(),int(&limb-shape.limbs.data())},
+                         limb.uid,limb.netVolume>0});
+    }
+    // A new bite refits the entire body. Reuse a sibling's ordered contact
+    // samples only when every fracture triangle is still identical. The
+    // local limb number may have changed after a fork detached.
+    bool reuseSurface(const TimberDynamics& before){
+        const auto& now=skins.back();
+        size_t start=patches[now.first].first;
+        size_t count=facets.size()-start;
+        for(const auto& old:before.skins){
+            if(!old.scar||old.uid!=now.uid)continue;
+            size_t prior=before.patches[old.first].first;
+            if(before.patches[old.end-1].end-prior!=count)return false;
+            for(size_t i=0;i<count;i++){
+                auto& a=facets[start+i];
+                auto& b=before.facets[prior+i];
+                if(!simd_equal(a.a,b.a)||!simd_equal(a.b,b.b)||!simd_equal(a.c,b.c))return false;
+            }
+            for(auto& s:before.support)if(s.limb==old.limb){
+                size_t first=corners.size();
+                corners.insert(corners.end(),before.corners.begin()+s.first,before.corners.begin()+s.end);
+                support.push_back({s.point,s.radius,now.roll,first,corners.size(),now.limb});
+            }
+            return true;
+        }
+        return false;
     }
     template<class W,class Accept>
     void rockFaces(const W& w,const Frame& body,Accept&& accept) const {
@@ -192,13 +238,26 @@ class TimberDynamics {
         struct Point {V3 p;int i,j,k;};
         std::vector<Point> points;
         points.reserve(end-first);
+        // Fracture triangles share most of their vertices. A direct-mapped
+        // cache discards only exact repeats before the expensive sort.
+        // Collisions simply fall through to the ordered duplicate check.
+        std::array<uint32_t,4096> recent;
+        bool large=end-first>=384;
+        if(large)recent.fill(0);
+        auto insert=[&](V3 p){
+            if(large){
+                auto& slot=recent[shaping::pointHash(p)>>20];
+                if(slot&&simd_all(points[slot-1].p==p))return;
+                slot=uint32_t(points.size()+1);
+            }
+            points.push_back({p,int(floorf(8*p.x)),int(floorf(8*p.y)),int(floorf(8*p.z))});
+        };
         for (size_t k=first;k<end;k+=3) for (int i=0;i<3;i++) {
             V3 a=shaping::xyz(m.v[k+i]),b=shaping::xyz(m.v[k+(i+1)%3]);
+            insert(a);
+            if(simd_distance_squared(a,b)<sq(.179f))continue;
             int n=std::clamp(int(ceilf(simd_distance(a,b)/.18f)),1,128);
-            for (int j=0;j<n;j++) {
-                V3 p=blend(a,b,float(j)/n);
-                points.push_back({p,int(floorf(8*p.x)),int(floorf(8*p.y)),int(floorf(8*p.z))});
-            }
+            for (int j=1;j<n;j++) insert(blend(a,b,float(j)/n));
         }
         std::sort(points.begin(),points.end(),[](auto& a,auto& b){
             if (a.i!=b.i) return a.i<b.i;
@@ -229,6 +288,7 @@ class TimberDynamics {
         float approach;
         int limb;
         bool stone;
+        float normalResponse;
         V3 material,bodyPoint;
         int house=-1;
         const TimberNeighbor* neighbor=nullptr;
@@ -385,12 +445,14 @@ class TimberDynamics {
             }
             float impact=simd_dot(n,relative);
             float target=impact<-.72f?-.105f*impact:0;
-            contacts.push_back({arm,n,{},gap,target,0,radius,-impact,limb,rock,material,bodyPoint,
+            contacts.push_back({arm,n,{},gap,target,0,radius,-impact,limb,rock,0,material,bodyPoint,
                                 house,peer,otherArm,otherPoint});
         };
         V3 stem=stump?stump->top-stump->base:V3{};
         float height=simd_length(stem);
         V3 upStem=height>0?stem/height:Y;
+        auto* grain=stump?stump->wood:nullptr;
+        float peak=grain?(grain->state.last+WoodGrid::relief)*grain->pitch-grain->local(stump->top).y:0;
         for (auto& s:support) {
             Frame fibre=branches.frame(pose,s.limb);
             V3 p=fibre.point(s.point);
@@ -398,7 +460,7 @@ class TimberDynamics {
             if (stump&&height>.001f) {
                 V3 d=p-stump->top;
                 float h=simd_dot(d,upStem);
-                if (h<r+.003f&&h> -height-r&&simd_length(d-upStem*h)<stump->radius+r+.003f) {
+                if (h<r+.003f+peak&&h> -height-r&&simd_length(d-upStem*h)<stump->radius+r+.003f) {
                     float closest=.0015f;
                     V3 point{},n{};
                     for (size_t k=s.first;k<s.end;k++) {
@@ -406,8 +468,10 @@ class TimberDynamics {
                         float axial=simd_dot(q,upStem);
                         V3 radial=q-upStem*axial;
                         float rim=simd_length(radial)-stump->radius;
+                        if(axial>=closest+peak||rim>=closest||axial< -height)continue;
+                        if(grain)axial=stump->gap(q+stump->top);
                         float gap=std::max(axial,rim);
-                        if (gap>=closest||axial< -height) continue;
+                        if (gap>=closest) continue;
                         closest=gap;
                         n=axial>=rim?upStem:unit(radial);
                         point=q+stump->top;
@@ -533,7 +597,10 @@ class TimberDynamics {
                 auto& c=contacts[pass&1?contacts.size()-1-k:k];
                 V3 n=c.normal;
                 float speed=simd_dot(n,speedAt(c));
-                float j=std::max(-c.normalImpulse,(c.target-speed)/response(c,n));
+                // Poses, axes and inertia stay fixed during velocity passes.
+                // The friction direction still follows the current slip.
+                if(!pass)c.normalResponse=response(c,n);
+                float j=std::max(-c.normalImpulse,(c.target-speed)/c.normalResponse);
                 c.normalImpulse+=j;
                 push(c,n*j);
                 V3 v=speedAt(c);
@@ -694,6 +761,7 @@ public:
     // area-weighted moments of their own triangles. A detached chip without
     // a limb record must be given its own measured grams.
     bool fit(const Mesh& shape,int grams=0) {
+        auto before=std::move(*this);
         *this={};
         if (shape.v.empty()||shape.v.size()%3) return false;
         Moments moments;
@@ -725,7 +793,7 @@ public:
             skin(shape,limb);
             if (limb.netVolume>0) {
                 if (!moments.faces(shape,limb.first,end,base,limb.a,kg,true)) return false;
-                surface(shape,limb.first,end,.5f*(limb.r0+limb.r1),int(&limb-shape.limbs.data()));
+                if(!reuseSurface(before))surface(shape,limb.first,end,skins.back().roll,skins.back().limb);
                 continue;
             }
             double a=limb.r0,b=limb.r1,d=a*a+a*b+b*b;

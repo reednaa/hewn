@@ -13,7 +13,7 @@ inline V3 center(const Mesh& chip);
 inline bool bite(Mesh& source,int limb,const WoodGrid& grid,const std::vector<int>& removed,
                  std::vector<Mesh>& chips,Chunks* chipCells=nullptr,
                  const WoodField* priorBonds=nullptr,const std::vector<V3>* contacts=nullptr);
-inline bool separate(Mesh& source,Choice where,Mesh& high);
+inline bool separate(Mesh& source,Choice where,Mesh& high,const WoodSplit* split=nullptr);
 
 namespace detail {
 
@@ -94,6 +94,14 @@ struct Solid {
     struct Plane { V3 n;float d; } wall[16];
     Solid(const TreeLimb& l,const WoodGrid& g):grid(g),a(local(g,l.a)),b(local(g,l.b)),
         r0(l.r0/g.pitch),r1(l.r1/g.pitch),sides(int(l.sides)){
+        // After a tear the beam endpoints are reference points. A tooth
+        // can extend beyond either one. Clip it to the original taper.
+        if(g.state.first||g.state.last<g.ny){
+            const auto& source=*g.state.base;
+            a={g.nx*.5f,0,g.nz*.5f};
+            b=a+Y*(source.length/g.pitch);
+            r0=source.r0/g.pitch;r1=source.r1/g.pitch;
+        }
         float inscribed=cosf(pi/sides);
         for(int i=0;i<sides;i++){
             V3 n=radial((i+.5f)*tau/sides);
@@ -123,7 +131,7 @@ struct Solid {
         clipWalls(p,base+.5f,voronoi::margin+.5f);
         return p;
     }
-    BondFace bond(int lowerId)const{
+    BondFace bond(int lowerId,std::vector<V2>* outline=nullptr)const{
         if(!grid.solid(lowerId)||!grid.solid(lowerId+grid.layer()))return {};
         auto ring=face(unitCell(grid,lowerId),1,1);
         if(ring.count<3)return {};
@@ -137,6 +145,9 @@ struct Solid {
         }
         if(!(twice>0))return {};
         V3 centroid=origin+moment/(3*twice);
+        // The bending solve needs the same cut polygon again once it
+        // knows the section centroid. Keep just its transverse coordinates.
+        if(outline)for(int i=0;i<ring.count;i++)outline->push_back(ring.p[i].xz);
         return {.5f*twice*grid.pitch*grid.pitch,grid.world(centroid*grid.pitch)};
     }
     double area(V3 lower,float y)const{
@@ -167,11 +178,12 @@ struct Solid {
             if(h>-radius)inside=false;
         }
         float scale=grid.pitch*grid.pitch*grid.pitch;
-        if(inside)return (hi-lo)*scale;
+        voronoi::Footprint foot(int(base.z));
+        float extra=grid.grain?grid.endOffset(base+Y,foot)-grid.endOffset(base,foot):0;
+        if(inside)return (hi-lo+extra)*scale;
         // Between edge/corner events, every vertex of the clipped section
         // moves linearly. Its area is quadratic, integrated exactly by
         // Simpson's rule on each such interval.
-        voronoi::Footprint foot(int(base.z));
         float event[2+12*16]={lo,hi};
         int count=2;
         auto mark=[&](float v){if(v>lo&&v<hi)event[count++]=v;};
@@ -200,7 +212,7 @@ struct Solid {
             integral+=(right-left)*(first+4*area(base,(left+right)*.5f)+last)/6.;
             first=last;
         }
-        return float(integral*scale);
+        return float((integral+extra)*scale);
     }
     void expose(Mesh& m,const Polygon& p,int axis,int sign,bool reverse=false)const{
         if(p.count<3)return;
@@ -230,17 +242,28 @@ struct Solid {
             grain=mixColor(grain,0x8e482b,.8f*(1.f-smooth(.001f,.007f,below)));
             return axis==1?shade(grain,.87f):grain;
         };
+        // Both windings must use the same diagonals on a nonplanar end.
+        // The negative panel enumerates its corners in reverse order.
+        auto corner=[&](int i){
+            V3 q=p.p[axis==1&&sign<0?(i+p.count-1)%p.count:i];
+            q.y+=grid.offset(q);
+            return q;
+        };
         auto vertex=[&](V3 p){return Vertex(world(p),normal,tint(p),Handle);};
-        auto first=vertex(p.p[0]),prev=vertex(p.p[1]);
+        V3 a=corner(0),b=corner(1);
         for(int i=2;i<p.count;i++){
-            auto next=vertex(p.p[i]);
-            V3 a=point(first),b=point(prev),c=point(next);
-            if(simd_length_squared(cross(b-a,c-a))>=1.e-25f){
+            V3 c=corner(i);
+            if(axis==1){
+                V3 n=unit(cross(b-a,c-a));
+                normal=(grid.x*n.x+grid.y*n.y+grid.z*n.z)*(reverse?-1.f:1.f);
+            }
+            auto first=vertex(a),prev=vertex(b),next=vertex(c);
+            if(simd_length_squared(cross(point(prev)-point(first),point(next)-point(first)))>=1.e-25f){
                 m.v.push_back(first);
                 m.v.push_back(reverse?next:prev);
                 m.v.push_back(reverse?prev:next);
             }
-            prev=next;
+            b=c;
         }
     }
 };
@@ -304,6 +327,10 @@ struct Skin {
         triangle.count=3;
         for(int i=0;i<3;i++)triangle.p[i]=local(g,point(v[i]));
         outward=cross(triangle.p[1]-triangle.p[0],triangle.p[2]-triangle.p[0]);
+    }
+    int owner()const{
+        const auto* p=triangle.p;
+        return g.address((p[0]+p[1]+p[2])/3.f-.003f*unit(outward));
     }
     Vertex vertex(V3 q)const{
         for(int i=0;i<3;i++)if(simd_equal(q,triangle.p[i]))return v[i];
@@ -479,15 +506,24 @@ struct Damage {
         return a||b;
     }
     void transfer(const Skin& skin,Mesh& kept){
+        // Reject old scars outside the changed atom box before reconstructing
+        // their owning Voronoi sites. The transverse bounds already include
+        // a full cell of padding. Keep the axial boundary on either side of
+        // the inward bias used below so coincident faces still transfer.
+        const auto* p=skin.triangle.p;
+        V3 lower=simd_min(p[0],simd_min(p[1],p[2]));
+        V3 upper=simd_max(p[0],simd_max(p[1],p[2]));
+        if(simd_any(upper<V3{float(lo[0]),float(lo[1]),float(lo[2])}-.01f)||
+           simd_any(lower>V3{float(hi[0]),float(hi[1]),float(hi[2])}+1.01f)){
+            skin.emit(kept,skin.triangle);
+            return;
+        }
         // A previous fracture triangle already belongs to a single atom.
         // Transfer it whole. Re-clipping it can send a rounded boundary
         // to the empty side and would fragment an old scar on every cut.
         if((skin.v->attrs&255)==Handle){
-            auto* v=skin.triangle.p;
-            V3 q=voronoi::address((v[0]+v[1]+v[2])/3.f-.002f*unit(skin.outward));
-            int id=grid.cell(int(q.x),int(q.y),int(q.z));
-            if(id>=0&&(grid.solid(id)||owner[id]>=0)&&
-               voronoi::outside(q,v[0])<.002f&&voronoi::outside(q,v[1])<.002f&&voronoi::outside(q,v[2])<.002f){
+            int id=skin.owner();
+            if(id>=0&&(grid.solid(id)||owner[id]>=0)){
                 int k=owner[id];
                 skin.emit(k<0?kept:debris[k],skin.triangle);
                 return;
@@ -523,7 +559,37 @@ struct Damage {
     }
 };
 
-inline bool sever(const Mesh& m,const TreeLimb& l,Choice c,Mesh& low,TreeLimb& a,Mesh& high,TreeLimb& b){
+// Only bark in the narrow band of the tear needs subdivision. Partition
+// it into grain columns, then clip each patch at that column's own end.
+inline void splitBark(const Skin& skin,const Polygon& p,const WoodSplit& split,Mesh& low,Mesh& high){
+    if(p.count<3)return;
+    int bin[3]={};
+    for(int axis:{0,2}){
+        float lo=p.p[0][axis],hi=lo;
+        for(int i=1;i<p.count;i++){
+            lo=std::min(lo,p.p[i][axis]);hi=std::max(hi,p.p[i][axis]);
+        }
+        int first=int(floorf(lo)),last=int(ceilf(hi))-1;
+        if(first<last){
+            Polygon a,b;
+            p.divide(axis,float((first+last+1)/2),a,b);
+            splitBark(skin,a,split,low,high);
+            splitBark(skin,b,split,low,high);
+            return;
+        }
+        bin[axis]=first;
+    }
+    voronoi::partition(p,bin[0],0,bin[2],skin.outward,[&](int i,int,int k,const Polygon& q){
+        int col=skin.g.cell(i,0,k);
+        int row=col<0?split.row:split.height[col];
+        Polygon a,b;
+        q.divide(1,float(row),a,b);
+        skin.emit(low,a);skin.emit(high,b);
+    });
+}
+
+inline bool sever(const Mesh& m,const TreeLimb& l,Choice c,Mesh& low,TreeLimb& a,Mesh& high,TreeLimb& b,
+                  const WoodSplit* split){
     auto found=std::find_if(m.grids.begin(),m.grids.end(),[&](auto& g){return g.uid==l.uid;});
     if(found==m.grids.end()){
         return !l.netVolume&&treeparts::detail::Plane(c).timber(m,l,low,a,high,b);
@@ -534,16 +600,34 @@ inline bool sever(const Mesh& m,const TreeLimb& l,Choice c,Mesh& low,TreeLimb& a
     float h=local(g,c.p).y;
     int row=int(lroundf(h));
     if(c.along>0&&fabsf(h-row)>.001f)return false;
+    if(split&&(row!=split->row||int(split->height.size())!=g.layer()))return false;
+    int first=split?split->first:row,last=split?split->last:row;
     for(uint32_t i=l.first;i<l.first+l.count;i+=3){
         const Vertex* v=m.v.data()+i;
         if(!c.along){high.v.insert(high.v.end(),v,v+3);continue;}
         Skin skin(g,v);
+        if((v->attrs&255)==Handle){
+            int id=skin.owner();
+            if(g.solid(id)){
+                int end=split?split->height[id%g.layer()]:row;
+                skin.emit(g.iy(id)<end?low:high,skin.triangle);
+                continue;
+            }
+        }
         auto& p=skin.triangle;
         float lo=std::min({p.p[0].y,p.p[1].y,p.p[2].y});
         float hi=std::max({p.p[0].y,p.p[1].y,p.p[2].y});
-        if(hi<=row||lo>=row){
+        if(hi<=first||lo>=last){
             bool below=hi==row&&lo==row?skin.outward.y>0:hi<=row;
             skin.emit(below?low:high,p);
+        }else if(first<last){
+            Polygon bottom,rest,middle,top;
+            p.divide(1,float(first),bottom,rest);
+            skin.emit(low,bottom);
+            if(rest.count<3)continue;
+            rest.divide(1,float(last),middle,top);
+            skin.emit(high,top);
+            splitBark(skin,middle,*split,low,high);
         }else{
             Polygon bottom,top;
             p.divide(1,float(row),bottom,top);
@@ -552,7 +636,15 @@ inline bool sever(const Mesh& m,const TreeLimb& l,Choice c,Mesh& low,TreeLimb& a
     }
     // A broken bond creates two exposed faces. Previous holes already
     // have a surface on the remaining atom and must never be filled in.
-    for(int k=0;k<g.nz;k++)for(int i=0;i<g.nx;i++){
+    if(split){
+        for(int col=0;col<g.layer();col++){
+            split->faces(g,col,[&](int id,int axis,int sign,bool below){
+                auto p=solid.face(unitCell(g,id),axis,sign);
+                solid.expose(low,p,axis,sign,!below);
+                solid.expose(high,p,axis,sign,below);
+            });
+        }
+    }else for(int k=0;k<g.nz;k++)for(int i=0;i<g.nx;i++){
         if(!g.solid(g.cell(i,row,k)))continue;
         if(c.along>0&&!g.solid(g.cell(i,row-1,k)))continue;
         auto p=solid.face({float(i),float(row),float(k)},1,-1);
@@ -618,8 +710,11 @@ inline bool bite(Mesh& source,int limb,const WoodGrid& g,const std::vector<int>&
     return true;
 }
 
-inline bool separate(Mesh& source,Choice where,Mesh& high){
-    return treeparts::splitWith(source,where,high,detail::sever);
+inline bool separate(Mesh& source,Choice where,Mesh& high,const WoodSplit* split){
+    return treeparts::splitWith(source,where,high,[&](const Mesh& m,const TreeLimb& l,Choice c,
+                                    Mesh& low,TreeLimb& a,Mesh& top,TreeLimb& b){
+        return detail::sever(m,l,c,low,a,top,b,split);
+    },split);
 }
 }
 

@@ -1,6 +1,6 @@
 # Replaying contact
 
-The [film](../../Output/Field/Contact.mp4) records a native Metal render. Its cameras move between locations. The field route gathers and assembles each tool, positions the player and triggers the ordinary input actions. The pine sequence begins after 22 swings. The last angle replays the fall at the rock. Timing labels in the [interactive map](../../Output/Field/Ground.html) measure simulated time from release. The film uses slow motion.
+The [film generated below](#reproduction) records a native Metal render. Its cameras move between locations. The field route gathers and assembles each tool, positions the player and triggers the ordinary input actions. The pine sequence begins after 22 swings. The last angle replays the fall at the rock. Timing labels in the [interactive map](../../Output/Field/Ground.html) measure simulated time from release. The film uses slow motion.
 
 ## Reproduction
 
@@ -24,7 +24,7 @@ xcrun clang++ -std=c++20 -O3 -IEngine Trials/Contact/Practice.cpp -o build/lesso
 ./build/lessons
 ```
 
-This regenerates the four supplied starts under `Output/Field`. Each is reloaded into a newly generated world and checked for exact archive equality. The check advances normal player movement for a second, crouching at the quarry. It then finds the actual contacted face and verifies the first swing releases material. [Recorded results](../Performance/v9-practice.txt) include initial contact energy. Personal saves are separate.
+This generates six starts under `Output/Field`. Run `make app` to use them with the optional launchers in `Output`. Each is reloaded into a newly generated world and checked for exact archive equality. The check advances normal player movement for a second, crouching at the quarry. It then finds the actual contacted face and verifies the first swing releases material. [Recorded results](../Performance/v9-practice.txt) include initial contact energy. Personal saves are separate.
 
 ## CPU replay
 

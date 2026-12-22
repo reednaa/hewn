@@ -31,14 +31,11 @@ struct Load {
 // A narrow shoot can occupy less than one cell across. Evaluate strain
 // at the outer edges of the actual clipped bond instead of assuming that
 // its centre, which can be on the neutral axis, carries all the strain.
-inline float demand(const Stress& state,const Slice::Fibre& fibre,const kerf::Section& solid) {
-    const auto& g=solid.grid;
-    auto ring=solid.face(kerf::detail::unitCell(g,fibre.atom),1,1);
+inline float demand(const Stress& state,const Slice::Fibre& fibre,const Slice& slice,V2 center,float pitch) {
     float low=0,high=0;
-    V3 p=g.local(state.centroid)/g.pitch;
-    for (int k=0;k<ring.count;k++) {
-        V3 d=ring.p[k]-p;
-        float pressure=state.normal+g.pitch*(state.dx*d.x+state.dz*d.z);
+    for (uint32_t k=fibre.first;k<fibre.end;k++) {
+        V2 d=slice.outline[k]-center;
+        float pressure=state.normal+pitch*(state.dx*d.x+state.dz*d.y);
         low=std::min(low,pressure);high=std::max(high,pressure);
     }
     float axial=std::max(high/tension,-low/compression);
@@ -98,11 +95,14 @@ inline void inspect(Mesh& m,const BranchStrain::Bend& b,Site& worst,float& peakS
     if (applied.energy<1.e-9f) return;
     auto& grid=activate(m,b.limb);
     float low=grid.local(l.a).y;
-    int first=std::max(1,int(ceilf((low+.012f)/grid.pitch)));
+    auto [begin,end]=grid.shaft();
+    int first=std::max(begin+1,int(ceilf((low+.012f)/grid.pitch)));
     float limit=low+std::min(applied.span,b.length-.012f);
-    int last=std::min(grid.ny-1,int(floorf(limit/grid.pitch)));
-    kerf::Section solid(l,grid);
-    if(b.limits.empty())b.limits.resize(grid.ny);
+    int last=std::min(end-1,int(floorf(limit/grid.pitch)));
+    if(b.limits.empty()){
+        b.layout=std::make_shared<BranchStrain::Bend::SectionLayout>(grid,l);
+        b.limits.resize(grid.ny);
+    }
     float force=simd_length(applied.force),moment=simd_length(applied.moment);
     float axial=fabsf(simd_dot(applied.force,grid.y));
     // Distinct rows read the same material and write disjoint bounds.
@@ -121,8 +121,9 @@ inline void inspect(Mesh& m,const BranchStrain::Bend& b,Site& worst,float& peakS
             if(slice.fibres.empty())continue;
             if(!limit.bending)limit=limitOf(slice,grid);
             auto state=stress(slice,grid);
+            V2 center=grid.local(state.centroid).xz/grid.pitch;
             for(auto& fibre:slice.fibres) {
-                float u=demand(state,fibre,solid);
+                float u=demand(state,fibre,slice,center,grid.pitch);
                 if (u>worst.demand) {
                     worst.limb=b.limb;worst.row=row;worst.x=x;
                     worst.demand=u;worst.applied=applied;
@@ -151,16 +152,15 @@ inline void inspect(Mesh& m,const BranchStrain::Bend& b,Site& worst,float& peakS
 
 struct Fracture {
     Result cut;
-    std::vector<int> severed;
+    WoodField previous;
     void rollback(Mesh& m) const {
         auto& grid=activate(m,cut.limb);
-        for (int id:severed) grid.bonds[id]|=2;
+        grid.bonds=previous;
     }
 };
 
-// Re-equilibrate after a break. Cracks remove longitudinal links, leaving
-// every solid cell attached to its own side. No new mass or chip is emitted
-// when a bent branch opens cleanly along a surviving material boundary.
+// The elastic energy stored in the fork pays for the same fibre ends
+// and longitudinal splits that a direct strike can open.
 inline Fracture solve(Mesh& m,BranchStrain& modes,float& peakStrain,float& peakBend) {
     Fracture result;
     if(modes.bends.empty())return result;
@@ -173,33 +173,17 @@ inline Fracture solve(Mesh& m,BranchStrain& modes,float& peakStrain,float& peakB
     auto& cut=result.cut;
     cut.limb=worst.limb;
     auto& g=activate(m,cut.limb);
-    kerf::Section solid(m.limbs[cut.limb],g);
     auto& b=modes.bends[modes.index(cut.limb)];
     float budget=worst.applied.energy;
-    while (true) {
-        auto slice=worst.applied.section(m,cut.limb,g,worst.row,worst.x);
-        if(slice.fibres.empty()){
-            cut.separated=!result.severed.empty();
-            break;
-        }
-        auto field=stress(slice,g);
-        bool snapped=false;
-        for(auto& fibre:slice.fibres) {
-            float cost=fractureWork*fibre.area*quality(m.treeId,g.uid,fibre.atom);
-            if(cost>budget||demand(field,fibre,solid)<=1)continue;
-            if(g.sever(fibre.atom,1)){
-                snapped=true;
-                result.severed.push_back(fibre.atom);
-                budget-=cost;
-            }
-        }
-        if(!snapped)break;
-        cut.hinge=std::move(slice);
-    }
-    cut.failed=int(result.severed.size());
+    result.previous=g.bonds;
+    auto start=worst.applied.section(m,cut.limb,g,worst.row,worst.x);
+    cut.separated=tear(m,cut.limb,g,cut,std::move(start),fractureWork,budget,true,
+        [&](const Stress& s,const Slice::Fibre& f,const Slice& slice,V2 center){
+            return demand(s,f,slice,center,g.pitch);
+        });
     cut.energy=worst.applied.energy-budget;
     if(cut.failed&&!cut.separated) {
-        b.limits.clear();
+        for(int j=0;j<g.ny-1;j++)if(result.previous.rows[j]!=g.bonds.rows[j])b.limits[j+1]={};
         b.angle*=sqrtf(std::max(0.f,budget/worst.applied.energy));
         modes.refresh();
     }

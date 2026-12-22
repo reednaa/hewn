@@ -1,0 +1,40 @@
+Running Kerf
+Kerf checks passed with 5256 atoms released by a crafted stone edge.
+Running Field
+Scene 0   66 gathering stops, 5.62 kg carried, 3 shots, laced shelter, gate and basket
+  37045 wood atoms released in 6615 fragments, 190.630 kg accounted for
+Scene 1   67 gathering stops, 6.83 kg carried, 3 shots, laced shelter, gate and basket
+  21379 wood atoms released in 3031 fragments, 244.022 kg accounted for
+Scene 2   67 gathering stops, 6.23 kg carried, 3 shots, laced shelter, gate and basket
+  12679 wood atoms released in 2176 fragments, 86.774 kg accounted for
+Running TimberPath
+Scene 0    tree 37, 32627 g with 1 limbs retained through two cuts, release, foundation, save and dismantling
+Scene 1    tree 11, 25983 g with 3 limbs retained through two cuts, release, foundation, save and dismantling
+Scene 2    tree 6, 23344 g with 80 limbs retained through two cuts, release, foundation, save and dismantling
+Running Archive
+  furnished home   9674710 bytes, exact round trip, damaged and truncated records rejected
+  furnished home   9673267 bytes, exact round trip, damaged and truncated records rejected
+  furnished home   9504365 bytes, exact round trip, damaged and truncated records rejected
+  notch & chips    8692270 bytes, exact round trip, damaged and truncated records rejected
+  falling tree     31162359 bytes, exact round trip, damaged and truncated records rejected
+  settled timber   31653055 bytes, exact round trip, damaged and truncated records rejected
+  launched arrow   31663137 bytes, exact round trip, damaged and truncated records rejected
+  mown meadow      32049317 bytes, exact round trip, damaged and truncated records rejected
+  cut in progress  32042020 bytes, exact round trip, damaged and truncated records rejected
+  airborne soil    32030416 bytes, exact round trip, damaged and truncated records rejected
+Running Forest
+  14 pines, 4 to 43 effective swings, 125832 persistent chips, pickup error 0.00000143 m
+Running Landing
+  drop diagnostics rock 1 hard 0 peak 0.410 damage 0 displaced 0 active 0
+  drop diagnostics rock 1 hard 1 peak 118.943 damage 995 displaced 0 active 0
+  drop diagnostics rock 0 hard 1 peak 174.671 damage 0 displaced 3338084 active 0
+  Lower on stone, 0.410 J peak, 0 atoms fractured, 0.00000 L moved, slept in 0.233 s
+  Drop on stone, 118.943 J peak, 995 atoms fractured, 0.00000 L moved, slept in 5.200 s
+  Drop on soil, 174.671 J peak, 0 atoms fractured, 3.33808 L moved, slept in 4.558 s
+  Two runs from the same moving crown agree. 26 pieces, 5 detached sprays, 4636 stone-damaged atoms, 1.9786 L soil moved.
+Running Ruin
+  scene 0, Axe, 1 swings, 2 timber sections, 1674 atoms, 2581000 mg accounted for
+  scene 1, Pick, 1 swings, 5 timber sections, 5829 atoms, 3183000 mg accounted for
+  scene 2, Axe, 1 swings, 2 timber sections, 1814 atoms, 2956000 mg accounted for
+Running StoneDamage
+Stone passed 3222 retained atom addresses in 890 mineral fragments, including an anchored and a fixed boulder.

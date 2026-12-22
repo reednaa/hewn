@@ -1,0 +1,7 @@
+--shot landing --time .026 --end -.088 --aa ultra --fps 60 --frames 219 --size 1280x720
+Apple M1 Pro | scene 0 | 1280x720 | 1154697 triangles | world 0.31 s | Metal 190.9 MiB
+Wood atoms | 1121 edge, 237 impact | 435 fragments, 1 leaf sprays | 537.38 J peak stone at -3.595 3.267 13.891 | 86.15 J peak earth, 0.6950 L displaced | 2 moving timber
+41171 stems, 6 cuts, 0 airborne, 6 landed, 0.73 g removed
+CPU            median   4.26  p95   5.27  p99   5.92  max  112.91  mean   3.91 ms
+GPU            median   8.25  p95  12.12  p99  13.83  max   15.20  mean   8.53 ms
+Wall           median  12.80  p95  17.16  p99  18.39  max  129.33  mean  12.99 ms

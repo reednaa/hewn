@@ -209,6 +209,73 @@ static void grain(){
     assert(addresses==other);
 }
 
+// Load a single reference section without an axe notch. All relief on
+// the two new surfaces must come from the material and the advancing tear.
+static std::vector<int> tear(uint64_t seed){
+    Mesh m,top;
+    tp::record(m,seed);
+    tp::rod(m,-1,TreeRole::Trunk,{},Y*.8f,.08f,.066f,9,0x885322);
+    auto& g=wood::activate(m,0);
+    auto original=g;
+    auto mass=tp::milligrams(m);
+    auto volume=tp::volume(m.limbs[0]);
+    int row=g.ny/2;
+    WoodImpact hit;
+    hit.motion=X;hit.momentum=100;
+    wood::Result result;
+    result.limb=0;result.low=row;result.high=row-1;
+    result.separated=wood::solve(m,0,g,result,-Y*9.81f,hit,true);
+    const auto& path=result.split;
+    assert(result.separated&&path.row==row&&path.first<row&&path.last>row);
+    assert((path.last-path.first)*g.pitch>.012f);
+    int side=0,ends=0;
+    for(int id=0;id<int(g.state.size());id++)if(g.solid(id)){
+        auto below=[&](int i){return g.iy(i)<path.height[i%g.layer()];};
+        for(int axis=0;axis<4;axis++)if(original.linked(id,axis)){
+            bool crosses=below(id)!=below(g.adjacent(id,axis,1));
+            assert(g.linked(id,axis)!=crosses);
+            if(crosses)++(axis==1?ends:side);
+        }
+    }
+    assert(side>0&&ends>0&&side+ends==result.failed);
+    assert(wood::detach(m,result,top));
+    assert(tp::valid(m)&&tp::valid(top)&&tp::milligrams(m)+tp::milligrams(top)==mass);
+    auto& low=m.grids.front();
+    auto& high=top.grids.front();
+    kerf::Section solid(m.limbs.front(),low);
+    double measured=0;
+    for(int i=0;i<int(original.state.size());i++){
+        assert(int(low.solid(i))+int(high.solid(i))==int(original.solid(i)));
+        if(low.solid(i))measured+=solid.volume(i);
+    }
+    assert(fabs(measured-tp::volume(m.limbs.front()))<1.e-7);
+    assert(fabs(volume-measured-tp::volume(top.limbs.front()))<1.e-7);
+    // A fresh tear has two copies of each triangle with opposite winding.
+    size_t a=0,b=0;
+    int uneven=0;
+    auto next=[](const Mesh& mesh,size_t& i){
+        while(i<mesh.v.size()&&(mesh.v[i].attrs&255)!=Handle)i+=3;
+        return i<mesh.v.size();
+    };
+    while(next(m,a)){
+        assert(next(top,b));
+        for(int j=0;j<3;j++){
+            V3 p=tp::point(m.v[a+j]);
+            assert(simd_equal(p,tp::point(top.v[b+(3-j)%3])));
+            float y=low.local(p).y/low.pitch;
+            uneven+=fabsf(y-roundf(y))>.01f;
+        }
+        a+=3;b+=3;
+    }
+    assert(!next(top,b)&&uneven>0);
+    // Recut the actual protruding fibres after changing material frames.
+    auto held=tp::toArtifact(top,seed+100);
+    assert(held);
+    Mesh recut=held->shape;
+    notch(recut,row,1,6);
+    return path.height;
+}
+
 // A real bound stone edge must intersect the same surfaces that are drawn.
 static void actualStroke(){
     struct Probe {
@@ -255,6 +322,8 @@ static void actualStroke(){
 }
 
 int main(){
+    auto heights=tear(1123);
+    assert(heights==tear(1123)&&heights!=tear(1124));
     taper();
     splinter();
     grain();

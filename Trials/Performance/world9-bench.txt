@@ -1,0 +1,16 @@
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Bench.cpp -o build/bench
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/ForestBench.cpp -o build/forest-bench
+./build/bench
+60 Hz input, 120 Hz physics. CPU milliseconds including mesh generation.
+case                   mean   median  p95     p99     max
+Trace 121437 blades, 5885 cuts, 5776 clippings on ground, 153.3014 g harvested
+idle walk              0.100   0.009   0.009   0.023  11.376
+shovel                 0.222   0.217   0.326   0.421   0.464
+pour and settle        0.203   0.157   0.405   0.494   0.622
+mower total            0.345   0.339   0.471   0.644   0.697
+  cutter + flight      0.275   0.272   0.357   0.493   0.546
+  geometry             0.070   0.065   0.117   0.152   0.171
+./build/forest-bench
+Scene 0   76 trees   193980 vertices   90 removals/replacements   mean 62.08 us   max 69.54 us
+Scene 1   53 trees   217254 vertices   90 removals/replacements   mean 63.42 us   max 150.71 us
+Scene 2   59 trees   368247 vertices   90 removals/replacements   mean 62.73 us   max 106.00 us

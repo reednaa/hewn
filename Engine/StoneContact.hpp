@@ -47,7 +47,12 @@ class StoneContact {
     // A single tool scar can expose hundreds of millimetre-scale faces
     // inside one broad cell. Refine only dense bins and preserve face order.
     static constexpr int cuts=16;
-    struct Detail {std::array<std::vector<uint32_t>,cuts*cuts> lists;};
+    // A bark triangle commonly straddles one or two fine cell boundaries.
+    // The second table holds the ordered union of a 2x2 window at each
+    // origin. It avoids both a per-query merge and duplicate contacts.
+    struct Detail {
+        std::array<std::vector<uint32_t>,cuts*cuts> lists,windows;
+    };
     std::vector<Detail> detail;
     static int part(float x,int i){
         return std::clamp(int((x*scale-(i-width/2))*cuts),0,cuts-1);
@@ -121,6 +126,8 @@ public:
                 int z0=part(f.lo.y-pad.y,j),z1=part(f.hi.y+pad.y,j);
                 for(int z=z0;z<=z1;z++)for(int x=x0;x<=x1;x++)
                     fine.lists[z*cuts+x].push_back(face);
+                for(int z=std::max(0,z0-1);z<=z1;z++)for(int x=std::max(0,x0-1);x<=x1;x++)
+                    fine.windows[z*cuts+x].push_back(face);
             }
         }
     }
@@ -177,8 +184,20 @@ public:
         for (int j=z0;j<=z1;j++) for (int i=x0;i<=x1;i++) {
             auto& bin=cells[j*width+i];
             if (bin.high+lift<minimum) continue;
-            for (uint32_t k=bin.first;k<bin.end;k++) {
-                const auto& f=faces[slots[k]];
+            auto* ids=slots.data()+bin.first;
+            size_t count=bin.end-bin.first;
+            if(bin.sub){
+                const auto& fine=detail[bin.sub-1];
+                int x=part(low.x,i),z=part(low.z,j);
+                int dx=part(high.x,i)-x,dz=part(high.z,j)-z;
+                if(dx<=1&&dz<=1){
+                    const auto& list=(dx||dz?fine.windows:fine.lists)[z*cuts+x];
+                    ids=list.data();
+                    count=list.size();
+                }
+            }
+            for (size_t k=0;k<count;k++) {
+                const auto& f=faces[ids[k]];
                 if (f.high+(f.anchor?lift:0)<minimum||simd_any(f.lo>high.xz)||simd_any(f.hi<low.xz)) continue;
                 // Visit a face once if it spans several adjacent bins.
                 if ((i>x0&&i>cell(f.lo.x))||(j>z0&&j>cell(f.lo.y))) continue;

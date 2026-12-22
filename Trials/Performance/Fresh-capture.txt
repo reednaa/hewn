@@ -1,0 +1,5 @@
+--shot fresh --aa ultra --fps 60 --frames 44 --size 1280x720
+Apple M1 Pro | scene 0 | 1280x720 | 1843133 triangles | world 0.74 s | Metal 216.4 MiB
+CPU            median   0.41  p95   3.46  p99  38.93  max   38.93  mean   1.57 ms
+GPU            median   9.88  p95  15.03  p99  18.83  max   18.83  mean  10.29 ms
+Wall           median  11.18  p95  22.06  p99  60.26  max   60.26  mean  13.74 ms

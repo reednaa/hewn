@@ -22,6 +22,27 @@ struct BranchStrain {
         // chipping and fresh cracks invalidate this broad phase.
         struct Limit {float eccentricity=0,axial=0,shear=0,bending=0;};
         mutable std::vector<Limit> limits;
+        // Only limbs that reached the exact solve need a cache key. The
+        // lattice may be shared by both halves of a cut or rebased in a
+        // new material frame. Compare its geometry as well as its identity.
+        struct SectionLayout {
+            std::shared_ptr<const WoodProfile> profile;
+            int first,last;
+            V3 origin,x,y,z,a,b;
+            float pitch,r0,r1;
+            uint32_t sides;
+            SectionLayout(const WoodGrid& g,const TreeLimb& l):
+                profile(g.state.base),first(g.state.first),last(g.state.last),
+                origin(g.origin),x(g.x),y(g.y),z(g.z),a(l.a),b(l.b),
+                pitch(g.pitch),r0(l.r0),r1(l.r1),sides(l.sides){}
+            bool matches(const WoodGrid& g,const TreeLimb& l)const{
+                return profile==g.state.base&&first==g.state.first&&last==g.state.last&&
+                    pitch==g.pitch&&r0==l.r0&&r1==l.r1&&sides==l.sides&&
+                    simd_equal(a,l.a)&&simd_equal(b,l.b)&&simd_equal(origin,g.origin)&&
+                    simd_equal(x,g.x)&&simd_equal(y,g.y)&&simd_equal(z,g.z);
+            }
+        };
+        mutable std::shared_ptr<const SectionLayout> layout;
         float subtreeMass=0;
         V3 subtreeCenter{};
         V3 peak{},incident{},prior{};
@@ -167,15 +188,18 @@ struct BranchStrain {
                 b.incident=before.incident;
                 b.incidentSpan=before.incidentSpan*fraction;
                 b.incidentWeight=before.incidentWeight;
-                // A neighbouring fork may have broken. Its intact
-                // siblings retain their exact unloaded cross sections.
-                if(!before.limits.empty()&&l.netVolume==0&&l.u0==0&&l.u1==1&&
-                   before.length==b.length&&before.section==b.section&&
-                   before.stiffness==b.stiffness){
-                    for(auto& grid:m.grids)if(grid.uid==b.uid&&size_t(grid.ny)==before.limits.size()){
-                        bool changed=false;
-                        grid.changes([&](int,uint8_t){changed=true;});
-                        if(!changed)b.limits=std::move(before.limits);
+                // A local chip or a broken sibling does not invalidate
+                // all sections of the same taper. A changed solid on either
+                // side, or a cut through the lower bond layer, invalidates
+                // that row. A split or a different profile starts cold.
+                if(before.layout&&!before.limits.empty()){
+                    for(auto& grid:m.grids)if(grid.uid==b.uid&&size_t(grid.ny)==before.limits.size()&&
+                            before.layout->matches(grid,l)){
+                        b.layout=std::move(before.layout);
+                        b.limits=std::move(before.limits);
+                        for(int r=1;r<grid.ny;r++)if(grid.state.rows[r-1]||
+                           grid.state.rows[r]||grid.bonds.rows[r-1])b.limits[r]={};
+                        break;
                     }
                 }
             }

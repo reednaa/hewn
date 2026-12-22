@@ -23,6 +23,9 @@ struct Bed:Layout {
     std::vector<Junction> joints;
     std::vector<Rim> rims;
     std::vector<Column> cells;
+    // Immutable XZ addresses stay hot without pulling nine columns of
+    // inventory and provenance into the cache for every contact query.
+    std::vector<V2> sites;
     // Offset and depth removed, for plants and embedded stones on this cell.
     std::vector<V2> supports;
     std::array<Patch,across*down> patches{};
@@ -38,11 +41,20 @@ struct Bed:Layout {
         task(0,0,size/n);
         for(auto& job:jobs)job.join();
     }
-    void create(const Landscape& world,BedStyle method){
+    void create(const Landscape& world,BedStyle method,TerrainCaps* source=nullptr){
         style=method;
         cells.resize(count);
+        if(style<BedStyle::Voronoi)sites.clear();
+        else if(source&&source->centres()){
+            const auto* input=source->centres();
+            sites.assign(input,input+count);
+        }else{
+            sites.resize(count);
+            for(int id=0;id<count;++id)sites[id]=centre(id%cols,id/cols);
+        }
         supports.assign(count,V2{0,0});
         queued.assign(count,0);
+        const auto* caps=source&&!sites.empty()?source->finish():nullptr;
         std::array<std::vector<Rim>,6> bands;
         std::array<int,6> base{};
         parallel(rows,[&](int lane,int begin,int end){
@@ -51,8 +63,12 @@ struct Bed:Layout {
           for(int j=begin;j<end;j++)for(int i=0;i<cols;i++){
             Column& cell=cells[index(i,j)];
             cell.source=uint32_t(index(i,j));
-            Polygon poly=make(i,j);
-            V2 s=centre(i,j);
+            Polygon poly;
+            if(caps&&caps[cell.source].count>=3&&caps[cell.source].count<=12){
+                const auto& cap=caps[cell.source];
+                for(uint32_t k=0;k<cap.count;k++)poly.add(cap.p[k],cap.other[k]);
+            }else poly=make(i,j,sites.data());
+            V2 s=sites.empty()?centre(i,j):sites[cell.source];
             cell.site=s;
             cell.start=int(rims.size());
             cell.count=poly.count;
@@ -90,6 +106,7 @@ struct Bed:Layout {
             cell.initial=cell.volume();
           }
         });
+        if(source)source->discard();
         size_t total=0;
         for(size_t i=0;i<bands.size();i++){base[i]=int(total);total+=bands[i].size();}
         rims.resize(total);
@@ -156,12 +173,44 @@ struct Bed:Layout {
             j.shift=weight>0?sum/weight:0.f;
         }
     }
+    // Two packed pairs of (x,z) deltas give four squared distances. FADDP
+    // matches the multiply then horizontal add of simd_length_squared,
+    // including the rounding at a Voronoi boundary.
+    static V4 distances(V4 a,V4 b){
+        a*=a;b*=b;
+#if defined(__APPLE__) && defined(__aarch64__)
+        V4 result;
+        __asm__("faddp.4s %0, %1, %2" : "=w"(result) : "w"(a),"w"(b));
+        return result;
+#else
+        return {a.x+a.y,a.z+a.w,b.x+b.y,b.z+b.w};
+#endif
+    }
     int at(V2 p)const{
         if(!inside(p))return -1;
         int i=std::min(int((p.x-x0)*perMetre),cols-1),j=std::min(int((p.y-z0)*perMetre),rows-1);
         int best=index(i,j);
         if(style<BedStyle::Voronoi)return best;
-        float closest=simd_length_squared(cells[best].site-p);
+        float closest=simd_length_squared(sites[best]-p);
+        if(i>0&&i+1<cols&&j>0&&j+1<rows){
+            const V2* s=sites.data()+best;
+            auto pair=[&](int left,int right){
+                V2 a=s[left],b=s[right];
+                return V4{a.x,a.y,b.x,b.y}-p.xyxy;
+            };
+            V4 top=distances(pair(-cols-1,-cols),pair(1-cols,-1));
+            V4 bottom=distances(pair(1,cols-1),pair(cols,cols+1));
+            float nearest=simd_reduce_min(simd_min(top,bottom));
+            // The original search prefers the centre, then row order.
+            if(nearest<closest){
+                auto a=simd_int4{0,1,2,3}|((top!=nearest)&8);
+                auto b=simd_int4{4,5,6,7}|((bottom!=nearest)&8);
+                constexpr int offsets[]{-cols-1,-cols,1-cols,-1,1,cols-1,cols,cols+1};
+                best+=offsets[simd_reduce_min(simd_min(a,b))];
+                closest=nearest;
+            }
+            if(closest<pitch*pitch)return best;
+        }
         // Sites stay in the inner 82% of each square. Beyond the first
         // ring a site is at least 1.09 pitches away. At the very edge of
         // the domain a point can still be closer to a second-ring site.
@@ -169,7 +218,7 @@ struct Bed:Layout {
             for(int y=std::max(j-r,0);y<=std::min(j+r,rows-1);y++)
                 for(int x=std::max(i-r,0);x<=std::min(i+r,cols-1);x++){
                     int me=x+y*cols;
-                    float d=simd_length_squared(cells[me].site-p);
+                    float d=simd_length_squared(sites[me]-p);
                     if(d<closest){best=me;closest=d;}
                 }
         };
@@ -178,22 +227,23 @@ struct Bed:Layout {
         return best;
     }
     // Rendering and ray contact share the same cap triangles.
-    float rimHeight(const Column& cell,const Rim& rim)const{
-        if(style==BedStyle::Steps)return cell.elevation();
-        if(style==BedStyle::Voronoi)return rim.y+cell.offset();
+    float rimHeight(const Column& cell,const Rim& rim,float delta)const{
+        if(style==BedStyle::Steps)return cell.base+delta;
+        if(style==BedStyle::Voronoi)return rim.y+delta;
         if(style==BedStyle::Joined){
-            if(rim.joint<0)return rim.y+cell.offset();
+            if(rim.joint<0)return rim.y+delta;
             const auto& j=joints[rim.joint];
-            return rim.y+blend(cell.offset(),j.shift,j.share);
+            return rim.y+blend(delta,j.shift,j.share);
         }
         int i=int((rim.p.x-x0)*perMetre+.5f),j=int((rim.p.y-z0)*perMetre+.5f);
         if(i==0||i==cols||j==0||j==rows)return rim.y;
         int a=i+j*cols;
         return rim.y+(cells[a].offset()+cells[a-1].offset()+cells[a-cols].offset()+cells[a-cols-1].offset())*.25f;
     }
+    float rimHeight(const Column& cell,const Rim& rim)const{return rimHeight(cell,rim,cell.offset());}
     float sample(int id,V2 p)const{
         const Column& cell=cells[id];
-        float h=cell.elevation();
+        float delta=cell.volume()==cell.initial?0.f:cell.offset(),h=cell.base+delta;
         if(style==BedStyle::Steps)return h;
         V2 q=p-cell.site;
         const Rim *a=&rims[cell.start+cell.count-1];
@@ -201,10 +251,13 @@ struct Bed:Layout {
             const Rim& b=rims[j];
             V2 v=a->p-cell.site,w=b.p-cell.site;
             float den=cross2(v,w);
-            if(den<-.000000001f){
-                float u0=cross2(q,w)/den,u1=cross2(v,q)/den;
+            float left=cross2(q,w),right=cross2(v,q);
+            // The winding gives a negative denominator. Reject clear
+            // misses before division, then apply the exact edge tolerance.
+            if(den<-.000000001f&&std::max(left,right)<=-.00011f*den){
+                float u0=left/den,u1=right/den;
                 if(std::min(u0,u1)>=-.0001f)
-                    return h+u0*(rimHeight(cell,*a)-h)+u1*(rimHeight(cell,b)-h);
+                    return h+u0*(rimHeight(cell,*a,delta)-h)+u1*(rimHeight(cell,b,delta)-h);
             }
             a=&b;
         }

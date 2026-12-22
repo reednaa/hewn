@@ -146,6 +146,11 @@ class Housing : public HouseRelease {
         int door=entrance(w,plan,-1,e.p.xz,true);
         if(door<0)return "Allow room for a gate";
         side=door;
+        if constexpr(requires{w.home;})if(survey){
+            for(int k=0;k<4;k++)if(validItem(looseAtWall(w,plan,k)))
+                return "Gather loose materials along the walls";
+            return w.home.checkSite(w,e,plan,door);
+        }
         return {};
     }
 
@@ -400,10 +405,17 @@ class Housing : public HouseRelease {
 
         side=(side+turns)&3;
         choice={id,part,side};
-        HousePart old=p.panels[side];
-
-        if(part==old&&p.lost[side+1]){repairing=true;return {};}
-        if(part==old)return lace();
+        if(part==p.panels[side]){
+            if(p.lost[side+1]){repairing=true;return {};}
+            return lace();
+        }
+        return panel(w,e,id,part,side);
+    }
+    template<class W>
+    std::string panel(const W& w,Eye e,int id,HousePart part,int side){
+        const auto& p=houses[id].plan;
+        choice={id,part,side};
+        if(p.panels[side]==part)return "Already fitted";
         if(p.courses(side+1))return "X unlace the boughs before refitting";
         draft.lost[side+1]=0;
         draft.panels[side]=part;
@@ -486,7 +498,7 @@ class Housing : public HouseRelease {
 
 public:
     work::Structure structure;
-    bool freeBuild=false,hinged=false;
+    bool freeBuild=false,hinged=false,survey=false;
     int choiceIndex=0;
     V3 tilt{};
     float reach=1.8f;
@@ -673,7 +685,7 @@ public:
             houses.push_back(House{p,{}});
             lock(w,houses.back());
         }
-        active=false;
+        active=survey=false;
         resetSelection();
         draft={};trade={};
         preview.v.clear();
@@ -685,7 +697,7 @@ public:
     }
 
     void toggle(){
-        active=!active;if(!active)freeBuild=false;
+        active=!active;survey=false;if(!active)freeBuild=false;
         resetSelection();
         draft={};trade={};
         choice={};
@@ -722,6 +734,19 @@ public:
         preview.v.clear();
         if(!active){valid=false;return;}
         if constexpr(requires{w.rockIndex;w.forest.index;})if(freeBuild){freePreview(w,e,inv);return;}
+        if constexpr(requires{w.home;})if(survey){
+            choice={-1,HousePart::Deck,0};
+            auto issue=foundation(w,e);
+            if(issue.empty())issue=w.home.shortage(inv);
+            valid=issue.empty();
+            title="Choose a homesite";
+            cost="Wind spindle    3 sticks + 4 flax";
+            hint=valid?"Click to stake the site and load up to 4 flax":issue;
+            previewColor=valid?0x84ffd3:0xff997a;
+            houseArt::outline(preview,draft,choice.part,choice.side,previewColor);
+            w.home.mark(preview,draft,choice.side,previewColor);
+            return;
+        }
         std::string issue=choose(w,e,focus(e));
         const int slot=HousePlan::index(choice.part,choice.side);
         bool keep=!repairing&&!weaving&&choice.house>=0&&houses[choice.house].plan.courses(slot);
@@ -802,6 +827,46 @@ public:
         // the latest movement, harvest, or terrain edit.
         update(w,e,inv);
         if(!valid)return fail(hint);
+        if constexpr(requires{w.home;})if(survey){
+            if(!w.home.stake(w,draft,choice.side))return fail("Gather 3 sticks and 4 flax");
+            toggle();
+            feedback="Site marked. Bring poles and stones here with N.";
+            return true;
+        }
+        return commit(w,e,inv,false);
+    }
+
+    // The site owns deliveries across trips. Recheck the actual terrain,
+    // access and occupied sockets before transferring any of those pieces.
+    template<class W>
+    bool fitDelivery(W& w,Eye e,const HousePlan& site,int id,HousePart part,int side,Stock& supplies){
+        if(active||part==HousePart::Empty)return false;
+        choice={id,part,side};
+        weaving=repairing=false;
+        draft=id<0?site:houses.at(id).plan;
+        int slot=HousePlan::index(part,side);
+        if(id<0){
+            int door=side;
+            if(auto why=grade(w,e,draft,door);!why.empty())return fail(why);
+        }else if(draft.lost[slot]){
+            repairing=true;
+        }else if(part==HousePart::Roof){
+            if(!draft.supportsRoof())return fail("Fit two opposite walls first");
+            draft.roof=true;draft.gable=side&1;
+        }else if(auto why=panel(w,e,id,part,side);!why.empty())return fail(why);
+        if(repairing)trade.repair(draft,slot,{},supplies);
+        else trade.plan(part,{}, {},supplies);
+        if(!trade.missing.empty())return fail("Need "+describe(trade.missing));
+        draft.stock[slot]=trade.fitted;
+        if(!commit(w,e,w.survival.inv,true))return false;
+        std::erase_if(supplies,[&](auto& a){
+            return std::find(trade.staged.begin(),trade.staged.end(),a)!=trade.staged.end();
+        });
+        return true;
+    }
+private:
+    template<class W>
+    bool commit(W& w,Eye e,Inventory& inv,bool delivered){
         if(simd_length_squared(e.p.xz-draft.center)<sq(3.8f)){
             doorMesh={};
             if(choice.part==HousePart::Deck)houseArt::deck(doorMesh,draft);
@@ -811,8 +876,10 @@ public:
                 return fail("Step clear of the work first");
         }
         const bool editing=choice.house>=0&&houses[choice.house].plan.complete();
-        if(!useStaged(w,trade.staged))return fail("Staged timber moved");
-        inv=std::move(trade.after);
+        if(!delivered){
+            if(!useStaged(w,trade.staged))return fail("Staged timber moved");
+            inv=std::move(trade.after);
+        }
         if(choice.part==HousePart::Deck&&choice.house<0){
             houses.push_back(House{draft,{}});
             lock(w,houses.back());
@@ -827,14 +894,17 @@ public:
         std::string message=std::string(houseName(choice.part))+(laced?" laced":" fitted");
         resetSelection();
         rebuild();
-        if(draft.complete()&&!laced) {
+        if(delivered){
+            if(draft.complete()&&!editing)message="Home built. Open the gate with E.";
+        }else if(draft.complete()&&!laced) {
             toggle();
-            if(!editing)message="Frame built. B to lace leafy boughs";
+            if(!editing)message="Frame built. Shift+B to lace leafy boughs";
         } else update(w,e,inv);
         feedback=std::move(message);
         return true;
     }
 
+public:
     // Scripting selects the same slot as aiming at a fitted panel. The
     // player still has to be at the site with both boughs and an actual cord.
     template<class W>
@@ -858,6 +928,7 @@ public:
 
     template<class W>
     bool remove(W& w,Eye e,Inventory& inv) {
+        if(survey)return fail("Right-click to cancel the site");
         if constexpr(requires{w.forest.rebuild();})if(freeBuild)return salvage(w,e,inv);
         if(!active)return false;
         int id=focus(e);

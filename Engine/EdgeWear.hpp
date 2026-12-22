@@ -98,11 +98,12 @@ struct EdgeContact {
     bool freeGrip=false;
     EdgeContact(const StoneEdge& blade,const WoodImpact& hit,Item held){
         freeGrip=blade.mode!=Motion::Standard;
-        driver=held==Item::Pick||blade.mode==Motion::Thrust?StoneDriver::Pick:StoneDriver::Axe;
+        driver=(freeGrip?blade.profile.point>.34f:held==Item::Pick)?StoneDriver::Pick:StoneDriver::Axe;
         normal=hit.energy*sq(saturate(-simd_dot(unit(hit.motion),hit.normal)));
         // Width at first contact grows as facets are knocked off.
         float width=std::clamp(blade.width,.012f,.091f);
         area=driver==StoneDriver::Pick?.000023f+.008f*blade.flat:.000054f+width*(.00075f+blade.flat*.46f);
+        if(freeGrip&&blade.profile.area>0)area=blade.profile.area;
         pressure=normal/(area*.0038f);
     }
     // Bind appends the two original triangle ranges, then its lashings.

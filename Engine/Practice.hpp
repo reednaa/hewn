@@ -1,6 +1,7 @@
 #pragma once
 #include "Archive.hpp"
 #include "Exhibit.hpp"
+#include <string_view>
 
 namespace sw {
 
@@ -11,6 +12,8 @@ struct PlayMode {
     const char* shot;
     const char* hint;
     bool poweredTrial=false;
+    bool workshop()const{return shot&&std::string_view(shot)=="workshop";}
+    bool arm()const{return shot&&std::string_view(shot)=="arm";}
 };
 inline constexpr PlayMode playModes[]={
     {"Survival",nullptr,"E to gather   /   I for inventory   /   H for field notes"},
@@ -20,10 +23,33 @@ inline constexpr PlayMode playModes[]={
     {"Break a Shelter Post","ruin","Swing at the corner post and watch the frame."},
     {"Brush a Low Pine","bough","Walk under the bough to bend it. Click to shear leaves."},
     {"Cut Meadow Grass","grasscut","Hold Control to crouch. Click to cut, then walk through the clippings."},
-    {"Mower Sandbox","mow","Click to power the rotor. Walk with W and set blade height with [ and ].",true}
+    {"Mower Sandbox","mow","Click to power the rotor. Walk with W and set blade height with [ and ].",true},
+    {"Inventory and Crafting","workshop","Open Recipes   /   Knap stone  →  Cord  →  Axe"},
+    {"The Draw Hand","arm","[ ]   Shot height     R   Incoming arrow     Hold click   Test draw"}
 };
 
 inline Eye practiceStart(World& world,int mode){
+    if(playModes[mode].arm()){
+        FieldRun field(world);
+        field.firstTools();
+        field.equip(Item::Bow);
+        auto eye=world.camera(0);
+        eye.p.y=world.floor(eye.p.xz)+1.58f;
+        world.arm.active=true;
+        world.arm.view=eye;
+        world.arm.pose=Forearm::position(eye,{},0);
+        world.actions.notice=0;
+        world.step(eye,0);
+        return eye;
+    }
+    if(playModes[mode].workshop()){
+        // Gather from the actual cove with the usual reach, aim and capacity checks.
+        FieldRun field(world);
+        field.start();
+        auto eye=world.camera(0);
+        world.step(eye,0);
+        return eye;
+    }
     if(playModes[mode].poweredTrial){
         auto eye=world.grassCamera(0);
         world.meadow.mower.equipped=true;

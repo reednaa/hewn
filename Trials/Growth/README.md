@@ -1,8 +1,8 @@
 # Grass and leaves
 
-[Open the frame viewer](../../Output/Field/Growth.html) · [Watch the film](../../Output/Field/Growth.mp4) · [Download the Mac kit](../../Output/Subw-Field-11.zip)
+[Build the frame viewer, film and Mac kit](#reproduce). Open `Output/Field/Growth.html` to replay the film or unpack `Output/Hewn-Field-11.zip` to use the kit.
 
-The viewer runs offline. Keep `Growth.mp4`, `Meadow.png` and `Growth.csv` beside the HTML file. Choose a chapter, pause and use the arrow keys to inspect individual frames. The readout comes from [a second simulation run](Measure.cpp) with the same inputs. It counts material in the whole scene, including pieces outside the camera. Each chapter starts a fresh world. A second replay produced an identical CSV across all 798 frames. The [checksums](SHA256.txt) identify the verified archives and film.
+The viewer runs offline. Keep `Growth.mp4`, `Meadow.png` and `Growth.csv` beside the HTML file. Choose a chapter, pause and use the arrow keys to inspect individual frames. The readout comes from [a second simulation run](Measure.cpp) with the same inputs. It counts material in the whole scene, including pieces outside the camera. Each chapter starts a fresh world. A second replay produced an identical CSV across all 798 frames. The packaging script writes checksums for the archives and film to `Trials/Growth/SHA256.txt`.
 
 ## What to look for
 
@@ -51,9 +51,9 @@ xcrun clang++ -std=c++20 -O3 -IEngine Trials/Growth/Measure.cpp -o build/Growth/
 ./build/Growth/Measure > Trials/Growth/measure.csv
 node Trials/Growth/Review.mjs
 bash Trials/Growth/Pack.sh
-./build/subw --shot mow --bench 168 --fps 30 --size 1280x720 --report build/Growth/mow.csv
-./Output/Subw.app/Contents/MacOS/subw --shot meadowwalk --window-test 135 --fps 60 --size 1280x720 --report build/Growth/window.csv
-./Output/Subw.app/Contents/MacOS/subw --shot mow --window-test 336 --fps 60 --size 1280x720 --report build/Growth/mower-window.csv
+./build/hewn --shot mow --bench 168 --fps 30 --size 1280x720 --report build/Growth/mow.csv
+./Output/Hewn.app/Contents/MacOS/hewn --shot meadowwalk --window-test 135 --fps 60 --size 1280x720 --report build/Growth/window.csv
+./Output/Hewn.app/Contents/MacOS/hewn --shot mow --window-test 336 --fps 60 --size 1280x720 --report build/Growth/mower-window.csv
 ```
 
 [Practice checks](practice.log) also tested the six hand-tool starting files. The app stages its practice worlds internally and keeps them independent from survival. The separate [play mode checks](../../Tests/PlayModes.cpp) include the powered equipment sandbox.

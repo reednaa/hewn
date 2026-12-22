@@ -2,6 +2,7 @@
 #include "Gear.hpp"
 #include "Contact.hpp"
 #include "Survival.hpp"
+#include "Forearm.hpp"
 
 namespace sw {
 struct Shaft {
@@ -10,6 +11,11 @@ struct Shaft {
     float time=0;
     ArtifactRef object;
     float drag=.0038f;
+    V3 anchor{},axis{}; // Arm-local tip and orientation while lodged.
+    void follow(const shaping::Frame& pose){
+        point=pose.point(anchor);
+        velocity=pose.direction(axis);
+    }
 };
 struct Archery {
     std::vector<Shaft> shafts;
@@ -36,40 +42,101 @@ struct Archery {
         return true;
     }
     void cancel(){drawing=false;draw=0;}
+    // Run both release clearance and ordinary flight through the same
+    // segment. A nearer solid clips the path before any tissue can change.
+    template<class W>
+    void trace(W& w,Shaft& s,V3 end,const shaping::Frame& previous){
+        V3 start=s.point,hit;
+        auto impact=sweepContact(w,start,end,hit);
+        V3 stop=impact==Impact::Flight?end:hit;
+        auto plants=[&](V3 from,V3 to){
+            if constexpr(requires{w.shaftPlants(s,from,to);})w.shaftPlants(s,from,to);
+        };
+        V3 brushed=start;
+        auto& arm=w.arm;
+        if(arm.active){
+            V3 a=shaping::inversePoint(previous,start);
+            V3 b=shaping::inversePoint(arm.pose,end);
+            float fraction=simd_length(stop-start)/std::max(.000001f,simd_length(end-start));
+            float edge=std::clamp(s.object->diameter*.14f,.001f,.003f);
+            auto pass=arm.sweep(a,blend(a,b,fraction),edge,[&](float t){
+                // No foliage beyond a lodged arrow may be disturbed.
+                brushed=blend(start,stop,t);
+                plants(start,brushed);
+                return .5f*s.object->milligrams()*1.e-6f*simd_length_squared(s.velocity);
+            });
+            if(pass.stopped){
+                s.impact=Impact::Arm;
+                s.anchor=pass.anchor;
+                s.axis=unit(V3{simd_dot(arm.pose.x,s.velocity),simd_dot(arm.pose.y,s.velocity),
+                               simd_dot(arm.pose.z,s.velocity)});
+                s.follow(arm.pose);
+                return;
+            }
+            if(pass.initial>0)s.velocity*=sqrtf(pass.energy/pass.initial);
+        }
+        plants(brushed,stop);
+        s.impact=impact;s.point=stop;
+        if(impact!=Impact::Flight){
+            if constexpr(requires{w.arrowImpact(s,start,end);})w.arrowImpact(s,start,end);
+        }
+    }
+    // Fire one of the player's actual arrows from a practice rest in
+    // front of the arm. Nothing constrains it to hit once it is in flight.
+    template<class W>
+    bool incoming(W& w){
+        auto& arm=w.arm;
+        auto& inv=w.survival.inv;
+        auto weapon=inv.find(Item::Bow),arrow=inv.find(Item::Arrow);
+        if(!arm.active||!weapon||!arrow||drawing||arm.reach>0||arm.turn>0||arm.inspecting)return false;
+        float speed=workshop::profile(weapon->parts).speed(*arrow,.65f);
+        if(speed<1)return false;
+        V3 target=arm.pose.point({0,0,Forearm::lanes[arm.lane].z});
+        float distance=1.35f,time=distance/speed;
+        Shaft shaft{target-arm.pose.x*distance,arm.pose.x*speed+Y*(4.905f*(time+1.f/120.f))};
+        if(!inv.takeId(arrow->id,shaft.object))return false;
+        shafts.push_back(shaft);
+        shots++;
+        return true;
+    }
     template<class W>
     bool fire(W& w,Eye eye,Item held=Item::Bow){
         Inventory& inv=w.survival.inv;
         auto bow=inv.find(held),arrow=projectile(inv);
         if(!drawing||!bow||!arrow){cancel();return false;}
         auto profile=workshop::profile(bow->parts);
+        if(w.arm.active){
+            float limit=w.arm.limit();
+            if(limit<=0){cancel();return false;}
+            draw=std::min(draw,limit);
+        }
         float speed=profile.speed(*arrow,draw);
         if(speed<=0){cancel();return false;}
         float offset=profile.drift+std::clamp(arrow->curve*.23f,-.012f,.012f);
         V3 dir=unit(eye.forward()+eye.right()*offset);
-        Shaft shaft{eye.p+dir*.64f,dir*speed};
+        V3 start=eye.p,end=eye.p+dir*.64f;
+        if(w.arm.active){
+            auto hold=gear::bowHold(eye,*bow,draw,recoil,w.meadow.clock,arrow,true);
+            start=hold.nock;
+            end=start+hold.aim*arrow->length;
+        }
+        Shaft shaft{start,dir*speed};
         shaft.drag=std::clamp(.0038f*sq(arrow->diameter/.020f)*110.f/arrow->grams,.0006f,.026f);
         if(!inv.takeId(arrow->id,shaft.object)){cancel();return false;}
-        V3 hit;
-        shaft.impact=sweepContact(w,eye.p,shaft.point,hit);
-        if constexpr(requires{w.shaftPlants(shaft,eye.p,hit);})
-            w.shaftPlants(shaft,eye.p,shaft.impact==Impact::Flight?shaft.point:hit);
-        if(shaft.impact!=Impact::Flight){
-            auto end=shaft.point;
-            shaft.point=hit;
-            if constexpr(requires{w.arrowImpact(shaft,eye.p,end);})w.arrowImpact(shaft,eye.p,end);
-        }
+        trace(w,shaft,end,w.arm.pose);
         shafts.push_back(shaft);
         cancel();
         recoil=1;
         shots++;
         return true;
     }
-    int target(Eye eye)const{
+    int target(Eye eye,bool inspecting=false)const{
         float best=.24f;
         int found=-1;
         for(int i=0;i<int(shafts.size());i++){
             auto& s=shafts[i];
             if(s.impact==Impact::Flight)continue;
+            if(inspecting&&s.impact==Impact::Arm)return i;
             V3 offset=s.point-unit(s.velocity)*(.47f*s.object->length)-eye.p;
             float d=simd_length(offset);
             if(d>2.43f)continue;
@@ -90,7 +157,7 @@ struct Archery {
         if(w.bed.revision==bed&&w.housing.revision==structure&&w.forest.revision==trees&&
            w.survival.revision==nodes&&stores==baskets)return;
         for(auto& s:shafts){
-            if(s.impact==Impact::Flight)continue;
+            if(s.impact==Impact::Flight||s.impact==Impact::Arm)continue;
             V3 near=s.point-unit(s.velocity)*.088f;
             V3 far=s.point+unit(s.velocity)*.088f;
             V3 hit;
@@ -123,30 +190,44 @@ struct Archery {
         trees=w.forest.revision;nodes=w.survival.revision;baskets=stores;
     }
     template<class W>
-    void step(W& w,float dt){
+    void step(W& w,float dt,Eye eye){
         if(drawing)draw=saturate(draw+dt*1.37f);
         recoil=std::max(0.f,recoil-4.f*dt);
+        auto& arm=w.arm;
+        auto previous=arm.pose;
+        if(arm.active){
+            arm.advance(dt);
+            arm.view=eye;
+            draw=std::min(draw,arm.limit());
+            V3 nock{};
+            auto weapon=w.survival.inv.find(w.actions.held);
+            arm.reach=std::clamp(arm.reach+(drawing&&weapon?8.f:-6.f)*dt,0.f,1.f);
+            bool holding=weapon&&w.actions.drawingTool();
+            if(arm.reach>0&&holding){
+                auto arrow=projectile(w.survival.inv);
+                nock=gear::bowHold(eye,*weapon,draw,recoil,w.meadow.clock,arrow,true).nock;
+            }
+            if(drawing||w.actions.striking())arm.inspecting=false;
+            arm.turn=saturate(arm.turn+(arm.inspecting?3.f:-4.f)*dt);
+            arm.pose=Forearm::position(eye,nock,holding?arm.reach:0.f,smooth(0,1,arm.turn));
+        }
         for(size_t i=0;i<shafts.size();){
             auto& s=shafts[i];
+            if(s.impact==Impact::Arm)s.follow(arm.pose);
             if(s.impact!=Impact::Flight){++i;continue;}
             s.velocity.y-=9.81f*dt;
             s.velocity*=1.f-s.drag*simd_length(s.velocity)*dt;
             V3 next=s.point+s.velocity*dt;
             s.time+=dt;
-            V3 hit;
-            auto hitKind=sweepContact(w,s.point,next,hit);
-            if constexpr(requires{w.shaftPlants(s,s.point,hit);})
-                w.shaftPlants(s,s.point,hitKind==Impact::Flight?next:hit);
-            if(hitKind!=Impact::Flight){
-                auto start=s.point;
-                s.point=hit;
-                s.impact=hitKind;
-                if constexpr(requires{w.arrowImpact(s,start,next);})w.arrowImpact(s,start,next);
-            }else s.point=next;
-            if(s.time>8.f||fabsf(s.point.x)>20.f||s.point.z< -3.4f||s.point.z>24.f||s.point.y<-.6f){
+            trace(w,s,next,previous);
+            if(s.impact!=Impact::Arm&&(s.time>8.f||fabsf(s.point.x)>20.f||s.point.z< -3.4f||s.point.z>24.f||s.point.y<-.6f)){
                 outside.push_back(std::move(s.object));
                 shafts[i]=shafts.back();shafts.pop_back();
             }else ++i;
+        }
+        if(arm.active&&drawing){
+            draw=std::min(draw,arm.limit());
+            if(arm.limit()<=0)cancel();
         }
     }
     void render(Mesh& mesh)const{

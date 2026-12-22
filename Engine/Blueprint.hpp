@@ -96,7 +96,7 @@ struct Book {
 inline Book starters(){
     Book b;
     auto add=[&](std::string id,std::string name,std::vector<Step> steps){
-        Design d{"field."+id,name,"","Subw","Field guides","",1,steps};
+        Design d{"field."+id,name,"","Hewn","Field guides","",1,steps};
         d.description=std::to_string(steps.size())+(steps.size()==1?" step / ":" steps / ")+verb(steps[0].op);
         b.entries.emplace(d.key(),d);
     };

@@ -327,10 +327,7 @@ public:
                     continue;
                 }
             }
-            for(uint32_t j=l.first;j<l.first+l.count;j++){
-                const Vertex& v=m.v[j];
-                g.v.emplace_back(fibre.point(shaping::xyz(v)),fibre.direction(shaping::normal(v)),v.albedo,v.attrs);
-            }
+            shaping::rigid(g,m.v.data()+l.first,l.count,fibre);
         }
     }
     // A clipped edge creates new material points. Interpolate their

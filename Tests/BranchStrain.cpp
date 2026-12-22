@@ -36,6 +36,35 @@ static Mesh forked(float radius){
     treeparts::rod(m,0,TreeRole::Branch,{},X*.85f-Y*.48f,radius,radius,8,0x78502e);
     return m;
 }
+static void refitLimits(){
+    auto m=forked(.022f);
+    auto& grid=wood::activate(m,1);
+    BranchStrain modes;
+    auto inspect=[&](BranchStrain& strain){
+        assert(strain.fit(m));
+        auto& b=strain.bends.front();
+        b.peak=Z*.11f;
+        b.capacity=.93f;
+        wood::bending::Site worst(b);
+        float peak=0;
+        wood::bending::inspect(m,b,worst,peak);
+        return worst;
+    };
+    inspect(modes);
+    int row=grid.ny/2;
+    auto& limits=modes.bends.front().limits;
+    assert(limits[row-5].bending>0&&limits[row].bending>0);
+    float intact=limits[row-5].bending;
+    assert(grid.erase(grid.cell(grid.nx/2,row,grid.nz/2)));
+    assert(modes.fit(m));
+    auto& next=modes.bends.front().limits;
+    assert(next[row-5].bending==intact&&!next[row].bending&&!next[row+1].bending);
+    BranchStrain cold;
+    auto reused=inspect(modes),fresh=inspect(cold);
+    assert(reused.limb==fresh.limb&&reused.row==fresh.row&&reused.demand==fresh.demand);
+    grid.mask(0,row);
+    assert(modes.fit(m)&&modes.bends.front().limits.empty());
+}
 static void dropped(float radius,float height,bool rock,bool breaks){
     Rig rig;
     if(rock){
@@ -93,6 +122,35 @@ static void throughFork(){
     float initial=simd_length(modes.frame({},2).point(tip)-tip);
     for(int i=0;i<240;i++){modes.advance(1.f/240);modes.finish(1.f/240);}
     assert(initial>0&&simd_length(modes.frame({},2).point(tip)-tip)<initial*.001f);
+}
+static void tearAndRollback(){
+    auto m=forked(.022f);
+    auto& grid=wood::activate(m,1);
+    auto before=grid;
+    BranchStrain modes;
+    assert(modes.fit(m));
+    modes.bends.front().peak=Z*.35f;
+    float strain=0,bend=0;
+    auto failure=wood::bending::solve(m,modes,strain,bend);
+    auto& cut=failure.cut;
+    assert(cut.separated&&cut.split.last>cut.split.first);
+    int axial=0,side=0;
+    grid.changes([&](int,uint8_t bits){
+        axial+=bool(bits&2);
+        side+=std::popcount(unsigned(bits&13));
+    });
+    assert(axial>0&&side>0&&cut.failed==axial+side);
+    failure.rollback(m);
+    assert(grid.state==before.state&&grid.bonds==before.bonds);
+
+    // An impact that exhausts its work leaves a partial crack.
+    WoodImpact hit;
+    hit.stone=true;hit.motion=X;hit.momentum=100;hit.energy=.012f;
+    wood::Result partial;
+    partial.low=grid.ny/2;partial.high=partial.low-1;
+    assert(!wood::solve(m,1,grid,partial,-Y*9.81f,hit,false));
+    assert(partial.failed>0&&partial.energy>0&&partial.energy<=hit.energy);
+    assert(grid.state==before.state&&grid.bonds!=before.bonds);
 }
 static Downwood& log(Rig& w,int id,V3 axis,float radius,float h){
     auto& body=w.forest.wood.emplace_back();
@@ -180,6 +238,8 @@ static void rooted(){
 }
 int main(){
     setbuf(stdout,nullptr);
+    refitLimits();
+    tearAndRollback();
     strikeLimit();
     rooted();
     throughFork();

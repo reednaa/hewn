@@ -1,0 +1,1307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hewn · Crafting at Sea Arch</title>
+<style>
+:root {
+  color-scheme:dark; --ink:#182926; --paper:#fff6e0; --muted:#d0d9cb;
+  --line:#fff5cd42; --gold:#ffdd8b; --glass:rgba(15,30,29,.91);
+  --margin:clamp(16px,3vw,48px); --serif:Georgia,'Times New Roman',serif;
+  font:15px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#183932;color:var(--paper);user-select:none;-webkit-user-select:none;overflow:hidden}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;touch-action:manipulation;border:none;background:none;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:background .15s,color .15s,box-shadow .15s}
+button:focus-visible,a:focus-visible{outline:3px solid #ffb333;outline-offset:4px}
+button:disabled{opacity:.45;cursor:default}
+svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+[hidden]{display:none!important}
+h1,h2,h3,p{margin:0}
+h1,h2,h3{font:normal 33px/1.12 var(--serif);letter-spacing:-.025em}
+#game,#ground,#shade,#world,#effect,#veil{position:absolute;inset:0;width:100%;height:100%}
+#game{overflow:hidden;isolation:isolate;touch-action:none}
+#shade{pointer-events:none;background:linear-gradient(#061e21b0,transparent 19%,transparent 68%,#05151454 82%,#07191bf0),radial-gradient(ellipse at 51% 46%,transparent 50%,#051c234d 100%)}
+#effect{pointer-events:none;z-index:24}
+header{position:absolute;left:var(--margin);right:var(--margin);top:clamp(16px,3.6vh,44px);display:flex;align-items:center;justify-content:space-between;pointer-events:none}
+#place{display:flex;align-items:center;gap:16px;filter:drop-shadow(0 2px 8px #09212290);text-shadow:0 1px 4px #1029208a}
+#place>svg{width:52px;height:56px;stroke-width:1.4}
+.kicker{font-weight:650;font-size:11px;line-height:1.4;letter-spacing:.19em;text-transform:uppercase}
+#place h1{font-size:clamp(28px,2.7vw,43px)}
+#controls{display:flex;gap:9px;pointer-events:auto}
+.round{width:43px;height:43px;border-radius:50%;border:1px solid var(--line);background:#0c292ad6}
+.round:hover:not(:disabled),.glass button:hover:not(:disabled),.hit{background-color:#3d5248;color:white}
+.round:disabled{opacity:.75;color:#bbc7b9}
+.glass{background:var(--glass);border:1px solid var(--line);box-shadow:0 6px 24px #03161438,inset 0 0 0 2px #0e252439;backdrop-filter:blur(15px);-webkit-backdrop-filter:blur(15px);border-radius:15px}
+.piece{position:absolute;transform:translate(-50%,-50%);overflow:visible;touch-action:none;cursor:grab;border-radius:50%}
+.piece canvas{position:absolute;left:-15%;top:-15%;width:130%;height:130%;pointer-events:none;transition:transform .18s,filter .18s}
+.piece:is(:hover,:focus-visible,.active,.target) canvas{transform:translateY(-6px);filter:drop-shadow(0 0 2px #fff3bb) drop-shadow(0 4px 5px #3117074d)}
+.piece.target canvas{filter:drop-shadow(1px 1px 0 #fff2ab) drop-shadow(-1px -1px 0 #fff2ab) drop-shadow(0 0 12px #fff2ab)}
+.tag{position:absolute;left:50%;bottom:95%;transform:translate(-50%,-19px);display:flex;align-items:center;gap:6px;font-weight:550;letter-spacing:.005em;white-space:nowrap;padding:5px 12px 6px;font-size:14px;line-height:1.3;color:#fff8e9;background:#102421e8;border:1px solid #fff8d457;border-radius:20px;box-shadow:0 2px 5px #37230f35}
+.tag:before,.tag:after{content:"";position:absolute;top:100%;left:50%;height:18px;width:1px;background:#fff6df;box-shadow:0 1px 3px #331e0a77}
+.tag:after{top:calc(100% + 16px);width:6px;height:6px;border-radius:50%;transform:translateX(-45%)}
+:is(.active,.target,:hover,:focus-visible)>.tag{background:#ffe5a1;color:#2a2d22}
+.dragging .piece:not(.target) .tag{visibility:hidden}
+.dragging .source{opacity:.32}
+.dragging .piece.target .tag{display:flex!important;visibility:visible}
+#controls{z-index:1}
+#dock #goal{white-space:normal;max-width:92vw;font-size:clamp(9px,2.9vw,11px)}
+#goal .steps{flex-shrink:0}
+#journal h2,#journal .entry b{overflow-wrap:anywhere}
+#guideArrow{position:absolute;overflow:visible;pointer-events:none;stroke:#fffced;filter:drop-shadow(0 2px 2px #3c270a99);stroke-width:2.2}
+#guideArrow path:first-child{stroke-dasharray:5 8;animation:march 2s linear infinite}
+@keyframes march{to{stroke-dashoffset:-39}}
+#dock{position:absolute;z-index:5;bottom:max(3.6vh,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;align-items:stretch;padding:6px;border-radius:19px;gap:4px}
+#dock button{position:relative;border-radius:13px;min-width:clamp(129px,12vw,185px);height:clamp(56px,8vh,79px);justify-content:start;padding:0 clamp(10px,1.2vw,24px);gap:12px;text-align:left}
+#dock button>svg{width:31px;height:31px;stroke-width:1.3}
+#dock button div{white-space:nowrap;display:grid}
+#dock b{font-size:15px;font-weight:600}
+#dock small{font-size:12px;color:#c1cfc1}
+#dock canvas{width:44px;height:46px;pointer-events:none}
+#dock button[data-id]{cursor:grab;padding:0 11px;touch-action:none}
+#dock button[data-id] small{color:var(--gold)}
+#dock button.active,.glass button.active,button.hit{box-shadow:inset 0 0 0 1.5px var(--gold);background:#dcbc5c28}
+.rule{width:1px;background:var(--line);margin:11px 2px;flex-shrink:0}
+#hint{position:absolute;z-index:4;bottom:calc(100% + clamp(12px,2.4vh,28px));left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px;width:max-content;max-width:94vw;text-align:center;text-shadow:0 1px 3px #07180c,0 3px 18px #081c11;pointer-events:none}
+#hint:before{content:"";position:absolute;inset:-25% -16% -40%;z-index:-1;background:radial-gradient(ellipse,#081b16ba,transparent 72%);pointer-events:none}
+#goal{pointer-events:auto;width:max-content!important;flex-direction:row!important;white-space:nowrap;padding:0 8px!important;justify-content:center!important;min-width:0!important;height:24px!important;color:var(--gold);text-shadow:inherit;gap:11px!important}
+#goal:hover{background:#1c352dcc}
+#goal .steps{display:flex;gap:6px}
+.steps i{display:block;width:7px;height:7px;border:1px solid;transform:rotate(45deg)}
+.steps i.done{background:currentColor}
+#tip{font:normal clamp(20px,2.05vw,34px)/1.2 var(--serif);letter-spacing:-.018em}
+#selection{position:absolute;z-index:6;bottom:calc(max(3.6vh,env(safe-area-inset-bottom)) + clamp(56px,8vh,79px) + 28px);left:50%;transform:translateX(-50%);max-width:95vw;width:max-content;padding:12px 14px;display:flex;align-items:center;gap:16px}
+#selection b{font:22px var(--serif)}
+#selection small{display:block;color:var(--muted);margin-top:3px}
+#selection nav,.row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.btn{padding:10px 15px;min-height:42px;font-weight:560;border:1px solid var(--line);border-radius:10px;line-height:1.2}
+.btn.primary,.glass .btn.primary{background:var(--gold);color:#152c29;border-color:transparent}
+.btn.primary:hover:not(:disabled),.glass .btn.primary:hover:not(:disabled){background:#ffebb7;color:var(--ink)}
+.close{width:36px;height:36px;border-radius:50%;flex-shrink:0}
+#ghost{position:absolute;opacity:.82;pointer-events:none;z-index:30;transform:translate(-50%,-55%);filter:drop-shadow(0 20px 10px #1e180980)}
+#toast{position:absolute;z-index:25;left:50%;top:3.5vh;transform:translateX(-50%);padding:10px 18px;max-width:90vw;white-space:nowrap;pointer-events:none;text-align:center}
+#veil{z-index:10;display:flex;align-items:center;justify-content:center;background:#071b1db8;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.sheet{width:min(560px,94vw);max-height:94%;padding:clamp(18px,3vw,38px);overflow-y:auto;touch-action:pan-y;overscroll-behavior:contain;position:relative}
+.title{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.title .kicker{color:var(--gold);margin-bottom:5px}
+.sheet p,.pack p{line-height:1.5;color:var(--muted);margin:10px 0 16px}
+.sheet section{border-top:1px solid var(--line);padding:16px 0 5px}
+.sheet h3{font-size:23px}
+#work{text-align:center;width:min(740px,96vw);background:radial-gradient(ellipse at 50% 43%,#536255ed,#172b29f7 63%);padding:clamp(16px,3vw,32px)}
+#work .title{text-align:left}
+#view{display:block;width:100%;height:clamp(165px,44vh,500px);cursor:grab;touch-action:none}
+#work .row{justify-content:center}
+#work p{margin:4px 0 15px}
+#work input{accent-color:var(--gold);max-width:33vw}
+#work label{display:flex;align-items:center;gap:6px}
+#pack{position:absolute;z-index:4;right:var(--margin);bottom:calc(max(3.6vh,env(safe-area-inset-bottom)) + clamp(56px,8vh,79px) + 32px);padding:18px;width:clamp(315px,32vw,488px);max-height:70vh}
+#pack .title h2{font-size:26px}
+#pack p{font-size:13px;margin:10px 0 0}
+#bag{position:relative;height:clamp(180px,39vh,470px);margin-top:12px;border:2px dashed #dcc28a85;border-radius:23px;background-color:#705133;background-image:repeating-linear-gradient(117deg,#fff1c909 0px 1px,#21160f14 2px 3px),repeating-linear-gradient(23deg,#ead69b0f 0 1px,transparent 1px 3px);box-shadow:inset 0 0 30px #180e07d6,0 0 0 5px #4a3928}
+#bag .piece{min-width:38px;min-height:38px}
+#bag .tag{display:none;font-size:12px}
+#bag .piece:is(:hover,:focus-visible,.active) .tag{display:flex}
+#bag .piece:is(:hover,:focus-visible,.active){z-index:3}
+#bag.hit{border-color:var(--gold)}
+#journal{background:#f4e9cb;color:#283831;border:1px solid #af9866;box-shadow:0 3px #b7a27a,0 5px #e1ceaa,0 8px #6d4a30,0 30px 90px #03111188;width:min(660px,95vw);--line:#4d503c44;--muted:#545a45;--gold:#875422}
+#journal button:hover:not(:disabled){background:#e1d4ae;color:#20352f}
+#journal .primary{color:#fffbe9;background:#26443b}
+#journal .primary:hover:not(:disabled){background:#3e5e50;color:#fffbe9}
+#journal .entry{display:flex;text-align:left;justify-content:flex-start;width:100%;min-height:81px;border-top:1px solid var(--line);gap:16px}
+.entry canvas{width:78px;height:70px;filter:sepia(.5);flex-shrink:0}
+.entry span{flex:1}
+.entry b{display:block;font:23px var(--serif);margin-bottom:3px}
+.entry small{color:var(--muted);font-size:14px}
+#journal .row{margin-top:12px}
+#journal input{accent-color:#26443b;padding:10px;min-height:40px;background:#fffae866;border:1px solid var(--line);border-radius:6px;max-width:100%;color-scheme:light}
+#journal ol{padding-left:25px;line-height:1.6}
+#journal li{padding:6px}
+#journal .illustration{display:block;margin:auto;width:185px;height:130px;filter:sepia(.45)}
+#journal .caption{font:italic 16px var(--serif);margin:20px 0 10px}
+#journal .entries{margin-top:6px}
+@media (max-width:950px){
+ #dock button{padding:0 10px;min-width:119px;gap:7px}
+ #dock .rule{margin:10px 0}
+ #dock button>svg{width:26px}
+ #toast{top:14vh}
+ #selection{gap:8px;flex-direction:column;padding:10px}
+ #selection small{display:inline;margin-left:7px}
+ #selection .btn{padding:8px 11px}
+ #pack{max-height:70vh}
+}
+@media(max-width:700px){
+ #view{height:clamp(184px,77vw,350px)}
+ #dock{padding:4px;gap:1px;width:95vw;justify-content:space-between;bottom:max(14px,env(safe-area-inset-bottom))}
+ #dock button,#dock button[data-id]{flex:1;gap:3px;flex-direction:column;justify-content:center;min-width:0;width:24%;height:68px;padding:0;text-align:center}
+ #dock button>svg,#dock canvas{width:25px;height:25px}
+ #dock b{font-size:12px}
+ #dock small{font-size:11px;max-width:21vw;text-overflow:ellipsis;overflow:hidden}
+ #place{gap:8px}
+ #place>svg{width:31px;height:40px}
+ #place h1{font-size:25px}
+ .kicker{font-size:10px}
+ .round{width:37px;height:37px}
+ #controls{gap:5px}
+ .tag{font-size:12px;padding:4px 8px;transform:translate(-50%,-14px)}
+ .tag:before{height:13px}.tag:after{top:calc(100% + 11px)}
+ #tip{font-size:21px}
+ #selection{bottom:calc(90px + max(14px,env(safe-area-inset-bottom)))}
+ #selection nav{gap:4px;justify-content:center}
+ #selection b{font-size:18px}
+ #selection small{font-size:12px}
+ #selection .btn{font-size:13px;min-height:36px;padding:6px 10px}
+ #selection .btn svg{display:none}
+ #pack{right:2.5vw;width:95vw;bottom:calc(90px + max(14px,env(safe-area-inset-bottom)));padding:13px}
+ #pack .title h2{font-size:23px}
+ #pack .kicker{display:none}
+ #bag{height:23vh;min-height:128px;margin-top:6px}
+ #toast{font-size:13px;white-space:normal;width:max-content}
+ .entry canvas{width:56px;height:60px}
+ h2{font-size:28px}
+ .sheet .btn{padding:10px}
+}
+@media(max-height:590px){
+ #dock{bottom:8px}
+ #dock button,#dock button[data-id]{height:43px;flex-direction:row}
+ #dock small{display:none}
+ #dock #hint{gap:0;bottom:calc(100% + 4px)}
+ #tip{font-size:18px}
+ #selection{bottom:74px;padding:6px 10px}
+ #selection small{display:none}
+ #selection .btn{padding:5px 10px;min-height:32px}
+ .tag{font-size:11px;padding:3px 7px;transform:translate(-50%,-8px)}
+ .tag:before{height:8px}.tag:after{top:calc(100% + 6px)}
+ #place .kicker,#place>svg{display:none}
+ header{top:10px}
+ #place h1{font-size:24px}
+ #pack{bottom:75px;padding:10px}
+ #pack p,#pack .kicker{display:none}
+ #bag{height:38vh;min-height:100px}
+ #work{padding:14px 22px}
+ #work p{font-size:13px;margin:3px 0 6px}
+ #view{height:41vh;min-height:100px}
+ #work h2{font-size:24px}
+}
+@media(max-width:700px) and (max-height:590px){
+ #dock button,#dock button[data-id]{flex-direction:column;height:49px;gap:2px}
+ #dock #goal{flex-direction:row}
+ #pack{bottom:76px}
+ #game.packing header{display:none}
+}
+@media(max-width:700px) and (max-height:590px) and (min-width:461px){
+ #pack{width:42vw}
+ #place{display:none}
+ #game.packing #world .tag{font-size:10px}
+}
+@media(max-width:700px) and (max-height:780px) {
+ #game.packing #place{visibility:hidden}
+ #game.packing header{top:8px}
+ #game.packing .round{width:32px;height:32px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<main id="game" aria-label="Crafting at Sea Arch">
+  <canvas id="ground" aria-hidden="true"></canvas>
+  <div id="shade"></div>
+  <section id="world" aria-label="Loose materials"></section>
+  <header>
+    <div id="place">
+      <svg viewBox="0 0 52 56" aria-hidden="true">
+        <path d="M4 34 18 13l11 17m-6-10 5-8 18 26M12 30l5-7 11 17m-6-8 6-9 7 11M4 41q6-5 13 0t13 0 14 0M12 47q4 3 10 0t11 0"/>
+        <circle cx="37" cy="11" r="5"/><path d="m2 28 3-5m5-7 4-5m31 9 4 6"/>
+      </svg>
+      <div><div class="kicker">Hewn &nbsp; / &nbsp; Crafting</div><h1>Sea Arch</h1></div>
+    </div>
+    <nav id="controls" aria-label="Scene controls"></nav>
+  </header>
+  <aside id="pack" class="glass pack" hidden></aside>
+  <footer id="dock" class="glass"></footer>
+  <aside id="selection" class="glass" hidden></aside>
+  <div id="veil" hidden></div>
+  <div id="toast" class="glass" role="status" hidden></div>
+  <canvas id="effect" aria-hidden="true"></canvas>
+  <canvas id="ghost" hidden></canvas>
+  <input type="file" id="import" accept=".json,application/json" hidden>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const paths={
+  undo:'M8 4 3 9l5 5M3 9h11a6 6 0 0 1 0 12h-4',
+  reset:'M3 10a9 9 0 1 1 1 7M3 4v6h6',
+  help:'M9 9a3 3 0 1 1 5 2.2c-1.4.9-2 1.3-2 2.8M12 17v.3M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
+  pack:'M4 19V9a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3ZM9 4a3 3 0 0 1 6 0M4 13H2v6h2m16-6h2v6h-2M7 13h10v6H7ZM7 8h10M9 8v2',
+  journal:'M3 4q5-2 9 1 4-3 9-1v16q-5-2-9 1-4-3-9-1ZM12 5v16M6 8q1-1 3 0m-3 3q1-1 3 0m6-3q1-1 3 0m-3 3q1-1 3 0',
+  hand:'M7 20c-1.5-1.5-3-5-5-9a1.45 1.45 0 0 1 2.6-1.2l2.3 3.6V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v8q0 7-7 7-3 0-5-2Z',
+  close:'M6 6l12 12M18 6 6 18',
+  next:'m9 5 7 7-7 7',
+  back:'M20 12H4m7-7-7 7 7 7',
+  inspect:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
+  share:'M12 16V3m-5 5 5-5 5 5M4 13v8h16v-8',
+  plus:'M12 4v16M4 12h16',
+  strike:'M3 21 15 9M7 7l4-4 10 10-4 4ZM4 6 2 5m3 5H2m17 7v4m-4-2-1 3',
+  turn:'M20 10q-1-5-8-5-10 0-10 7t10 7q7 0 9-4M16 9l5 2 1-5',
+  arrow:'M4 12h16m-7-7 7 7-7 7',
+};
+const icon=name=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[name]+'"/></svg>';
+function button(cmd,label,symbol='',style='btn'){
+  return '<button data-cmd="'+cmd+'" class="'+style+'">'+(symbol?icon(symbol):'')+label+'</button>';
+}
+const circle=(cmd,label,symbol=cmd,style='round')=>'<button data-cmd="'+cmd+'" aria-label="'+label+'" title="'+label+'" class="'+style+'">'+icon(symbol)+'</button>';
+const closeButton=()=>circle('close','Close','close','close');
+const title=(a,b)=>'<div class="title"><div><div class="kicker">'+a+'</div><h2>'+b+'</h2></div>'+closeButton()+'</div>';
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const mix=(a,b,t)=>a+(b-a)*t, PI=Math.PI, TAU=2*PI;
+const random=seed=>()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+const motion=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+function surface(canvas,w,h,dpr=Math.min(devicePixelRatio,2)){
+  canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
+  const c=canvas.getContext('2d');c.scale(dpr,dpr);return c;
+}
+function polygon(c,p,fill,stroke,width=1){
+  c.beginPath();for(const [x,y] of p)c.lineTo(x,y);
+  if(fill){c.closePath();c.fillStyle=fill;c.fill()}
+  if(stroke){c.strokeStyle=stroke;c.lineWidth=width;c.stroke()}
+}
+function ellipse(c,x,y,rx,ry,col,angle=0){
+  c.beginPath();c.ellipse(x,y,rx,ry,angle,0,TAU);c.fillStyle=col;c.fill();
+}
+function gradient(c,x,y,X,Y,...cols){
+  let g=c.createLinearGradient(x,y,X,Y);
+  cols.forEach((col,i)=>g.addColorStop(i/(cols.length-1),col));return g;
+}
+function soft(c,x,y,w,h,col){
+  c.save();c.translate(x,y);c.scale(w,h);
+  let g=c.createRadialGradient(0,0,0,0,0,1);g.addColorStop(0,col);g.addColorStop(1,'transparent');
+  c.fillStyle=g;c.fillRect(-1,-1,2,2);c.restore();
+}
+
+
+// A fixed patch of the shore. Keep the expensive painting off the input path.
+function beach(){
+  const c=surface($('ground'),innerWidth,innerHeight,Math.min(devicePixelRatio,1.5,2400/innerWidth));
+  const W=1600,H=900,S=Math.min(innerHeight/H,innerWidth/W);
+  c.scale(innerWidth/W,innerHeight/H);
+  const shape=innerHeight/innerWidth*W/H,sy=clamp(1/shape,.45,1.4);
+  const r=random(9921),pick=a=>a[Math.floor(r()*a.length)];
+  c.fillStyle=gradient(c,0,0,1300,920,'#22797b','#78c2af','#e6c987','#99733e','#35482d');c.fillRect(0,0,W,H);
+  c.fillStyle=gradient(c,0,-50,40,345,'#095764','#087e87','#48b9b3','#b8dfbb');c.fillRect(0,0,W,390);
+  for(let i=0;i<2300;i++){
+    const x=r()*W,y=r()*330,w=r()*r()*104+4;
+    polygon(c,[[x-w,y],[x,y-5*r()],[x+w,y+1],[x+w*.3,y+r()*8]],pick(['#09586518','#194e6917','#ceffe419','#fffcb91e','#c0fff01e']));
+  }
+  for(let i=0;i<950;i++){
+    const x=850+(r()-r())*880,y=r()*223;
+    ellipse(c,x,y,2+r()**3*23,.3+r()**3*1.5,pick(['#fffddbb0','#ffffff55','#ffffff99','#80f0eda8']),-.07);
+  }
+  const coast=x=>139+44*Math.sin(x*.007)+28*Math.cos(x*.0035)+x*.018;
+  for(let i=0;i<4;i++){
+    let pts=[[0,H]];
+    for(let x=0;x<=W;x+=20)pts.push([x,coast(x)+r()*12+[-24,-11,-5,21][i]]);
+    polygon(c,[...pts,[W,H]],['#d7f3cd55','#e1f6dbb0','#b8a374',gradient(c,0,100,0,800,'#e4d9a6','#987642','#88613c')][i]);
+  }
+  function rock(x,y,w,h,colors){
+    h*=sy;
+    const p=[[x-w,y+h*.48],[x-w*.76,y-h*.53],[x-w*.1,y-h],[x+w*.67,y-h*.73],[x+w,y+h*.1],[x+w*.5,y+h*.87],[x-w*.58,y+h]];
+    soft(c,x+w*.32,y+h*.52,w*1.65,h*1.4,'#151f1fed');
+    polygon(c,p,colors[3]);
+    const a=[x+w*(r()-.5)*.65,y-h*.31],b=[x-w*.21,y+h*.35];
+    polygon(c,[p[0],p[1],p[2],a,b],colors[1]);
+    polygon(c,[p[1],p[2],p[3],a,[x-w*.63,y-h*.19]],colors[0]);
+    polygon(c,[a,p[3],p[4],b],colors[2]);
+    polygon(c,[p[0],b,p[4],p[5],p[6]],'#071a271a');
+  }
+  const palettes=[['#ede2bd','#c1b89b','#8e8d7d','#696d5f'],['#9cae99','#748384','#526567','#344749'],['#dcb486','#be8960','#916747','#644533'],['#c8c4b4','#8e9992','#646e69','#494f49']];
+  for(let i=0;i<570;i++){
+    const x=r()*W,y=coast(x)+r()*r()*162,w=2+r()**5*23;
+    rock(x,y,w,w*(.4+r()*.48),pick(palettes));
+  }
+  for(const [x,y,w] of [[36,65,137],[177,119,73],[347,189,51],[390,199,23],[1235,169,65],[1330,121,91],[1450,136,57],[1600,72,92],[42,564,190],[1490,446,98],[1212,727,126]])rock(x,y,w,w*.75,pick(palettes));
+  // Main slab, with a broken rim and strata.
+  const slab=[[65,570],[148,352],[338,213],[574,170],[780,186],[995,146],[1202,196],[1416,325],[1544,545],[1320,749],[1051,810],[709,795],[420,845],[206,740]];
+  const center=[790,475];
+  const rim=slab.map(([x,y])=>[x+(x-800)*.045+18,y+42+r()*69]);
+  polygon(c,rim,'#514f41');
+  slab.forEach((a,i)=>{
+    const j=(i+1)%slab.length;
+    polygon(c,[a,slab[j],rim[j],rim[i]],pick(['#706449','#998663','#6e6955','#474d44']));
+  });
+  polygon(c,slab,gradient(c,210,135,1257,818,'#e1d7b2','#efdfb4','#e0cc9f','#ad9978'));
+  c.save();c.clip();
+  for(let i=0;i<1450;i++){
+    let x=r()*W,y=100+r()*820,w=r()**3*147+6;
+    polygon(c,[[x-w*.6,y+3],[x+w*.26,y-w*.37],[x+w*.83,y-w*.18],[x+w*.15,y+w*.14]],
+      pick(['#805b2a0c','#84673d09','#7783770e','#fff9cb1f','#fffddd21','#fffef01f']));
+  }
+  for(let i=0;i<42;i++){
+    let [x,y]=pick(slab),pts=[[x,y]],dx=(800-x)*r()*.52,dy=(500-y)*r()*.59;
+    for(let j=0;j<7;j++)pts.push([x+dx*j/7+r()*29,y+dy*j/7+r()*25]);
+    polygon(c,pts,null,'#80644044',.5+r()*2.3);
+    polygon(c,pts.map(([x,y])=>[x,y-2]),null,'#fffce77a',1.6);
+  }
+  for(let i=0;i<46;i++){
+    let [x,y]=pick(slab),edge=r()*.3;
+    x=mix(x,800,edge);y=mix(y,475,edge);
+    for(let j=0;j<50;j++)ellipse(c,x+(r()-r())*74,y+(r()-r())*50,2+r()**2*12,1+r()*6,pick(['#86913e55','#c0b23955','#5e7c4855','#faf3c880']));
+  }
+  for(let i=0;i<12800;i++){
+    const x=r()*W,y=r()*H,s=r()**5*3+.4;
+    ellipse(c,x,y,s,s*.65,pick(['#6e583140','#68442620','#fffaee69','#534d362a']),-.28);
+  }
+  c.restore();
+  slab.forEach(([x,y],i)=>{
+    const b=slab[(i+1)%slab.length];
+    polygon(c,[[x,y],b,[mix(b[0],center[0],r()*.11),mix(b[1],center[1],r()*.09)]],i<6?'#fffad69a':'#695e4633');
+  });
+  // Leaves in shadow and small pools of light on the stone.
+  const foliage=document.createElement('canvas'),branches=surface(foliage,W,H,.5);
+  function shade(c,x,y,k,a){
+    c.save();c.translate(x,y);c.rotate(a);c.scale(k,k);
+    c.fillStyle='#142833';c.strokeStyle=c.fillStyle;c.lineWidth=10;
+    c.beginPath();c.moveTo(0,-90);c.lineTo(28,530);c.stroke();
+    for(let j=0;j<115;j++){
+      const Y=r()*500,X=(r()-r())*(540-Y)*.59;
+      ellipse(c,X,Y,32+r()*110,10+r()*22,'#142833',X<0?-.65:.65);
+    }
+    c.restore();
+  }
+  shade(branches,230,42,1.28,-.57);shade(branches,1096,-110,.86,-.55);
+  shade(branches,1410,347,1.2,-.34);shade(branches,156,634,1.2,-1.37);
+  c.save();c.globalAlpha=.29;c.filter='blur('+Math.max(4,14*S)+'px)';
+  c.drawImage(foliage,0,0,W,H);
+  c.restore();
+  function blade(x,y,dx,dy,w,col){
+    polygon(c,[[x-w*.55,y],[x+dx*.32-w*.55,y+dy*.6],[x+dx,y+dy],[x+dx*.35+w*.39,y+dy*.58],[x+w*.5,y]],col);
+  }
+  function tuft(x,y,k,bright){
+    let colors=bright?['#799438','#94ab34','#afbf46','#54752f','#b5c93b','#e1cb48','#588530']:['#324f2b','#163e30','#5d812d','#467332','#2b5e30','#8eab34','#2e4926'];
+    soft(c,x+10*k,y,70*k,24*k,'#172e18cf');
+    for(let i=0;i<21;i++){
+      const d=(r()-.44)*110*k,h=(20+r()*65)*k;
+      blade(x+(r()-.5)*45*k,y+r()*14*k,d,-h*sy,(4+9*r())*k,pick(colors));
+    }
+  }
+  function flower(x,y,size,color){
+    const h=size*sy*(1+r())*2;
+    polygon(c,[[x-5,y+h],[x-2,y+h*.29],[x,y]],null,'#536832',size*.16);
+    ellipse(c,x,y+2*sy,size*1.2,size*.8*sy,'#673435');
+    for(let j=0;j<6;j++){
+      const a=j*TAU/6;
+      ellipse(c,x+Math.cos(a)*size*.7,y+Math.sin(a)*size*.53*sy,size*.59,size*.44*sy,j%2?color[0]:color[1],a);
+    }
+    ellipse(c,x,y,size*.43,size*.35*sy,'#ffc141');ellipse(c,x-size*.1,y-size*.08,size*.21,size*.16*sy,'#ffed82');
+  }
+  function sprig(x,y,h,angle){
+    c.save();c.translate(x,y);c.scale(1,sy);c.rotate(angle);
+    polygon(c,[[0,0],[7,-h*.5],[0,-h]],null,'#b9b74a',h*.012);
+    for(let i=0;i<11;i++){
+      for(let sign of [-1,1]){
+        const t=i/12+.04,Y=-h*t,X=sign*h*(.31-t*.25),b=-h*(.15-t*.045);
+        const O=[6*Math.sin(t*PI),Y];
+        polygon(c,[O,[X*.68,Y+b*.27],[X,Y+b],[X*.44,Y+b*.72]],pick(['#41742e','#709e3c','#47864a','#89a844']));
+        polygon(c,[O,[X,Y+b],[X*.44,Y+b*.72]],'#ddf37755');
+      }
+    }
+    c.restore();
+  }
+  for(let i=0;i<410;i++){
+    const x=r()*W,y=r()*H,edge=Math.abs(x-800)/800;
+    if(y<coast(x)+55||edge<.92-((y-511)/490)**2*.53-r()*.12&&y<850-r()*84)continue;
+    tuft(x,y,.65+r(),r()>.47);
+  }
+  for(const [x,y,a,h] of [[-8,490,.91,334],[86,385,.26,217],[1662,670,-.94,359],[1515,321,-.92,222],[110,917,.96,363],[1312,909,-.58,276],[356,920,-.07,204]])sprig(x,y,h,a);
+  for(let [x,y,s,t] of [[147,582,18,0],[292,712,12,1],[361,805,19,2],[1476,378,16,1],[1386,668,16,0],[245,270,10,1],[1321,262,10,2],[1000,818,10,1]]){
+    let color=[['#ea5539','#f6763e'],['#fff6d9','#fffff2'],['#977fc8','#ceafff']][t];
+    for(let i=0;i<14;i++)flower(x+(r()-r())*116,y+(r()-r())*87*sy,s*(.36+r()*.66),color);
+  }
+  for(let i=0;i<61;i++){
+    const x=186+r()*1228,y=192+r()*582;
+    if(Math.abs(x-800)<468&&Math.abs(y-440)<210)continue;
+    if(i%3)rock(x,y,3+r()**2*14,3+r()*7,pick(palettes));
+    else{
+      let a=r()*PI*2;
+      c.save();c.translate(x,y);c.rotate(a);
+      soft(c,4,4,28,11,'#61482b88');ellipse(c,0,0,23,6,pick(['#c36c29','#d19d38','#a1a333']));
+      polygon(c,[[-23,0],[28,0]],null,'#78411e',1);
+      c.restore();
+    }
+  }
+  // A single grain pass ties the painted layers together.
+  let grain=c.getImageData(0,0,c.canvas.width,c.canvas.height),d=grain.data;
+  for(let i=0;i<d.length;i+=4){
+    const noise=(r()+r()-1)*14;
+    d[i]+=noise;d[i+1]+=noise;d[i+2]+=noise;
+  }
+  c.putImageData(grain,0,0);
+}
+
+
+// Original low-poly specimens. World, pack, journal and close-ups project the same meshes.
+const kinds={
+  hammer:['Hammerstone',224,162,'Dense · rounded grip'],
+  rock:['River stone',244,174,'Brittle · fine grain'],
+  core:['Stone core',175,119,'Broken face · solid base'],
+  flake:['Stone flake',152,117,'Thin · cutting edge'],
+  branch:['Pine branch',386,148,'Straight · knot near the end'],
+  fibre:['Plant fibre',256,152,'Long · flexible strands'],
+  cord:['Cord',206,142,'Twisted plant fibres'],
+  stake:['Pointed stick',396,143,'Carved end · pine'],
+  fit:['Fitted head',368,235,'Loose joint · needs binding'],
+  axe:['Stone hatchet',390,244,'Bound stone edge · pine grip'],
+  frame:['Forked poles',364,260,'Loose joint · needs binding'],
+  support:['A-frame',332,290,'Lashed poles · shelter support']
+};
+const meshes=new Map();
+function mesh(kind,seed=123,angle=0){
+  let key=[kind,seed,angle].join('/');
+  if(meshes.has(key))return meshes.get(key);
+  const f=[],r=random(seed),tri=(a,b,c,col,texture)=>f.push({pts:[a,b,c],col,texture,value:.91+r()*.17});
+  function join(rows,col,texture){
+    for(let j=1;j<rows.length;j++)for(let i=0;i<rows[j].length;i++){
+      const n=(i+1)%rows[j].length,a=rows[j-1],b=rows[j];
+      let color=typeof col==='function'?col(i,j):col;
+      tri(a[i],b[i],b[n],color,texture);tri(a[i],b[n],a[n],color,texture);
+    }
+  }
+  function stone(type,size,x,y,z,rot=0){
+    let flat=type==='flake',round=type==='hammer',N=round?11:8;
+    let rings=[],colors=round?[141,148,149]:flat?[84,104,118]:[76,94,110];
+    const radii=Array.from({length:N},()=>.86+r()*.23);
+    for(let [j,[height,rad]] of [[-.75,.02],[-.4,.79],[0,1],[.46,.83],[.72,.46],[.8,.002]].entries()){
+      let row=[];
+      for(let i=0;i<N;i++){
+        let a=TAU*(i+.12*r()+j*.075)/N;
+        let R=rad*radii[i]*(.95+r()*.1),X=Math.cos(a)*R,Y=Math.sin(a)*R*(round?.71:.68);
+        let Z=height*(flat?.45:.87)+(.5-r())*rad*.13;
+        if(flat){X-=.14*height;Y*=1.1+.39*X;Z*=1-.8*X}
+        if(type==='core')X=Math.min(.53,X)+.14;
+        row.push([x+size*(X*Math.cos(rot)-Y*Math.sin(rot)),y+size*(Y*Math.cos(rot)+X*Math.sin(rot)),z+size*Z]);
+      }
+      rings.push(row);
+    }
+    join(rings,(i,j)=>flat&&j===4&&i<3?[152,176,176]:colors,'stone');
+  }
+  function branch(pointed,x,y,rot,length,z=0){
+    let rows=[],N=11,wood=[180,117,60],bark=[122,69,37],sap=[246,201,127];
+    const point=(u,v,d)=>[x+length*(u*Math.cos(rot)-v*Math.sin(rot)),y+length*(u*Math.sin(rot)+v*Math.cos(rot)),z+d*length];
+    const knots=[[-1,.001],[-.992,.078],[-.946,.085],[-.59,.073],[-.12,.068],[.19,.076],[.48,.062],[.77,.061],[.994,pointed?.003:.056],[1,.001]];
+    for(let [u,rad] of knots){
+      let row=[];
+      for(let i=0;i<N;i++){
+        const a=i*TAU/N;
+        row.push(point(u+(r()-.5)*.012,Math.cos(a)*rad+.04*Math.sin(4*u),Math.sin(a)*rad));
+      }
+      rows.push(row);
+    }
+    join(rows,(i,j)=>j===1||j===9||pointed&&j===8?sap:(i===1||i===4||i===6&&j>3||i===3&&j<4)?wood:bark,'bark');
+    for(const [u,sign] of [[-.29,-1],[.47,1]]){
+      let ring=[];
+      for(let t of [0,1,1.02]){
+        ring.push(Array.from({length:7},(_,i)=>{
+          let a=i*TAU/7,rad=t>1?.0001:.049-t*.022;
+          return point(u+t*.118+Math.cos(a)*rad,(.03+t*.14)*sign+.04*Math.sin(4*u),.009+Math.sin(a)*rad);
+        }));
+      }
+      join(ring,(i,j)=>j===2?sap:bark);
+    }
+  }
+  function lash(x,y,h,w,rot){
+    let rows=[];
+    for(let j=0;j<=65;j++){
+      let a=j*TAU/13;
+      const X=(j/65-.5)*w,Y=Math.cos(a)*h,Z=Math.sin(a)*h*.83;
+      rows.push(Array.from({length:5},(_,i)=>{
+        const b=TAU*i/5,u=X+Math.cos(b)*w*.13,v=Y+Math.sin(b)*Math.cos(a)*w*.135;
+        return [x+u*Math.cos(rot)-v*Math.sin(rot),y+v*Math.cos(rot)+u*Math.sin(rot),Z+Math.sin(b)*Math.sin(a)*w*.135+4];
+      }));
+    }
+    join(rows,[202,143,62]);
+  }
+  if(['rock','core','flake','hammer'].includes(kind))stone(kind,kinds[kind][1]*.425,0,0,0);
+  if(kind==='branch'||kind==='stake')branch(kind==='stake',0,0,-.28,174);
+  if(kind==='fit'||kind==='axe'){
+    branch(false,-12,20,-.24,158);
+    stone('flake',76,93,-18,14,-1.36+angle*PI/180);
+    if(kind==='axe'){
+      lash(89,-7,65,22,.64);
+      lash(90,-9,65,20,-.61);
+      lash(27,10,18,22,-.24);
+    }
+  }
+  if(kind==='frame'||kind==='support'){
+    let a=.57+angle*.005;
+    branch(false,-Math.sin(a)*96,0,-PI/2+a,149);
+    branch(false,Math.sin(a)*96,0,-PI/2-a,149,19);
+    if(kind==='support')lash(0,-96*Math.cos(a),28,36,PI/2);
+  }
+  if(kind==='fibre'){
+    for(let i=0;i<66;i++){
+      let x=-118+r()*44,Y=(r()-.5)*41,z=r()*18,L=160+r()*60;
+      let col=[[225,165,57],[183,112,31],[241,198,91],[225,179,82],[254,220,117]][i%5];
+      let rows=[];
+      for(let j=0;j<=7;j++){
+        let u=x+L*j/7,v=Y*(.32+Math.abs(u/75))+.34*u+Math.sin(u/30)*5+r()*5;
+        rows.push([[u,v-1.8,z],[u,v+1.8,z+1],[u,v+1,z-1]]);
+      }
+      join(rows,col);
+    }
+    lash(0,0,17,24,.42);
+  }
+  if(kind==='cord'){
+    let rows=[];
+    for(let j=0;j<=210;j++){
+      let a=j*TAU/44,R=73-19*j/210;
+      rows.push(Array.from({length:7},(_,i)=>{
+        let b=i*TAU/7+a*.7;
+        return [(R+5*Math.cos(b))*Math.cos(a),(.65*R+5*Math.cos(b))*Math.sin(a),5*Math.sin(b)+j*.11];
+      }));
+    }
+    join(rows,(i,j)=>j%2?[177,111,44]:[224,161,63]);
+    lash(0,-42,23,29,0)
+  }
+  if(meshes.size>64)meshes.clear();
+  meshes.set(key,f);
+  return f;
+}
+function paint(c,item,x,y,scale,yaw=0,pitch=-.19,roll=0,shadow=true){
+  const cs=Math.cos,sn=Math.sin;
+  function project([X,Y,Z]){
+    const a=X*cs(yaw)+Z*sn(yaw),b=Z*cs(yaw)-X*sn(yaw),d=Y*cs(pitch)-b*sn(pitch);
+    return [a*cs(roll)-d*sn(roll),d*cs(roll)+a*sn(roll),Y*sn(pitch)+b*cs(pitch)];
+  }
+  let model=mesh(item.kind,item.seed,item.angle);
+  const faces=model.map(face=>{
+    const [a,b,d]=face.pts.map(project);
+    const [u,v,w]=[b[0]-a[0],b[1]-a[1],b[2]-a[2]], [p,q,t]=[d[0]-a[0],d[1]-a[1],d[2]-a[2]];
+    const nx=v*t-w*q,ny=w*p-u*t,nz=u*q-v*p;
+    const light=(-.46*nx-.64*ny+.61*nz)*Math.sign(nz)/(Math.hypot(nx,ny,nz)||1);
+    return {...face,a,b,d,depth:(a[2]+b[2]+d[2])/3,light};
+  }).sort((a,b)=>a.depth-b.depth);
+  c.save();c.translate(x,y);c.scale(scale,scale);
+  if(shadow){
+    c.save();c.translate(6,9);c.fillStyle='#24180d38';c.beginPath();
+    for(const {a,b,d} of faces){
+      c.moveTo(...a);c.lineTo(...b);c.lineTo(...d);c.closePath();
+    }
+    c.fill();c.restore();
+    let [,w,h]=kinds[item.kind];
+    c.save();
+    if(['branch','stake','axe','fit'].includes(item.kind)){
+      c.rotate(-.26);
+      soft(c,0,item.parts?30:14,w*.53,36,'#251810b0');
+      if(item.parts)soft(c,100,22,86,92,'#251810b0');
+    }else if(item.kind==='support'||item.kind==='frame'){
+      for(const sign of [-1,1]){
+        c.save();c.translate(57*sign,10);c.rotate(-sign*.57);
+        soft(c,0,0,44,156,'#25181088');c.restore();
+      }
+    }else{
+      if(item.kind==='fibre')c.rotate(.36);
+      soft(c,6,16,w*.54,item.kind==='fibre'?48:h*.52,'#251810c9');
+    }
+    c.restore();
+  }
+  const rng=random(123);
+  c.lineJoin='round';
+  for(const {a,b,d,light,col,value,texture} of faces){
+    const tone=(.68+Math.max(-.31,light)*.57)*value;
+    const color='rgb('+col.map((v,i)=>Math.round(v*tone+[9,4,0][i]*light)).join(',')+')';
+    polygon(c,[a,b,d],color,color,.62/Math.max(.65,scale));
+    if(!texture)continue;
+    // Mineral flecks and bark follow the projected face.
+    const amt=texture==='stone'?22:5;
+    for(let i=0;i<amt;i++){
+      let u=rng(),v=(1-u)*rng(),X=a[0]+u*(b[0]-a[0])+v*(d[0]-a[0]),Y=a[1]+u*(b[1]-a[1])+v*(d[1]-a[1]);
+      if(texture==='stone')ellipse(c,X,Y,.25+rng()*1.55,.2+rng()*.74,rng()>.55?'#ffeec33d':'#0b122227',-.5);
+      else{
+        let t=(1-u-v)*rng();
+        polygon(c,[[X,Y],[X+t*(b[0]-a[0]),Y+t*(b[1]-a[1])]],null,i%2?'#693d255e':'#ffdc9959',.85);
+      }
+    }
+  }
+  c.restore();
+}
+function thumbnail(el,item,w,h,shadow=false){
+  const pad=shadow&&el!==$('ghost')?1.3:1;
+  const c=surface(el,w*pad,h*pad,2);c.translate(w*(pad-1)/2,h*(pad-1)/2);
+  paint(c,item,w/2,h/2,Math.min(w/kinds[item.kind][1],h/kinds[item.kind][2]),0,-.19,0,shadow)
+}
+
+
+// A move changes a location. A cut or joint records the actual inputs in its result.
+let serial=0;
+function piece(kind,grams,x,y,at='world',extra={}){
+  let id=++serial;
+  return {id,kind,grams,x,y,at,seed:731*id,...extra};
+}
+function initial(){
+  serial=0;
+  return [
+    piece('hammer',830,34,39),piece('rock',640,62,39),
+    piece('branch',420,39,66),piece('fibre',55,69,64),
+    piece('branch',370,31,27,'pack'),piece('fibre',58,71,68,'pack'),piece('rock',515,28,71,'pack')
+  ];
+}
+let items=initial(),history=[],selected=null,drag=null,work=null,packOpen=false;
+const get=id=>items.find(p=>p.id===id);
+const find=kind=>items.find(p=>p.kind===kind);
+const where=at=>items.filter(p=>p.at===at);
+const nameOf=p=>kinds[p.kind][0],grams=p=>p.grams+' g';
+const small=()=>innerWidth<=700;
+const examples=[
+  {name:'Stone hatchet',kind:'axe',steps:['strike','fit','bind'],angle:0},
+  {name:'Pointed stick',kind:'stake',steps:['strike','carve'],angle:0},
+  {name:'Shelter support',kind:'support',steps:['cross','bind'],angle:0}
+];
+let guide=examples[0],library=[];
+const notes={
+  strike:'Strike a river stone with another stone to split off an edge.',
+  fit:'Fit the stone flake across the end of a branch.',
+  carve:'Draw the edge of the stone flake along a branch to carve a point.',
+  cross:'Cross two pine branches near their ends.',
+  twist:'Twist a bundle of plant fibre into cord.',
+  bind:'Wrap the joint with cord or plant fibre and pull it tight.'
+};
+const cues={
+  strike:'Drag one stone onto the other.',
+  fit:'Drag the stone flake onto the branch.',
+  carve:'Drag the flake onto a branch and choose Carve.',
+  cross:'Bring a second branch from your backpack.',
+  twist:'Select plant fibre and twist it into cord.',
+  bind:'Drag the fibre onto the loose joint.'
+};
+function nextStep(){
+  if(!guide)return 0;
+  const {kind,steps}=guide;
+  if(find(kind))return steps.length;
+  if((kind==='axe'&&find('fit'))||(kind==='support'&&find('frame')))return steps.indexOf('bind');
+  if(steps.includes('strike')&&find('flake'))return 1;
+  return 0;
+}
+function checkpoint(){
+  history.push(structuredClone(items));
+  if(history.length>40)history.shift();
+}
+let timer;
+function message(text){
+  $('toast').textContent=text;$('toast').hidden=false;
+  clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,2600);
+}
+// One reachable area scales with the viewport. Opening the pack makes room for both surfaces.
+const stackPack=()=>small()&&(innerHeight>590||innerWidth<=460);
+function area(at){
+  if(at==='pack'){
+    let b=$('bag').getBoundingClientRect();return {left:b.left,top:b.top,w:b.width,h:b.height};
+  }
+  const narrow=stackPack(),side=packOpen&&!narrow;
+  const w=side?innerWidth-$('pack').offsetWidth-24:innerWidth;
+  const h=packOpen&&narrow?$('pack').getBoundingClientRect().top*1.03:innerHeight;
+  return {left:0,top:0,w,h};
+}
+function locate(p){
+  const box=area(p.at),bag=p.at==='pack',tall=box.h>box.w;
+  let [,w,h]=kinds[p.kind];
+  let scale=bag?Math.min(box.w/915,box.h/634):Math.min(box.w/1410,box.h/870);
+  if(!bag&&tall)scale=Math.min(box.w/(w>=320?990:884),box.h/800);
+  let X=box.w*p.x/100,Y=box.h*p.y/100;
+  if(!bag&&tall){
+    X=box.w*(.5+(p.x-50)/73);
+    if(p.kind==='branch'||p.kind==='stake')X-=box.w*.04;
+  }
+  if(!bag&&packOpen&&stackPack())Y=box.h*(.5+(p.y-50)/74);
+  w*=scale;h*=scale;
+  const tag=bag?0:innerHeight<=590?26:47;
+  const pad=bag?4:9;
+  X=clamp(X,Math.max(w/2+pad,bag?0:57),box.w-Math.max(w/2+pad,bag?0:57));
+  Y=clamp(Y,h/2+tag+pad+(bag?0:32),box.h-h/2-pad-(bag||packOpen&&small()?0:Math.min(140,innerHeight*.16)));
+  return {x:X,y:Y,w,h,box};
+}
+function coords(e,at){
+  let {left,top,w,h}=area(at),x=100*(e.clientX-left)/w,y=100*(e.clientY-top)/h;
+  if(at==='world'){
+    if(h>w)x=50+(x-50)*.73;
+    if(packOpen&&stackPack())y=50+(y-50)*.74;
+  }
+  return {x:clamp(x,0,100),y:clamp(y,0,100)};
+}
+function drawGroup(parent,at){
+  parent.replaceChildren();
+  for(let p of where(at)){
+    const {x,y,w,h}=locate(p),el=document.createElement('button');
+    el.className='piece'+(p.id===selected?' active':'');el.dataset.id=p.id;
+    el.setAttribute('aria-label',nameOf(p)+', '+grams(p));
+    Object.assign(el.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
+    el.innerHTML='<canvas></canvas><span class="tag">'+nameOf(p)+'</span>';
+    thumbnail(el.firstChild,p,w,h,true);parent.append(el);
+  }
+}
+function showGuide(){
+  if(selected||packOpen||!guide)return;
+  let a=find('hammer'),b=find('rock');
+  if(guide.steps[nextStep()]!=='strike'||!a||!b||a.at!=='world'||b.at!=='world')return;
+  let A=locate(a),B=locate(b),x=A.x+A.w*.49,X=B.x-B.w*.5,w=X-x;
+  if(w<29||Math.abs(A.y-B.y)>80)return;
+  const bend=Math.min(65,w*.36),svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.id='guideArrow';svg.style.left=x+'px';svg.style.top=A.y+'px';svg.style.width=w+'px';svg.style.height='1px';
+  svg.innerHTML='<path d="M4 0 Q '+w*.5+' '+(-bend)+' '+(w-3)+' '+(B.y-A.y)+'"/><circle cx="2" cy="0" r="4" fill="#fffced"/><path d="m'+(w-16)+' '+(B.y-A.y+1)+' 14 -1 -5 -13"/>';
+  $('world').append(svg);
+}
+function hand(at,label){
+  const p=where(at)[0];
+  return '<button data-at="'+at+'" '+(p?'data-id="'+p.id+'"':'')+' class="'+(p&&selected===p.id?'active':'')+'">'+
+    (p?'<canvas></canvas>':icon('hand'))+'<div><b>'+label+'</b><small>'+(p?nameOf(p):'Empty')+'</small></div></button>';
+}
+function render(){
+  $('controls').innerHTML=circle('undo','Undo last change')+circle('reset','Reset the shore')+circle('help','How to play');
+  $('controls').firstChild.disabled=!history.length;
+  if(!get(selected))selected=null;
+  const picked=get(selected),pack=where('pack'),n=nextStep(),done=guide&&n===guide.steps.length;
+  let tip=guide?(done?'Open the journal to remember your work.':cues[guide.steps[n]]):'Bring two pieces together to see what fits.';
+  if(guide?.steps[n]==='cross'&&where('world').filter(p=>p.kind==='branch').length>1)tip='Drag one branch across the other.';
+  if(guide?.steps[n]==='bind'&&find('cord'))tip='Drag the cord onto the loose joint.';
+  const progress=guide?'<span class="steps">'+guide.steps.map((_,i)=>'<i class="'+(i<n?'done':'')+'"></i>').join('')+'</span>':'';
+  $('dock').innerHTML=
+    hand('left','Left hand')+hand('right','Right hand')+'<span class="rule"></span>'+
+    '<button data-cmd="pack" data-at="pack" aria-expanded="'+packOpen+'" class="'+(packOpen?'active':'')+'">'+icon('pack')+'<div><b>Backpack</b><small>'+pack.length+' piece'+(pack.length===1?'':'s')+'</small></div></button>'+
+    '<button data-cmd="journal">'+icon('journal')+'<div><b>Journal</b><small>'+library.length+' saved</small></div></button>'+
+    '<div id="hint" '+(picked||packOpen?'hidden':'')+' aria-live="polite"><button id="goal" data-cmd="goal" class="kicker">'+(guide?esc(guide.name)+(done?' · Complete':''):'Explore freely')+progress+'</button><div id="tip">'+tip+'</div></div>';
+  for(const b of $('dock').querySelectorAll('[data-id]'))thumbnail(b.firstChild,get(+b.dataset.id),72,68);
+  $('dock').firstChild.firstChild.style.transform='scaleX(-1)';
+  if(where('left').length)$('dock').firstChild.firstChild.style.transform='';
+  $('game').classList.toggle('packing',packOpen);
+  $('pack').hidden=!packOpen;
+  if(packOpen){
+    const kg=(pack.reduce((s,p)=>s+p.grams,0)/1000).toFixed(2);
+    $('pack').innerHTML=title(kg+' kg carried','Backpack')+'<div id="bag" data-at="pack" aria-label="Pack interior"></div><p>Drag to arrange. Tap to take a piece out.</p>';
+    drawGroup($('bag'),'pack');
+  }
+  drawGroup($('world'),'world');showGuide();
+  $('selection').hidden=!picked;
+  if(picked){
+    let tools=button('inspect','Inspect','inspect');
+    if(picked.kind==='fibre')tools+=button('twist','Twist');
+    if(picked.parts)tools+=button('untie','Separate');
+    if(picked.steps)tools+=button('remember','Save','journal');
+    if(picked.at==='world')tools+=button('take','Take','hand');
+    else tools+=button('put','Put down');
+    tools+=button('store','Pack','pack');
+    $('selection').innerHTML='<div><b>'+nameOf(picked)+'</b><small>'+grams(picked)+' · '+kinds[picked.kind][3]+'</small></div><nav>'+tools+closeButton()+'</nav>';
+  }
+}
+function esc(s){return String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
+
+
+// Find room for a piece without losing it beneath a neighbour.
+function place(p,at,x,y){
+  p.at=at;
+  const bag=at==='pack',others=where(at).filter(q=>q!==p);
+  let best=null;
+  for(let i=-1;i<100;i++){
+    const X=i<0?x:(bag?13:18)+(i%10)*(bag?8:7),
+          Y=i<0?y:(bag?16:28)+Math.floor(i/10)*(bag?7.6:4.7);
+    const a=locate({...p,x:X,y:Y});
+    let score=Math.hypot((X-x)*.78,Y-y);
+    for(const q of others){
+      const b=locate(q);
+      const gapX=Math.abs(a.x-b.x)-(a.w+b.w)*.46,
+            gapY=Math.abs(a.y-b.y)-(a.h+b.h)*.43-(bag?0:39);
+      score+=Math.max(0,-Math.max(gapX,gapY))*4;
+    }
+    if(!best||score<best.score)best={x:X,y:Y,score};
+    if(score===0)break;
+  }
+  p.x=best.x;p.y=best.y;
+}
+function move(p,at,point){
+  if(p.at===at&&!point){selected=p.id;render();return}
+  checkpoint();
+  if(at==='left'||at==='right'){
+    const other=where(at)[0];
+    if(other)Object.assign(other,{x:p.x,y:p.y,at:p.at});
+    p.at=at;
+  }else{
+    if(at==='pack'&&!packOpen){packOpen=true;render()}
+    const {x,y}=point||(at==='pack'?{x:55,y:38}:{x:48,y:48});
+    place(p,at,x,y);
+  }
+  selected=null;render();
+}
+function swap(p,q){
+  checkpoint();
+  const {at,x,y}=p;
+  Object.assign(p,{at:q.at,x:q.x,y:q.y});Object.assign(q,{at,x,y});
+  selected=null;render();
+}
+function separate(p){
+  checkpoint();packOpen=false;
+  items=items.filter(q=>q!==p);
+  p.parts.forEach((part,i)=>{
+    items.push(part);
+    place(part,'world',i?65:35,46);
+  });
+  selected=null;render();message('Recovered '+p.parts.map(part=>nameOf(part).toLowerCase()).join(' and ')+'.');
+}
+function openPanel(id,content){
+  $('toast').hidden=true;
+  $('veil').innerHTML='<article class="sheet glass" id="'+id+'" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">'+content+'</article>';
+  $('veil').hidden=false;
+  $(id).querySelector('h2').id='dialogTitle';
+  for(const el of $('game').children)if(el!==$('veil')&&el!==$('toast'))el.inert=true;
+  $(id).querySelector('button')?.focus({preventScroll:true});
+}
+function closePanel(){
+  work=null;$('veil').hidden=true;$('veil').replaceChildren();
+  for(const el of $('game').children)el.inert=false;
+}
+function pair(p,q){
+  if(p===q)return;
+  const group=[p,q];
+  const first=(...k)=>group.find(v=>k.includes(v.kind));
+  let rock=first('rock'),stone=first('hammer','core'),edge=first('flake'),wood=first('branch'),joint=first('fit','frame'),tie=first('cord','fibre');
+  if(rock&&(stone||group.every(v=>v.kind==='rock')))return ['strike',stone||p,stone?rock:q];
+  if(edge&&wood)return ['shape',edge,wood];
+  if(group.every(v=>v.kind==='branch'))return ['cross',p,q];
+  if(joint&&tie)return ['bind',tie,joint];
+}
+function interact(p,q){
+  const action=pair(p,q);
+  if(action)startWork(...action);
+  else if(p.at===q.at&&p.at==='pack')swap(p,q);
+  else if(q.at==='left'||q.at==='right')swap(p,q);
+  else{message('No action for this pair. Try another piece.');selected=p.id;render()}
+}
+function startWork(mode,a,b=a){
+  let angle=guide?.angle??0;
+  if(mode==='bind')angle=b.angle;
+  const strike=mode==='strike'?guide:null;
+  work={mode,a,b,yaw:strike?.yaw??0,pitch:strike?.pitch??-.19,angle,aim:strike?.aim??.65,aimY:strike?.aimY??-.19,force:strike?.force??68,animating:false};
+  const captions={
+    inspect:[nameOf(a),grams(a)+' · '+kinds[a.kind][3]+'. Drag to turn the piece.'],
+    strike:['Break the stone','Drag the small stone to strike. Turn the large one or tap it to aim.'],
+    shape:['Work the branch','Fit the edge across the wood or carve the tip.'],
+    bind:['Bind the joint','Wind the '+nameOf(a).toLowerCase()+' tightly around the crossing.'],
+    cross:['Cross the poles','Adjust the spread of the poles. Bind the joint next.'],
+    twist:['Twist the fibre','Wind the loose strands into a length of cord.']
+  };
+  const [heading,caption]=captions[mode];
+  const range=(label,id,min,max,value,unit)=>'<label>'+label+' <input type="range" id="'+id+'" min="'+min+'" max="'+max+'" value="'+value+'"><output>'+value+unit+'</output></label>';
+  const main=(id,text,symbol)=>button(id,text,symbol,'btn primary');
+  let controls={
+    inspect:main('back','Done'),
+    strike:range('Force','force',15,100,work.force,'%')+main('strike','Strike','strike'),
+    shape:range('Angle','angle',-35,35,angle,'°')+button('carve','Carve point')+main('fit','Fit head'),
+    bind:main('bind','Bind together'),cross:range('Spread','angle',-35,35,angle,'°')+main('cross','Fit poles'),
+    twist:main('twistNow','Twist cord')
+  };
+  openPanel('work',title(mode==='inspect'?'In hand':nameOf(a)+(a!==b?' + '+nameOf(b):''),heading)+
+    '<canvas id="view" aria-label="Drag to rotate the 3D preview"></canvas><p>'+caption+'</p><div class="row">'+circle('turn','Turn a quarter turn')+controls[mode]+'</div>');
+  const v=$('view');
+  let hold;
+  function position(e){
+    const rect=v.getBoundingClientRect();
+    return [e.clientX-rect.left,e.clientY-rect.top];
+  }
+  function aimAt(x,y){
+    const {cx,cy,size}=work;
+    const u=(x-cx)/size,v=(y-cy)/(size*.7);
+    const length=Math.max(1,Math.hypot(u,v)/.78);
+    work.aim=u/length;work.aimY=v/length;
+    return length<1.23;
+  }
+  v.onpointerdown=e=>{
+    if(work.animating||!e.isPrimary)return;
+    v.setPointerCapture(e.pointerId);
+    const [x,y]=position(e);
+    const hammer=mode==='strike'&&Math.hypot(x-v.clientWidth*.77,y-v.clientHeight*.26)<work.size*.59;
+    hold={x:e.clientX,y:e.clientY,yaw:work.yaw,pitch:work.pitch,hammer,aim:work.aim,aimY:work.aimY};
+    v.style.cursor='grabbing';
+  };
+  v.onpointermove=e=>{
+    if(!hold||!e.isPrimary)return;
+    const dx=e.clientX-hold.x,dy=e.clientY-hold.y;
+    if(hold.hammer){
+      work.tool=position(e);aimAt(...work.tool);
+    }else{work.yaw=hold.yaw+dx*.013;work.pitch=hold.pitch-dy*.013}
+    showWork();
+  };
+  v.onpointerup=e=>{
+    if(!hold)return;
+    let landed=false;
+    if(hold.hammer){
+      landed=aimAt(...position(e));
+      if(!landed){work.aim=hold.aim;work.aimY=hold.aimY;work.tool=null}
+    }else if(Math.hypot(e.clientX-hold.x,e.clientY-hold.y)<6&&mode==='strike'){
+      aimAt(...position(e));
+    }
+    hold=null;v.style.cursor='grab';
+    if(landed)impact();else showWork();
+  };
+  v.onpointercancel=()=>{hold=null;work.tool=null;v.style.cursor='grab';showWork()};
+  for(const el of $('work').querySelectorAll('input'))el.oninput=()=>{
+    work[el.id]=+el.value;
+    el.nextElementSibling.value=el.value+(el.id==='force'?'%':'°');showWork()
+  };
+  showWork();
+}
+function showWork(hit=0){
+  const v=$('view'),w=v.clientWidth,h=v.clientHeight,c=surface(v,w,h);
+  const {mode,a,b,angle,aim,aimY,yaw,pitch}=work;
+  let preview={...b,angle};
+  if(mode==='shape'){preview.kind='fit';preview.seed=a.seed}
+  if(mode==='cross')preview.kind='frame';
+  if(mode==='bind')preview.kind=b.kind==='frame'?'support':'axe';
+  if(mode==='twist')preview.kind='cord';
+  const [,mw,mh]=kinds[preview.kind];
+  let scale=Math.min(w*.82/mw,h*.85/mh,h*1.28/mw);
+  const strike=mode==='strike',cx=w*(strike?.42:.5),cy=h*(strike?.56:.5);
+  if(strike)scale*=.87;
+  const size=scale*102;
+  Object.assign(work,{cx,cy,size});
+  soft(c,cx,h*.86,scale*mw*.58,h*.093,'#081413ba');
+  paint(c,preview,cx,cy,scale,yaw,pitch,0,false);
+  if(strike){
+    const x=cx+aim*size,y=cy+aimY*size*.7;
+    const [sx,sy]=work.tool||[w*.77,h*.26];
+    const px=mix(sx,x+size*.3,hit),py=mix(sy,y-size*.13,hit);
+    paint(c,a,px,py,scale*.55,.24,-.4,.5-hit*.48,false);
+    c.beginPath();c.setLineDash([4,7]);c.moveTo(px-size*.23,py+size*.16);c.lineTo(x,y);c.lineWidth=1.8;c.strokeStyle='#fff0c6bd';c.stroke();c.setLineDash([]);
+    ellipse(c,x,y,18,18,'#37220c55');ellipse(c,x,y,4,4,'#fff8d7');
+    c.beginPath();c.arc(x,y,13,0,TAU);c.strokeStyle='#ffe29a';c.lineWidth=2;c.stroke();
+    c.fillStyle='#fff0c6';c.font='600 13px -apple-system, sans-serif';c.textAlign='center';
+    c.fillText(splitGrams()+' g flake',w/2,h-6);
+  }
+}
+function splitGrams(){
+  const {b,aim,aimY,force,yaw,pitch}=work;
+  const rim=Math.hypot(aim,aimY);
+  return Math.round(b.grams*(.22+.22*force/100-.15*rim+.035*Math.sin(yaw+pitch+b.seed)));
+}
+function impact(){
+  if(work.animating)return;
+  const target=work,start=performance.now();work.animating=true;
+  function swing(now){
+    if(work!==target)return;
+    let t=motion?Math.min(1,(now-start)/(work.tool?110:320)):1;
+    showWork(t*t*t);
+    if(t<1)requestAnimationFrame(swing);
+    else{
+      const {cx,cy,aim,aimY,size} = work,rect=$('view').getBoundingClientRect();
+      splinters(rect.left+cx+aim*size,rect.top+cy+aimY*size*.7);
+      finish('strike');
+    }
+  }
+  requestAnimationFrame(swing);
+}
+function splinters(x,y){
+  if(!motion)return;
+  const c=surface($('effect'),innerWidth,innerHeight),r=random(824);
+  const bits=Array.from({length:28},()=>[r()*420-210,-80-r()*260,1+r()*6,r()>.48?'#f9dc91':'#8396a3']);
+  const start=performance.now();
+  function frame(t){
+    const s=(t-start)/700;
+    c.clearRect(0,0,innerWidth,innerHeight);
+    if(s>1)return;
+    c.globalAlpha=1-s;
+    for(let [dx,dy,l,color] of bits){
+      let X=x+dx*s,Y=y+dy*s+500*s*s;
+      polygon(c,[[X,Y],[X-l,Y-l*2],[X+l,Y-l*.9]],color);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+function finish(action){
+  const {a,b,angle}=work;
+  const cut=action==='strike'?work:action==='bind'?b:a;
+  const strikeData={aim:cut.aim,aimY:cut.aimY,force:cut.force,yaw:(cut.yaw??0)%TAU,pitch:(cut.pitch??-.19)%TAU};
+  checkpoint();packOpen=false;
+  const output=(kind,mass,x,y,extra)=>{
+    const p=piece(kind,mass,x,y,'world',extra);
+    items.push(p);place(p,'world',x,y);return p;
+  };
+  const remove=(...parts)=>items=items.filter(p=>!parts.includes(p));
+  let result;
+  switch(action){
+    case 'strike':{
+      const grams=splitGrams();
+      remove(b);
+      output('core',b.grams-grams,76,34,{origin:b.id,seed:b.seed});
+      result=output('flake',grams,55,41,{origin:b.id,...strikeData,steps:['strike']});
+      break;
+    }
+    case 'carve':
+      b.kind='stake';b.steps=['strike','carve'];Object.assign(b,strikeData);
+      result=b;if(guide&&guide.kind!=='stake')guide=examples[1];break;
+    case 'twistNow':
+      a.kind='cord';a.steps=['twist'];result=a;break;
+    case 'fit':case 'cross':{
+      remove(a,b);
+      const axe=action==='fit';
+      result=output(axe?'fit':'frame',a.grams+b.grams,50,55,
+        {parts:[a,b],angle,seed:a.seed,...strikeData,steps:axe?['strike','fit']:['cross']});
+      if(guide&&![result.kind,axe?'axe':'support'].includes(guide.kind))guide=examples[axe?0:2];
+      break;
+    }
+    case 'bind':{
+      remove(a,b);
+      result=output(b.kind==='frame'?'support':'axe',a.grams+b.grams,51,55,
+        {parts:[b,a],angle:b.angle,seed:b.seed,...strikeData,steps:[...b.steps,'bind']});
+      break;
+    }
+  }
+  closePanel();selected=null;render();
+  message(nameOf(result)+' · '+grams(result)+(action==='bind'?' · Saved in recent work':''));
+}
+
+
+// The journal carries instructions only. A guide never supplies materials.
+const storageKey='hewn.crafting.reference.v1';
+const endings={
+  'strike':'flake','strike,fit':'fit','strike,fit,bind':'axe','strike,carve':'stake',
+  'twist':'cord','cross':'frame','cross,bind':'support'
+};
+function recipe(data){
+  const {name,steps,angle=0,aim=.65,aimY=-.19,force=68,yaw=0,pitch=-.19}=data;
+  if(!Array.isArray(steps)||!steps.every(s=>typeof s==='string'&&Object.hasOwn(notes,s))||
+     !Object.hasOwn(endings,steps.join())||typeof name!=='string'||!name.trim()||name.length>36||
+     ![angle,aim,aimY,force,yaw,pitch].every(Number.isFinite)||Math.abs(angle)>35||Math.hypot(aim,aimY)>.81||
+     force<15||force>100||Math.abs(yaw)>TAU||Math.abs(pitch)>TAU)throw Error('Unknown design');
+  return {kind:endings[steps.join()],name:name.trim(),steps,angle,force,aim,aimY,yaw,pitch};
+}
+try{
+  const saved=JSON.parse(localStorage.getItem(storageKey)??localStorage.getItem('subw.crafting.reference.v1')??'[]');
+  if(Array.isArray(saved))library=saved.slice(0,80).map(recipe);
+}catch{}
+function persist(){
+  try{localStorage.setItem(storageKey,JSON.stringify(library));return true}
+  catch{return false}
+}
+function recent(){
+  return items.filter(p=>p.steps).reverse().map(p=>recipe({...p,name:nameOf(p)}));
+}
+let entries=[],current,draft;
+function rows(label,designs,source){
+  if(!designs.length)return '';
+  return '<h3 class="caption">'+label+'</h3><div class="entries">'+designs.map(d=>{
+    let i=entries.push({d,source})-1;
+    const description=source==='recent'?'Save this process':d.steps.length+' step'+(d.steps.length===1?'':'s')+' · '+d.steps.join(' → ');
+    return '<button class="entry" data-cmd="entry-'+i+'"><canvas data-preview="'+i+'"></canvas><span><b>'+esc(d.name)+'</b><small>'+description+'</small></span>'+icon('next')+'</button>';
+  }).join('')+'</div>';
+}
+function journal(){
+  entries=[];
+  openPanel('journal',title('Sea Arch','Field journal')+
+    '<div class="row">'+button('sketch','New sketch','plus','btn primary')+button('free','Explore freely')+'</div>'+
+    rows('Recent work',recent(),'recent')+rows('Personal library',library,'saved')+rows('Field guides',examples,'example')+
+    '<div class="row">'+button('import','Import')+(library.length?button('exportAll','Export library','share'):'')+'</div>');
+  for(const node of $('journal').querySelectorAll('[data-preview]'))thumbnail(node,entries[node.dataset.preview].d,100,85);
+}
+function detail(d,source){
+  current={d,source};
+  openPanel('journal',title(source==='saved'?'Personal library':source==='recent'?'Recent work':'Field guide',esc(d.name))+
+    '<canvas class="illustration"></canvas><ol>'+d.steps.map(s=>'<li>'+notes[s]+(s==='strike'?' Use '+(d.force??68)+'% force.':s==='fit'||s==='cross'?' Set the angle to '+d.angle+'°.':'')+'</li>').join('')+'</ol>'+
+    '<div class="row">'+button('journal','Journal','back')+button('follow','Follow guide','','btn primary')+
+    button('variant',source==='recent'?'Save':'Make a copy')+button('export','Export','share')+'</div>');
+  thumbnail($('journal').querySelector('canvas'),d,200,146);
+}
+function editRecipe(d){
+  draft=d?structuredClone(d):{steps:[],name:'',angle:0,force:68};
+  sketch();
+}
+function sketch(){
+  const list=draft.steps,kind=endings[list.join()],options=Object.keys(notes).filter(step=>Object.hasOwn(endings,[...list,step].join()));
+  const names={strike:'Break stone',fit:'Fit head',carve:'Carve point',bind:'Bind joint',cross:'Cross poles',twist:'Twist fibre'};
+  const slider=(label,key,min,max,unit)=>'<label class="row">'+label+' <input type="range" id="'+key+'" min="'+min+'" max="'+max+'" value="'+draft[key]+'"><output>'+draft[key]+unit+'</output></label>';
+  openPanel('journal',title('Personal library','Recipe sketch')+
+    '<div class="row"><input id="recipeName" aria-label="Recipe name" maxlength="36" placeholder="'+(kind?kinds[kind][0]:'Name your design')+'" value="'+esc(draft.name)+'"></div>'+
+    (kind?'<canvas class="illustration"></canvas>':'<p>Pick a first action. Each step adds the next actions you can try on the shore.</p>')+
+    '<ol>'+list.map(s=>'<li>'+notes[s]+'</li>').join('')+'</ol>'+
+    (list.includes('strike')?slider('Force','force',15,100,'%'):'')+
+    (list.includes('fit')||list.includes('cross')?slider('Angle','angle',-35,35,'°'):'')+
+    '<div class="row">'+options.map(s=>button('step-'+s,names[s],'plus')).join('')+'</div>'+
+    '<div class="row">'+button('journal','Journal','back')+(kind?button('removeStep','Undo step','undo')+button('save','Save design','','btn primary'):'')+'</div>');
+  const preview=()=>{if(kind)thumbnail($('journal').querySelector('canvas'),{kind,angle:draft.angle},200,146)};
+  preview();
+  $('recipeName').oninput=e=>draft.name=e.target.value;
+  for(const el of $('journal').querySelectorAll('[type=range]'))el.oninput=()=>{
+    draft[el.id]=+el.value;el.nextElementSibling.value=el.value+(el.id==='force'?'%':'°');preview();
+  };
+}
+function saveDesign(){
+  const name=draft.name.trim()||kinds[endings[draft.steps.join()]][0];
+  const design=recipe({...draft,name});
+  if(library.length>=80){message('This prototype holds 80 designs.');return}
+  library.unshift(design);const stored=persist();
+  render();detail(design,'saved');message(stored?'Saved to your journal.':'Saved for this session. Export to keep it.');
+}
+function download(designs){
+  const doc={format:'hewn-crafting-study',version:1,designs:designs.map(recipe)};
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:'application/json'}));
+  a.download='Hewn-'+(designs.length===1?'Sketch':'Journal')+'.json';
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+}
+$('import').onchange=async e=>{
+  const file=e.target.files[0];e.target.value='';
+  if(!file)return;
+  try{
+    if(file.size>100000)throw Error();
+    const doc=JSON.parse(await file.text());
+    if(!['hewn-crafting-study','subw-crafting-study'].includes(doc.format)||doc.version!==1||!Array.isArray(doc.designs)||!doc.designs.length||doc.designs.length+library.length>80)throw Error();
+    library=[...doc.designs.map(recipe),...library];
+    const stored=persist();render();journal();message(stored?'Added to your journal.':'Imported for this session.');
+  }catch{message('Choose a study JSON file that fits in the journal.')}
+};
+function help(){
+  openPanel('help',title('Hewn · Interaction study','Working on the shore')+
+    '<p>Make a stone hatchet, carve a pointed stick or lash a pair of poles into a shelter support.</p>'+
+    '<section><h3>Bring pieces together</h3><p>Drag one object onto another or tap each in turn. Try the two stones first. Drag the close-up to turn it, then tap the spot you want to strike.</p></section>'+
+    '<section><h3>Move and carry</h3><p>Drag to a free spot, a hand or the backpack. Open the pack to arrange the pieces or pull out another branch. Tap a joint to separate it. Undo reverses the last change.</p></section>'+
+    '<section><h3>Keep a discovery</h3><p>Open the journal to save recent work or sketch a variation. Export a design or your whole library as a file to share with another copy of this page.</p></section>'+
+    '<p>This browser study uses simplified material rules. It keeps journal entries in this browser when available. The shore resets when you reload.</p>'+
+    button('close','Back to the shore','','btn primary'));
+}
+
+
+function command(cmd){
+  if(work?.animating)return;
+  const p=get(selected);
+  switch(cmd){
+    case 'close':
+      if(!$('veil').hidden)closePanel();
+      else if(selected){selected=null;render()}
+      else{packOpen=false;render()}
+      break;
+    case 'back':closePanel();break;
+    case 'help':help();break;
+    case 'reset':
+      openPanel('reset',title('Sea Arch','Reset the shore?')+'<p>Put the original materials back on the rock and in the pack. Your personal library stays here.</p><div class="row">'+button('close','Cancel')+button('resetNow','Reset shore','reset','btn primary')+'</div>');
+      break;
+    case 'resetNow':
+      checkpoint();items=initial();packOpen=false;selected=null;closePanel();render();break;
+    case 'undo':
+      if(history.length){items=history.pop();serial=Math.max(serial,...items.map(p=>p.id));selected=null;render();message('Last change undone.')}
+      break;
+    case 'pack':selected=null;packOpen=!packOpen;render();break;
+    case 'inspect':startWork('inspect',p);break;
+    case 'turn':work.yaw+=PI/2;showWork();break;
+    case 'take':move(p,!where('right').length?'right':'left');break;
+    case 'store':move(p,'pack');break;
+    case 'put':move(p,'world');break;
+    case 'untie':separate(p);break;
+    case 'strike':impact();break;
+    case 'twist':startWork('twist',p);break;
+    case 'fit':case 'carve':case 'twistNow':case 'bind':case 'cross':finish(cmd);break;
+    case 'journal':journal();break;
+    case 'goal':guide?detail(guide,library.includes(guide)?'saved':'example'):journal();break;
+    case 'free':case 'follow':
+      guide=cmd==='free'?null:current.d;packOpen=false;selected=null;closePanel();render();break;
+    case 'remember':editRecipe(recipe({...p,name:nameOf(p)}));break;
+    case 'sketch':editRecipe();break;
+    case 'variant':editRecipe(current.d);break;
+    case 'removeStep':draft.steps.pop();sketch();break;
+    case 'save':saveDesign();break;
+    case 'export':download([current.d]);break;
+    case 'exportAll':download(library);break;
+    case 'import':$('import').click();break;
+    default:
+      if(cmd.startsWith('entry-')){const {d,source}=entries[+cmd.slice(6)];detail(d,source)}
+      if(cmd.startsWith('step-')){draft.steps.push(cmd.slice(5));sketch()}
+  }
+}
+function tap(p){
+  if(packOpen&&p.at==='pack'&&!selected){move(p,'world');return}
+  if(selected&&selected!==p.id){interact(get(selected),p);return}
+  if(packOpen)packOpen=false;
+  selected=selected===p.id?null:p.id;render();
+}
+function dropTarget(e){
+  const under=document.elementFromPoint(e.clientX,e.clientY);
+  return under?.closest('[data-id],[data-at],#world')||null;
+}
+function clearTarget(){
+  document.querySelectorAll('.hit,.target').forEach(el=>{
+    el.classList.remove('hit','target');
+    const tag=el.querySelector(':scope > .tag');
+    if(tag)tag.textContent=nameOf(get(+el.dataset.id));
+  });
+}
+function endDrag(){
+  if(drag?.el){drag.el.style.pointerEvents='';drag.el.classList.remove('source')}
+  drag=null;$('ghost').hidden=true;
+  $('game').classList.remove('dragging');clearTarget();
+  if($('guideArrow'))$('guideArrow').style.visibility='';
+}
+const game=$('game');
+let suppressClick=false;
+game.addEventListener('pointerdown',e=>{
+  suppressClick=false;
+  if(!$('veil').hidden||!e.isPrimary||e.button!==0)return;
+  let el=e.target.closest('[data-id]');
+  if(!el)return;
+  drag={el,p:get(+el.dataset.id),x:e.clientX,y:e.clientY,id:e.pointerId,moving:false};
+  el.setPointerCapture(e.pointerId);
+});
+game.addEventListener('pointermove',e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const {el,p,x,y}=drag,g=$('ghost');
+  if(!drag.moving){
+    if(Math.hypot(e.clientX-x,e.clientY-y)<6)return;
+    drag.moving=true;el.classList.add('source');
+    game.classList.add('dragging');el.style.pointerEvents='none';
+    if($('guideArrow'))$('guideArrow').style.visibility='hidden';
+    const [,w,h]=kinds[p.kind],k=Math.min(1.05,innerWidth/940,innerHeight/650);
+    g.style.width=w*k+'px';g.style.height=h*k+'px';thumbnail(g,p,w*k,h*k);g.hidden=false;
+  }
+  g.style.left=e.clientX+'px';g.style.top=e.clientY+'px';
+  clearTarget();
+  const target=dropTarget(e);
+  if(target?.dataset.id){
+    target.classList.add('target');
+    const tag=target.querySelector('.tag'),q=get(+target.dataset.id);
+    const action=pair(p,q)?.[0];
+    if(tag&&action)tag.textContent={strike:'Strike',shape:'Fit or carve',cross:'Cross poles',bind:'Bind joint'}[action];
+  }
+  else if(target?.dataset.at)target.classList.add('hit');
+});
+game.addEventListener('pointerup',e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const {p,moving}=drag,target=dropTarget(e);
+  endDrag();
+  suppressClick=moving;
+  if(!moving||!target)return;
+  if(target.dataset.id){
+    const q=get(+target.dataset.id);
+    if(p.at==='pack'&&q.at==='pack')swap(p,q);
+    else interact(p,q);
+  }else if(target.id==='world')move(p,'world',coords(e,'world'));
+  else if(target.dataset.at)move(p,target.dataset.at,target.id==='bag'?coords(e,'pack'):null);
+});
+game.addEventListener('pointercancel',endDrag);
+game.addEventListener('click',e=>{
+  if(suppressClick&&e.detail){suppressClick=false;return}
+  const control=e.target.closest('[data-cmd],[data-id],[data-at]');
+  if(control){
+    if(control.dataset.cmd)command(control.dataset.cmd);
+    else if(control.dataset.id)tap(get(+control.dataset.id));
+    else if(selected)move(get(selected),control.dataset.at);
+    else message('Drag an object here or select one first.');
+  }else if(e.target===$('world')||e.target===$('veil'))command('close');
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){if(drag)endDrag();else command('close')}
+});
+window.addEventListener('blur',endDrag);
+let resize;
+window.addEventListener('resize',()=>{
+  clearTimeout(resize);
+  resize=setTimeout(()=>{endDrag();beach();render();if(work)showWork()},90);
+});
+beach();render();
+</script>
+</body>
+</html>

@@ -122,11 +122,11 @@ static void transfers(World& w) {
     int total=mass(w);
     assert(storage.create(w,eye,inv));
     auto& b=storage.baskets[0];
-    auto failed=[&](int id,Item key,int n) {
+    auto failed=[&](int id,Item key,int n,uint64_t chosen=0) {
         auto before=inv;
         auto cargo=b.contents;
         int rev=storage.revision;
-        assert(!storage.move(id,inv,key,n));
+        assert(!storage.move(id,inv,key,n,chosen));
         assert(inv==before&&b.contents==cargo&&storage.revision==rev&&!storage.feedback.empty());
         assert(mass(w)==total);
     };
@@ -164,6 +164,7 @@ static void transfers(World& w) {
     assert(b.count(I::Stone)==deposits&&b.grams()<=Storage::capacity);
     assert(inv.find(I::Stone)->grams>Storage::capacity-b.grams());
     failed(0,I::Stone,1);
+    failed(0,I::Stone,1,inv.find(I::Stone)->id);
     int canTake=storage.transferLimit(0,inv,I::Stone,false);
     assert(canTake<b.count(I::Stone));
     failed(0,I::Stone,-canTake-1);

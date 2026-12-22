@@ -8,7 +8,7 @@ mkdir -p "$dir" "$out"
 record() {
     local name=$1 shot=$2 scene=$3 frames=$4 fps=$5
     shift 5
-    ./build/subw --shot "$shot" --scene "$scene" --size 1280x720 --aa ultra \
+    ./build/hewn --shot "$shot" --scene "$scene" --size 1280x720 --aa ultra \
         --frames "$frames" --fps "$fps" "$@" --raw - 2> "$dir/$name.capture.log" |
     ffmpeg -v error -f rawvideo -pixel_format bgra -video_size 1280x720 -framerate 30 \
         -i pipe:0 -an -c:v libx264 -threads 4 -preset fast -crf 15 -pix_fmt yuv420p \
@@ -31,7 +31,7 @@ fi
 # Cut between synchronised viewpoints on the same mowing pass. Hold the
 # final lane so the shorter stems and individual clippings remain visible.
 meta="$dir/chapters.txt"
-printf ';FFMETADATA1\ntitle=Subw | Grass and leaves\n' > "$meta"
+printf ';FFMETADATA1\ntitle=Hewn | Grass and leaves\n' > "$meta"
 frames=0
 chapter() {
     local end=$((frames+$1))

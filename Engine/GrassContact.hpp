@@ -149,7 +149,6 @@ struct GrassContact {
             next.back().lo=low.xz-field.maxLean;
             next.back().hi=high.xz+field.maxLean;
         }
-        grid();
         work.clear();
         field.visit(low.xz,high.xz,[&](auto root){
             const auto& s=field.stems[root.id];
@@ -157,6 +156,7 @@ struct GrassContact {
                 work.push_back(root.id);
         });
         if(work.empty())return;
+        grid();
         size_t jobs=1;
 #if __APPLE__
         if(work.size()>=384&&faces.size()>=128)
@@ -233,12 +233,13 @@ struct GrassContact {
         for(int i=0;i<int(shape.limbs.size());i++){
             const auto& l=shape.limbs[i];
             if(l.role==TreeRole::Foliage)continue;
-            V3 a=body.point(i,l.a),b=body.point(i,l.b),center=(a+b)*.5f;
+            auto pose=body.motion.branches.frame(body.pose,i);
+            V3 a=pose.point(l.a),b=pose.point(l.b),center=(a+b)*.5f;
             int site=bed.at(center.xz);
             float margin=std::max(l.r0,l.r1)+.5f*simd_length(a-b);
             if(site>=0&&center.y-bed.sample(site,center.xz)>margin*1.83f+reach)continue;
             V3 velocity=body.velocityAt(i,(l.a+l.b)*.5f);
-            auto point=[&](int j){return body.point(i,xyz(shape.v[j]));};
+            auto point=[&](int j){return pose.point(xyz(shape.v[j]));};
             for(uint32_t j=l.first;j<l.first+l.count;j+=3)
                 add(point(j),point(j+1),point(j+2),velocity,false);
         }

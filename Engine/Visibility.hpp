@@ -17,20 +17,29 @@ struct Bounds {
 };
 struct Frustum {
     V3 eye;
-    V3 plane[4],absolute[4];
-    Frustum(V3 p,V3 f,V3 right,V3 top):eye(p){
+    // One side plane per NEON lane. The same four tests cover both the
+    // perspective camera and the orthographic, camera-independent sun map.
+    V4 x,y,z,absX,absY,absZ;
+    float offset;
+    Frustum(V3 center,V3 forward,V3 right,V3 top,float extent=0.f):eye(center),offset(extent){
         // Include the largest possible temporal jitter, even at 64 px.
-        f*=1.02f;
-        plane[0]=f+right; plane[1]=f-right;
-        plane[2]=f+top;   plane[3]=f-top;
-        for(int i=0;i<4;i++)absolute[i]=simd_abs(plane[i]);
+        auto planes=[](float f,float r,float t){return f*1.02f+V4{r,-r,t,-t};};
+        x=planes(forward.x,right.x,top.x);
+        y=planes(forward.y,right.y,top.y);
+        z=planes(forward.z,right.z,top.z);
+        absX=simd_abs(x);absY=simd_abs(y);absZ=simd_abs(z);
+    }
+    static Frustum sunlight(V3 center,V3 right,V3 top){
+        // bedPos in World.metal uses the same two projection axes. Never
+        // reject casters along the light direction, even behind the camera.
+        return Frustum(center,V3{},right,top,1.f);
     }
     bool sees(const Bounds& b)const{
         V3 mid=(b.lo+b.hi)*.5f-eye;
         V3 width=(b.hi-b.lo)*.5f+.082f;
-        for(int i=0;i<4;i++)
-            if(simd_dot(plane[i],mid)+simd_dot(absolute[i],width)<0)return false;
-        return true;
+        V4 distance=x*mid.x+y*mid.y+z*mid.z;
+        V4 radius=absX*width.x+absY*width.y+absZ*width.z;
+        return !simd_any(distance+radius < -offset);
     }
 };
 struct Cluster {

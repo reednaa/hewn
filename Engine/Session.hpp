@@ -1,5 +1,6 @@
 #pragma once
 #include "Renderer.hpp"
+#include "MetalBed.hpp"
 #include "RecipeFiles.hpp"
 #include "Practice.hpp"
 #include "Walker.hpp"
@@ -11,14 +12,28 @@
 #include <stdexcept>
 
 namespace sw {
+inline constexpr const char* aaNames[]={"Off","FXAA","4x MSAA","2x2 SSAA","Temporal","MSAA + Temporal","Ultra AA"};
+
 struct Options {
+    DisplaySettings display;
+    bool explicitSize=false,explicitAA=false,explicitZoom=false,explicitScale=false;
     int width=1280,height=720, scene=0,style=int(BedStyle::Voronoi),frames=0,fps=30, benchmark=0, liveTest=0;
     float start=0,end=1;
     int look=3,inspect=0,island=1,aa=6;
     bool loop=false, study=false,cull=true,hud=false,tools=false;
     V3 sun{};
     std::string output, raw, shot="walk", report, resume, save;
-    std::filesystem::path saveRoot="Saves";
+    std::filesystem::path saveRoot="Saves", previousSaveRoot;
+    // Prefer each new save independently. Writing one landscape must not
+    // hide earlier saves in other landscapes or overwrite their originals.
+    std::filesystem::path forReading(const std::filesystem::path& current)const{
+        if(std::filesystem::exists(current))return current;
+        auto previous=current;
+        previous.replace_extension(current.extension()==".hewn"?".subw":".subwrecipes");
+        if(!previousSaveRoot.empty()&&!std::filesystem::exists(previous))
+            return previousSaveRoot/previous.lexically_relative(saveRoot);
+        return previous;
+    }
     Options(int argc,char** argv){
         for(int i=1;i<argc;i++){
             std::string a=argv[i];
@@ -27,13 +42,25 @@ struct Options {
                 return argv[i];
             };
             if(a=="--size"){
+                explicitSize=true;
                 if(sscanf(next(),"%dx%d",&width,&height)!=2||width<64||height<64||width>4096||height>4096)
                     throw std::runtime_error("Invalid --size");
             }else if(a=="--aa"){
+                explicitAA=true;
                 std::string method=next();
                 static const std::string modes[]={"off","fxaa","msaa","ssaa","taa","hybrid","ultra"};
                 aa=int(std::find(std::begin(modes),std::end(modes),method)-std::begin(modes));
                 if(aa>=7)throw std::runtime_error("Select off, fxaa, msaa, ssaa, taa, hybrid or ultra");
+            }else if(a=="--render-scale"){
+                explicitScale=true;
+                display.renderScale=atoi(next());
+                if(display.renderScale<50||display.renderScale>100)
+                    throw std::runtime_error("Use --render-scale 50 through 100");
+            }else if(a=="--ui-scale"){
+                explicitZoom=true;
+                display.zoom=atoi(next());
+                if(display.zoom<DisplaySettings::minZoom||display.zoom>DisplaySettings::maxZoom)
+                    throw std::runtime_error("Use --ui-scale 85 through 115");
             }else if(a=="--sun"){
                 float x,y,z;
                 if(sscanf(next(),"%f,%f,%f",&x,&y,&z)!=3||y<=0||(x==0&&z==0))
@@ -66,6 +93,13 @@ struct Options {
         }
         if(scene<0||scene>2||look<0||look>3||inspect<0||inspect>3||style<0||style>3||fps<1||fps>240||frames<0||benchmark<0||liveTest<0)
             throw std::runtime_error("Invalid scene, style or timing");
+        // Film captures and explicitly sized window benchmarks retain
+        // their old defaults. In play, spend the same samples on real pixels.
+        if(nativeWindow()&&!explicitAA)aa=Renderer::MSAA;
+        if(!nativeWindow()&&!explicitZoom)display.zoom=100;
+    }
+    bool nativeWindow()const{
+        return window()&&!(liveTest&&explicitSize);
     }
     bool window()const{return output.empty()&&raw.empty()&&!benchmark;}
 };
@@ -100,19 +134,32 @@ struct Session {
     Times times;
     PlaySlots slots;
     work::Book library=work::starters();
-    std::filesystem::path libraryPath()const{return options.saveRoot/"Library.subwrecipes";}
+    std::filesystem::path libraryPath()const{return options.saveRoot/"Library.hewnrecipes";}
     bool libraryReadable=true;
     void saveLibrary(work::Book next){
-        if(!libraryReadable)throw std::runtime_error("Move the unreadable library aside and reopen Subw");
+        if(!libraryReadable)throw std::runtime_error("Move the unreadable library aside and reopen Hewn");
         files::write(libraryPath(),next);
         library=std::move(next);
         ui.bench.list();
     }
-    explicit Session(Options args):renderer(args.width,args.height,args.aa),options(args){
-        if(options.resume.empty())load(options.scene);
+    explicit Session(Options args):options(args){
+        if(!options.nativeWindow())
+            renderer.configure(args.width,args.height,args.aa,args.display);
+        if(options.shot=="arm"||options.shot=="armhit"){
+            if(options.study||options.scene!=0)throw std::runtime_error("Use the cove for the arm practice");
+            for(int i=1;i<int(std::size(playModes));i++)if(playModes[i].arm())slots.mode=i;
+        }
+        if(options.resume.empty())load(options.scene,{},slots.mode);
         else load(options.scene,archive::load(options.resume));
+        if(options.shot=="armhit"&&options.resume.empty()){
+            if(!world.actions.bow.incoming(world))throw std::runtime_error("Could not stage an arrow");
+            for(int i=0;i<18;i++)world.step(player,1./120.);
+            world.arm.inspecting=true;
+            for(int i=0;i<44;i++)world.step(player,1./120.);
+        }
         try{
-            if(std::filesystem::exists(libraryPath()))library=files::merged(library,files::read(libraryPath()));
+            auto path=options.forReading(libraryPath());
+            if(std::filesystem::exists(path))library=files::merged(library,files::read(path));
         }catch(const std::exception& e){libraryReadable=false;world.actions.flash(e.what());}
     }
     void load(int scene,const archive::Bytes& data={},int start=0,int destination=-1){
@@ -122,7 +169,10 @@ struct Session {
         next->study=options.study;
         next->island=options.island;
         next->style=BedStyle(options.style);
-        next->build();
+        {
+            MetalBed caps(renderer.queue,next->style);
+            next->build(&caps);
+        }
         if(options.sun.y>0)next->sun=options.sun;
         auto position=start?practiceStart(*next,start):next->camera(0);
         float clock=0;
@@ -142,14 +192,19 @@ struct Session {
         renderer.culling=options.cull;
         renderer.upload(world);
         ui={};ui.bench.book=&library;walker={};
-        fprintf(stderr,"%s | scene %d | %dx%d | %d triangles | world %.2f s | Metal %.1f MiB\n",
-              renderer.device.name.UTF8String,scene,options.width,options.height,
+        ui.survival=(destination<0?slots.mode:destination)==0&&!options.tools&&!options.study;
+        ui.axePractice=scene==0&&playModes[destination<0?slots.mode:destination].workshop();
+        if(start&&ui.axePractice)ui.show(world);
+        auto size=renderer.frame.size;
+        std::string output=size.width?std::to_string(size.width)+"x"+std::to_string(size.height):"native window";
+        fprintf(stderr,"%s | scene %d | %s | %d triangles | world %.2f s | Metal %.1f MiB\n",
+              renderer.device.name.UTF8String,scene,output.c_str(),
               renderer.triangles(),seconds()-begin,
               double(renderer.device.currentAllocatedSize)/1048576.);
     }
     std::filesystem::path file()const{
         std::string prefix=options.study?"study":options.tools?"tools":slots.prefix();
-        return options.saveRoot/"v12"/(prefix+"-"+std::to_string(options.scene)+".subw");
+        return options.saveRoot/"v12"/(prefix+"-"+std::to_string(options.scene)+".hewn");
     }
     void changeWorld(int mode,int scene){
         try{
@@ -172,21 +227,46 @@ struct Session {
     }
     void restore(){
         try{
-            load(options.scene,archive::load(file()));
+            load(options.scene,archive::load(options.forReading(file())));
             world.actions.flash("Landscape restored");
         }catch(const std::exception& e){world.actions.flash(e.what());}
     }
-    void changeAA(){
-        static const char* modes[]={"Off","FXAA","4x MSAA","2x2 SSAA","Temporal","MSAA + Temporal","Ultra AA"};
-        int target=(options.aa+1)%7;
+    // The current drawable is authoritative, including during a live
+    // resize or the first frame after moving between displays.
+    bool display(int width,int height){
+        if(width<=0||height<=0)return false;
+        const auto& size=renderer.frame.size;
+        if(size.width==width&&size.height==height)return true;
         try{
-            Renderer next(options.width,options.height,target);
-            next.upload(world);
-            next.culling=options.cull;next.look=renderer.look;next.inspect=renderer.inspect;
-            renderer=std::move(next);
-            options.aa=target;
-            world.actions.flash(std::string("Anti-aliasing   ")+modes[target]);
-        }catch(const std::exception&){world.actions.flash("AA mode unavailable");}
+            renderer.configure(width,height,options.aa,options.display);
+        }catch(const std::exception&){
+            auto fallback=options.display;
+            fallback.renderScale=70;
+            try{
+                renderer.configure(width,height,Renderer::Off,fallback);
+                options.aa=Renderer::Off;
+                options.display=fallback;
+                world.actions.flash("Low graphics memory. Reduced world resolution.");
+            }catch(const std::exception& error){
+                fprintf(stderr,"Cannot draw %dx%d. %s\n",width,height,error.what());
+                return false;
+            }
+        }
+        fprintf(stderr,"Display %dx%d | world %dx%d | %s | UI %d%%\n",
+                width,height,size.worldWidth,size.worldHeight,aaNames[options.aa],options.display.zoom);
+        return true;
+    }
+    bool updateView(int aa,DisplaySettings next){
+        const auto& size=renderer.frame.size;
+        if(size.width)try{
+            renderer.configure(size.width,size.height,aa,next);
+        }catch(const std::exception&){
+            world.actions.flash("Display setting unavailable at this window size");
+            return false;
+        }
+        options.aa=aa;
+        options.display=next;
+        return true;
     }
     Eye viewSun(int i)const{
         if(i%3==0)return world.camera(0);
@@ -206,7 +286,7 @@ struct Session {
             return eye;
         }
         if(shot=="walk"||shot=="workshop")return eye;
-        if(shot=="player")return player;
+        if(shot=="player"||shot=="arrival"||shot=="arm"||shot=="armhit")return player;
         if(shot=="macro"){
             float z=3.41f,x=world.path(z);
             eye.p=V3{x,world.height(x,z)+.55f,z};
@@ -309,27 +389,25 @@ struct Session {
             }
             auto eye=opt.shot=="sunlight"||looks?viewSun(i):animate(t,(i<0||(i==0&&!opt.resume.empty()))?0.f:1.f/opt.fps);
             if(i==frames-1&&!opt.save.empty())archive::store(opt.save,archive::capture(world,eye,time));
-            ui.locked=true;
-            if(opt.shot=="workshop"){
-                ui.open=true;
-                if(!ui.bench.open){
-                    FieldRun f(world);f.start();f.craft(Item::Stone);f.craft(Item::Cord);
-                    ui.bench.show(world);
-                    ui.bench.key="field.hatchet@1";
-                    ui.bench.edit(world,true);
-                    ui.bench.orbit.z=-.55f;ui.bench.refresh(world);
-                }
+            ui.locked=opt.shot!="arrival";
+            if(opt.shot=="workshop"&&!ui.open){
+                FieldRun f(world);f.start();f.craft(Item::Stone);f.craft(Item::Cord);
+                world.actions.notice=0;
+                ui.show(world);
+                ui.bench.key="field.hatchet@1";ui.follow(world,true);
+                ui.bench.orbit.z=-.55f;ui.bench.refresh(world);
             }
             if(opt.shot=="pack"||opt.shot=="craft"){
-                ui.open=true;ui.recipe=opt.shot=="pack"?6:2;
+                ui.show(world);
+                if(opt.shot=="craft"){ui.bench.key="field.Axe@1";ui.library(world);}
             }
-            if(opt.shot=="specimen"||opt.shot=="select"||opt.shot=="inspectbow"){
-                ui.open=true;ui.carried=true;
-                ui.slot=int(opt.shot=="select"?Item::Stick:opt.shot=="inspectbow"?Item::Bow:Item::Axe);
+            if(opt.shot=="specimen"||opt.shot=="select"||opt.shot=="inspectbow"||opt.shot=="store"){
+                ui.show(world,opt.shot=="store"?0:-1);
+                auto kind=opt.shot=="select"||opt.shot=="store"?Item::Stick:opt.shot=="inspectbow"?Item::Bow:Item::Axe;
+                if(auto item=world.survival.inv.find(kind))ui.select(world,item->id,false,true);
                 ui.rotation=-.75f+t*tau;
-                if(opt.shot=="select"&&!ui.pinned)ui.pairBranch(world);
+                if(opt.shot=="select")ui.pairBranch(world);
             }
-            if(opt.shot=="store"){ui.open=true;ui.basket=0;ui.slot=int(Item::Stick);ui.carried=true;}
             if(opt.shot=="notes")ui.notes=true;
             if(frames==1&&!bench&&renderer.temporal()){
                 for(int warm=0;warm<9;warm++){

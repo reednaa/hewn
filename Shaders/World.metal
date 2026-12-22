@@ -83,6 +83,7 @@ float3 anchored(Vertex a,device const float2* support){
     return p;
 }
 #include "Meadow.metal"
+#include "Debris.metal"
 vertex float4 lightSpace(uint id [[vertex_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],device const float2* support [[buffer(2)]]){
     return float4(lightPos(anchored(v[id],support),u),1);
 }
@@ -206,6 +207,8 @@ fragment float4 surface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<
     v/=d;
     float3 n=normalize(i.n);
     uint m=i.attrs&255;
+    if(m==20u)return float4(2.4,2.4,2.4,1.);
+    if(m==21u)return float4(.93,.96,1.,1.);
     float3 albedo=i.color;
     float ndl=dot(n,u.sun.xyz);
     float lit=visibility(i.p,n,u,shadow);

@@ -1,0 +1,7 @@
+--shot pickwood --aa ultra --fps 60 --frames 136 --size 1280x720
+Apple M1 Pro | scene 0 | 1280x720 | 1843133 triangles | world 0.65 s | Metal 216.4 MiB
+Wood atoms | 13113 edge, 0 impact | 1273 fragments, 0 leaf sprays | 0.00 J peak stone at 0.000 0.000 0.000 | 0.00 J peak earth, 0.0000 L displaced | 0 moving timber
+Branch breaks 0 | failed bonds 0 | 0.000 MPa peak bending | 0 mineral cells, 0.000 g | edge loss 0.000 g
+CPU            median   6.60  p95  11.46  p99  23.61  max   24.98  mean   5.92 ms
+GPU            median   9.86  p95  14.88  p99  32.23  max   71.65  mean  10.59 ms
+Wall           median  17.00  p95  24.62  p99  56.60  max  100.96  mean  17.15 ms

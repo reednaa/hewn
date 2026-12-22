@@ -1,8 +1,11 @@
 #pragma once
 #import <Cocoa/Cocoa.h>
 #import <MetalKit/MetalKit.h>
+#include "Display.hpp"
 #include "World.hpp"
 #include "Visibility.hpp"
+#include "FrameUpload.hpp"
+#include "DebrisCulling.hpp"
 #include "DistantGround.hpp"
 #include "HUD.hpp"
 #include <chrono>
@@ -96,14 +99,14 @@ struct Renderer {
     id<MTLDevice> device=MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue=nil;
     id<MTLLibrary> shaders=nil;
-    id<MTLRenderPipelineState> skyPS=nil,surfacePS=nil,shadowPS=nil,localPS=nil,compositePS=nil;
-    id<MTLTexture> shadow=nil,localShadow=nil,reflection=nil,mirrorDepth=nil,color=nil;
+    id<MTLRenderPipelineState> skyPS=nil,surfacePS=nil,shadowPS=nil,localPS=nil;
+    id<MTLRenderPipelineState> compositePS=nil,directPS=nil,spatialPS=nil,temporalPS=nil;
+    id<MTLTexture> shadow=nil,localShadow=nil;
     bool shadowDirty=true,fixedDirty=true,culling=true;
     id<MTLTexture> fine=nil;
     V3 lastSun{};
     static constexpr MTLPixelFormat hdr=MTLPixelFormatRGBA16Float;
     id<MTLDepthStencilState> less=nil;
-    id<MTLTexture> depth=nil;
     Geometry terrain,objects,anchored,moving,litter,forest,downwood,fragments,pickups,structures,baskets;
     int lastStructure=-1,lastStone=-1;
     void syncMineral(const World& w){
@@ -121,9 +124,11 @@ struct Renderer {
         fixedDirty=shadowDirty=true;
     }
     Batches grassBatches;
-    std::vector<int> order;
+    id<MTLBuffer> bladeIndices=nil;
+    FrameUploads uploads;
+    DebrisCulling debris,active;
+    std::vector<int> stemSlot;
     id<MTLComputePipelineState> brightPS=nil;
-    id<MTLTexture> glow=nil;
     int look=1,inspect=0;
     id<MTLBuffer> stems=nil,retained=nil;
     id<MTLRenderPipelineState> meadowPS=nil,meadowLightPS=nil;
@@ -209,7 +214,7 @@ struct Renderer {
         for(int j=0;j<patchCount;j++)vertices+=detail[j]?edits[j].count:farPatch[j].count;
         return vertices/3+stemCount*6;
     }
-    void sync(const World& w){
+    void sync(const World& w,FrameUpload& upload){
         syncMineral(w);
         litter.append(device,w.litter.mesh,w.litter.revision);
         auto refresh=[&](Geometry& g,const Mesh& mesh,int revision){
@@ -241,28 +246,20 @@ struct Renderer {
         refresh(pickups,w.survival.mesh,w.survival.revision);
         refresh(baskets,w.storage.mesh,w.storage.revision);
         refresh(structures,w.housing.solids,w.housing.revision);
-        if(lastGrass!=w.meadow.revision&&stemCount){
-            retained=[device newBufferWithLength:stemCount*sizeof(GrassPose) options:MTLResourceStorageModeShared];
-            if(!retained)throw std::runtime_error("Meadow allocation failed");
-            auto *dst=static_cast<GrassPose*>(retained.contents);
-            for(int i=0;i<stemCount;i++)dst[i]=w.meadow.pose(order[i]);
+        upload.meadow(device,w.meadow,stemSlot);
+        upload.ground(device,w);
+        retained=upload.poses;
+        supports=upload.supports;
+        anchors=upload.anchors?upload.anchors:supports;
+        if(lastGrass!=w.meadow.revision||lastBed!=w.bed.revision||lastStructure!=w.structureRevision){
             lastGrass=w.meadow.revision;
+            lastStructure=w.structureRevision;
+            lastBed=w.bed.revision;
             shadowDirty=true;
         }
-        if(lastBed==w.bed.revision&&lastStructure==w.structureRevision)return;
-        lastStructure=w.structureRevision;
-        shadowDirty=true;
-        lastBed=w.bed.revision;
-        const auto& data=w.supportMask.empty()?w.bed.supports:w.supportMask;
-        supports=[device newBufferWithBytes:data.data() length:sizeof(V2)*data.size() options:MTLResourceStorageModeShared];
-        if(!w.anchorCells.empty()){
-            anchors=[device newBufferWithLength:sizeof(V2)*w.anchorCells.size() options:MTLResourceStorageModeShared];
-            auto* dst=static_cast<V2*>(anchors.contents);
-            for(uint32_t k=1;k<=w.anchorCells.size();k++)*dst++=w.anchorSupport(k);
-        }else anchors=supports;
     }
     enum class Pass { Static, Editable, Opaque };
-    void sceneDraw(id<MTLRenderCommandEncoder> e,Pass pass,bool ms=false,const Frustum* view=nullptr)const{
+    void sceneDraw(id<MTLRenderCommandEncoder> e,Pass pass,bool ms=false,const Frustum* view=nullptr,bool mirror=false)const{
         [e setVertexBuffer:supports offset:0 atIndex:2];
         if(pass!=Pass::Editable){
             terrain.draw(e,view);
@@ -276,33 +273,46 @@ struct Renderer {
         if(pass==Pass::Static)return;
         drawGround(e,view);
         [e setVertexBuffer:anchors offset:0 atIndex:2];
-        anchored.draw(e,view);
+        // Anchored objects move with excavations and can leave their
+        // original bounds. Keep the entire set for the editable sun map.
+        anchored.draw(e,pass==Pass::Editable?nullptr:view);
         [e setVertexBuffer:supports offset:0 atIndex:2];
         if(pass==Pass::Opaque){
             litter.draw(e);
-            fragments.draw(e);
-            moving.draw(e);
+            if(debris.groups)debris.draw(e,fragments.vertices,mirror);
+            else fragments.draw(e);
+            if(active.groups)active.draw(e,moving.vertices,mirror);
+            else moving.draw(e);
         }
         if(stemCount){
             [e setRenderPipelineState:pass==Pass::Editable?meadowLightPS:(ms?msMeadow:meadowPS)];
             [e setVertexBuffer:stems offset:0 atIndex:0];
             [e setVertexBuffer:retained offset:0 atIndex:3];
             auto draw=[&](int first,int count){
-                [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:18 instanceCount:count baseInstance:first];
+                // Inspection needs independent barycentric coordinates per triangle.
+                if(inspect==1)[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:18 instanceCount:count baseInstance:first];
+                else [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:18 indexType:MTLIndexTypeUInt16
+                              indexBuffer:bladeIndices indexBufferOffset:0 instanceCount:count baseVertex:0 baseInstance:first];
             };
             if(view)grassBatches.visit(*view,draw);else draw(0,stemCount);
         }
     }
     enum AA { Off,FXAA,MSAA,SSAA,TAA,Hybrid,Ultra };
-    int width,height,rw,rh,aa;
-    bool multisample()const{return aa==MSAA||aa==Hybrid||aa==Ultra;}
-    bool temporal()const{return aa==TAA||aa==Hybrid;}
+    struct Targets {
+        FrameSize size;
+        int aa=Off;
+        id<MTLTexture> reflection=nil,mirrorDepth=nil,color=nil,depth=nil,glow=nil;
+        id<MTLTexture> msColor=nil,msDepth=nil,finished=nil,history[2]={nil,nil};
+        bool multisample()const{return aa==MSAA||aa==Hybrid||aa==Ultra;}
+        bool temporal()const{return aa==TAA||aa==Hybrid;}
+        bool direct()const{return size.native()&&(aa==Off||aa==MSAA);}
+    } frame;
+    bool temporal()const{return frame.temporal();}
     Uniforms previous{};
     int sequence=0;
-    id<MTLTexture> msColor=nil,msDepth=nil,finished=nil,history[2]={nil,nil};
-    id<MTLRenderPipelineState> aaPS=nil,msSky=nil,msSurface=nil,msMeadow=nil;
-    id<MTLTexture> multiTexture(MTLPixelFormat format){
-        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:rw height:rh mipmapped:NO];
+    id<MTLRenderPipelineState> msSky=nil,msSurface=nil,msMeadow=nil;
+    id<MTLTexture> multiTexture(int w,int h,MTLPixelFormat format){
+        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
         td.textureType=MTLTextureType2DMultisample;
         td.sampleCount=4;
         td.storageMode=MTLStorageModeMemoryless;
@@ -333,9 +343,7 @@ struct Renderer {
         if(!t) throw std::runtime_error("Texture allocation failed");
         return t;
     }
-    Renderer(int outputWidth,int outputHeight,int mode):width(outputWidth),height(outputHeight),
-                rw(width*(mode==SSAA||mode==Ultra?2:1)),rh(height*(mode==SSAA||mode==Ultra?2:1)),aa(mode){
-        int w=rw,h=rh;
+    Renderer(){
         if(!device)throw std::runtime_error("No Metal device available. Run from a local Mac user session.");
         queue=[device newCommandQueue];
         NSError *err=nil;
@@ -343,7 +351,7 @@ struct Renderer {
         if(!shadersPath)shadersPath=@"Shaders";
         NSString *code=[NSString stringWithContentsOfFile:[shadersPath stringByAppendingPathComponent:@"World.metal"] encoding:NSUTF8StringEncoding error:&err];
         if(!code)throw std::runtime_error(err.localizedDescription.UTF8String);
-        for(NSString *part in @[@"Pigment.metal",@"Light.metal",@"Weather.metal",@"Meadow.metal",@"Resolve.metal",@"Ink.metal"]){
+        for(NSString *part in @[@"Pigment.metal",@"Light.metal",@"Weather.metal",@"Meadow.metal",@"Debris.metal",@"Resolve.metal",@"Ink.metal"]){
             NSString *source=[NSString stringWithContentsOfFile:[shadersPath stringByAppendingPathComponent:part] encoding:NSUTF8StringEncoding error:&err];
             if(!source)throw std::runtime_error(err.localizedDescription.UTF8String);
             NSString *line=[NSString stringWithFormat:@"#include \"%@\"",part];
@@ -351,44 +359,75 @@ struct Renderer {
         }
         shaders=[device newLibraryWithSource:code options:nil error:&err];
         if(!shaders)throw std::runtime_error(err.localizedDescription.UTF8String);
-        hud.init(device,shaders,width,height);
+        hud.init(device,shaders);
         meadowPS=pipeline(@"meadow",@"surface");
         meadowLightPS=pipeline(@"meadowLight",nil,MTLPixelFormatInvalid);
+        debris.init(device,shaders);
+        active=debris;
+        // A pair of triangles shares two endpoints. Keep each of the three
+        // spans separate so wind and clipped tips retain their exact values.
+        static constexpr uint16_t indices[]={0,1,2,2,1,5,6,7,8,8,7,11,12,13,14,14,13,17};
+        bladeIndices=[device newBufferWithBytes:indices length:sizeof(indices) options:MTLResourceStorageModeShared];
+        if(!bladeIndices)throw std::runtime_error("Meadow index allocation failed");
         skyPS=pipeline(@"full",@"sky");
         surfacePS=pipeline(@"geometry",@"surface");
         shadowPS=pipeline(@"lightSpace",nil,MTLPixelFormatInvalid);
         localPS=pipeline(@"nearSpace",nil,MTLPixelFormatInvalid);
-        compositePS=pipeline(@"full",@"composite",aa==Off?pixel:hdr,false);
-        if(multisample()){
-            if(![device supportsTextureSampleCount:4])throw std::runtime_error("4x MSAA unavailable");
-            msSky=pipeline(@"full",@"sky",hdr,true,4);
-            msSurface=pipeline(@"geometry",@"surface",hdr,true,4);
-            msMeadow=pipeline(@"meadow",@"surface",hdr,true,4);
-            msColor=multiTexture(hdr);
-            msDepth=multiTexture(MTLPixelFormatDepth32Float);
-        }
-        if(aa!=Off){
-            finished=texture(w,h,hdr);
-            aaPS=pipeline(@"full",temporal()?@"temporalResolve":@"spatialResolve",pixel,false,1,temporal());
-            if(temporal())for(int i=0;i<2;i++)history[i]=texture(w,h,hdr);
-        }
+        directPS=pipeline(@"full",@"composite",pixel,false);
         brightPS=[device newComputePipelineStateWithFunction:[shaders newFunctionWithName:@"extractLight"] error:&err];
         if(!brightPS)throw std::runtime_error(err.localizedDescription.UTF8String);
-        auto bloom=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:hdr width:w/4 height:h/4 mipmapped:YES];
-        bloom.storageMode=MTLStorageModePrivate;
-        bloom.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
-        glow=[device newTextureWithDescriptor:bloom];
         auto ds=[MTLDepthStencilDescriptor new];
         ds.depthCompareFunction=MTLCompareFunctionLessEqual;
         ds.depthWriteEnabled=YES;
         less=[device newDepthStencilStateWithDescriptor:ds];
-        depth=texture(w,h,MTLPixelFormatDepth32Float);
-        color=texture(w,h,hdr);
         shadow=texture(2304,2304,MTLPixelFormatDepth32Float);
         fine=texture(2016,2016,MTLPixelFormatDepth32Float);
         localShadow=texture(512,512,MTLPixelFormatDepth32Float);
-        reflection=texture(w/2,h/2,hdr);
-        mirrorDepth=texture(w/2,h/2,MTLPixelFormatDepth32Float);
+    }
+    // Resizing, changing displays and switching AA only replace the
+    // resolution-dependent targets. In-flight frames retain their resources.
+    void configure(int outputWidth,int outputHeight,int mode,DisplaySettings settings){
+        auto size=FrameSize::forDisplay(outputWidth,outputHeight,settings.renderScale,mode==SSAA||mode==Ultra);
+        Viewport viewport(V2{float(outputWidth),float(outputHeight)},settings.zoom);
+        if(size==frame.size&&frame.aa==mode){
+            hud.resize(viewport);
+            return;
+        }
+        int w=size.worldWidth,h=size.worldHeight;
+        if(w>16384||h>16384||int64_t(w)*h>8192LL*8192)
+            throw std::runtime_error("Requested render size is too large");
+        Targets next;
+        next.aa=mode;
+        next.size=size;
+        if(next.multisample()){
+            if(![device supportsTextureSampleCount:4])throw std::runtime_error("4x MSAA unavailable");
+            if(!msSky)msSky=pipeline(@"full",@"sky",hdr,true,4);
+            if(!msSurface)msSurface=pipeline(@"geometry",@"surface",hdr,true,4);
+            if(!msMeadow)msMeadow=pipeline(@"meadow",@"surface",hdr,true,4);
+            next.msColor=multiTexture(w,h,hdr);
+            next.msDepth=multiTexture(w,h,MTLPixelFormatDepth32Float);
+        }
+        if(!next.direct()){
+            if(!compositePS)compositePS=pipeline(@"full",@"composite",hdr,false);
+            next.finished=texture(w,h,hdr);
+            if(next.temporal()){
+                if(!temporalPS)temporalPS=pipeline(@"full",@"temporalResolve",pixel,false,1,true);
+                for(auto& h:next.history)h=texture(outputWidth,outputHeight,hdr);
+            }else if(!spatialPS)spatialPS=pipeline(@"full",@"spatialResolve",pixel,false);
+        }
+        auto bloom=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:hdr width:w/4 height:h/4 mipmapped:YES];
+        bloom.storageMode=MTLStorageModePrivate;
+        bloom.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+        next.glow=[device newTextureWithDescriptor:bloom];
+        if(!next.glow)throw std::runtime_error("Could not allocate highlight texture");
+        next.depth=texture(w,h,MTLPixelFormatDepth32Float);
+        next.color=texture(w,h,hdr);
+        next.reflection=texture(w/2,h/2,hdr);
+        next.mirrorDepth=texture(w/2,h/2,MTLPixelFormatDepth32Float);
+        frame=std::move(next);
+        hud.resize(viewport);
+        sequence=0;
+        previous={};
     }
     void upload(World& w){
         sequence=0;
@@ -403,34 +442,38 @@ struct Renderer {
         lastBed=lastGrass=-1;
         stemCount=int(w.meadow.stems.size());
         grassBatches.groups.clear();
-        order.clear();
+        uploads={};
+        debris.reset();active.reset();
+        stemSlot.resize(stemCount);
         if(stemCount){
             stems=[device newBufferWithLength:stemCount*sizeof(Stem) options:MTLResourceStorageModeShared];
             if(!stems)throw std::runtime_error("Blade allocation failed");
             auto* dst=static_cast<Stem*>(stems.contents);
+            int cursor=0;
             for(auto& bin:w.meadow.bins)if(!bin.empty()){
                 Bounds bounds;
-                int start=int(order.size());
+                int start=cursor;
                 for(auto root:bin){
                     const auto& s=w.meadow.stems[root.id];
-                    dst[order.size()]=s;
+                    dst[cursor]=s;
                     float drift=root.bound+simd_length(s.shape.zw);
                     bounds.include(s.base.xyz-V3{drift,1.2f,drift});
                     bounds.include(s.base.xyz+V3{drift,s.base.w,drift});
-                    order.push_back(root.id);
+                    stemSlot[root.id]=cursor++;
                 }
                 grassBatches.groups.push_back({bounds,start,int(bin.size())});
             }
-            assert(order.size()==size_t(stemCount));
+            assert(cursor==stemCount);
         }
-        sync(w);
+        sync(w,uploads.acquire(nil));
     }
     Uniforms uniforms(const World& w,Eye eye,float time)const{
+        const auto& [width,height,rw,rh]=frame.size;
         float f=1.f/tanf(.5f*eye.fov*pi/180.f);
         V3 lx=unit(cross(Y,w.sun)),ly=cross(w.sun,lx);
         return {vec4(eye.p,time),vec4(eye.right(),f*height/width),vec4(eye.top(),f),vec4(eye.forward()),
                 vec4(w.sun,float(w.scene)),V4{float(rw),float(rh),0,0},
-                vec4(lx/39.f,shadowCenter.x),vec4(ly/39.f,shadowCenter.y),w.lights,vec4(eye.p,float(moving.count>0)),V4{float(look),float(inspect),w.meadow.clock,float(w.study)},V4{float(aa),float(sequence),0,0}};
+                vec4(lx/39.f,shadowCenter.x),vec4(ly/39.f,shadowCenter.y),w.lights,vec4(eye.p,float(moving.count>0)),V4{float(look),float(inspect),w.meadow.clock,float(w.study)},V4{float(frame.aa),float(sequence),0,0}};
     }
     void drawScene(id<MTLCommandBuffer> cmd,Uniforms u,bool mirror){
         if(mirror){
@@ -439,19 +482,19 @@ struct Renderer {
         }
         auto rp=[MTLRenderPassDescriptor renderPassDescriptor];
         auto a=rp.colorAttachments[0];
-        a.texture=mirror?reflection:color;
+        a.texture=mirror?frame.reflection:frame.color;
         a.loadAction=MTLLoadActionDontCare;
         a.storeAction=MTLStoreActionStore;
-        rp.depthAttachment.texture=mirror?mirrorDepth:depth;
+        rp.depthAttachment.texture=mirror?frame.mirrorDepth:frame.depth;
         rp.depthAttachment.loadAction=MTLLoadActionClear;
         rp.depthAttachment.clearDepth=1;
         rp.depthAttachment.storeAction=mirror?MTLStoreActionDontCare:MTLStoreActionStore;
-        bool ms=!mirror&&multisample();
+        bool ms=!mirror&&frame.multisample();
         if(ms){
-            a.texture=msColor;a.resolveTexture=color;
+            a.texture=frame.msColor;a.resolveTexture=frame.color;
             a.storeAction=MTLStoreActionMultisampleResolve;
-            rp.depthAttachment.texture=msDepth;
-            rp.depthAttachment.resolveTexture=depth;
+            rp.depthAttachment.texture=frame.msDepth;
+            rp.depthAttachment.resolveTexture=frame.depth;
             rp.depthAttachment.storeAction=MTLStoreActionMultisampleResolve;
         }
         auto e=[cmd renderCommandEncoderWithDescriptor:rp];
@@ -464,16 +507,20 @@ struct Renderer {
         [e setDepthStencilState:less];
         [e setRenderPipelineState:ms?msSurface:surfacePS];
         Frustum view(u.eye.xyz,u.axis.xyz,u.right.xyz*u.right.w,u.top.xyz*u.top.w);
-        sceneDraw(e,Pass::Opaque,ms,culling?&view:nullptr);
+        sceneDraw(e,Pass::Opaque,ms,culling?&view:nullptr,mirror);
         [e setRenderPipelineState:ms?msSky:skyPS];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [e endEncoding];
     }
     id<MTLCommandBuffer> render(const World& w,Eye eye,float time,id<MTLTexture> dst,const Interface* ui=nullptr){
+        assert(dst.width==NSUInteger(frame.size.width)&&dst.height==NSUInteger(frame.size.height));
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
-        sync(w);
+        auto& upload=uploads.acquire(cmd);
+        sync(w,upload);
         focusGround(w,eye.p);
-        moving.set(device,w.moving);
+        upload.geometry(device,w.moving);
+        moving.vertices=upload.moving;
+        moving.count=int(w.moving.v.size());
         auto u=uniforms(w,eye,time);
         if(temporal()){
             if(sequence&&(simd_distance(eye.p,previous.eye.xyz)>1.f||simd_dot(eye.forward(),previous.axis.xyz)<.92f||
@@ -501,9 +548,20 @@ struct Renderer {
             light.quality.z=pass;
             [e setVertexBytes:&light length:sizeof(light) atIndex:1];
             [e setDepthBias:pass?.000005f:.000024f slopeScale:pass?.83f:1.15f clamp:.0015f];
-            sceneDraw(e,pass?Pass::Editable:Pass::Static);
+            auto sunlight=Frustum::sunlight(up(shadowCenter,1.f),u.lightX.xyz*(39.f/12.f),u.lightY.xyz*(39.f/12.f));
+            sceneDraw(e,pass?Pass::Editable:Pass::Static,false,pass&&culling?&sunlight:nullptr);
             [e endEncoding];
             if(fixed)fixedDirty=false;else shadowDirty=false;
+        }
+        debris.groups=active.groups=0;
+        if(culling&&std::max(fragments.count,moving.count)>=int(4*DebrisCulling::span)){
+            V3 right=u.right.xyz*u.right.w,top=u.top.xyz*u.top.w;
+            V3 flip={1,-1,1};
+            Frustum camera(u.eye.xyz,u.axis.xyz,right,top);
+            Frustum mirror(u.eye.xyz*flip,u.axis.xyz*flip,right,top*flip);
+            auto near=Frustum::sunlight(u.observer.xyz,u.lightX.xyz*11.f,u.lightY.xyz*11.f);
+            debris.prepare(cmd,fragments.vertices,fragments.count,fragments.revision,camera,mirror);
+            active.prepare(cmd,moving.vertices,moving.count,0,camera,mirror,&near);
         }
         if(moving.count){
             auto rp=[MTLRenderPassDescriptor renderPassDescriptor];
@@ -517,61 +575,62 @@ struct Renderer {
             [e setRenderPipelineState:localPS];
             [e setVertexBytes:&u length:sizeof(u) atIndex:1];
             [e setDepthBias:0.00003f slopeScale:1.34f clamp:.0015f];
-            moving.draw(e);
+            if(active.groups)active.draw(e,moving.vertices,2);
+            else moving.draw(e);
             [e endEncoding];
         }
-        drawScene(cmd,u,true);
+        if(!inspect)drawScene(cmd,u,true);
         drawScene(cmd,u,false);
         if(look>=2&&!inspect){
             auto compute=[cmd computeCommandEncoder];
             compute.label=@"Highlights";
             [compute setComputePipelineState:brightPS];
-            [compute setTexture:color atIndex:0];
-            [compute setTexture:glow atIndex:1];
-            [compute dispatchThreads:MTLSizeMake(glow.width,glow.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+            [compute setTexture:frame.color atIndex:0];
+            [compute setTexture:frame.glow atIndex:1];
+            [compute dispatchThreads:MTLSizeMake(frame.glow.width,frame.glow.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
             [compute endEncoding];
             auto blit=[cmd blitCommandEncoder];
-            [blit generateMipmapsForTexture:glow];
+            [blit generateMipmapsForTexture:frame.glow];
             [blit endEncoding];
         }
         auto rp=[MTLRenderPassDescriptor renderPassDescriptor];
         auto a=rp.colorAttachments[0];
-        a.texture=aa==Off?dst:finished;
+        a.texture=frame.direct()?dst:frame.finished;
         a.loadAction=MTLLoadActionDontCare;
         a.storeAction=MTLStoreActionStore;
         auto e=[cmd renderCommandEncoderWithDescriptor:rp];
         e.label=@"Water and finish";
-        [e setRenderPipelineState:compositePS];
+        [e setRenderPipelineState:frame.direct()?directPS:compositePS];
         [e setFragmentBytes:&u length:sizeof(u) atIndex:1];
         [e setFragmentTexture:shadow atIndex:0];
         [e setFragmentTexture:fine atIndex:6];
         [e setFragmentTexture:localShadow atIndex:4];
-        [e setFragmentTexture:color atIndex:1];
-        [e setFragmentTexture:depth atIndex:2];
-        [e setFragmentTexture:reflection atIndex:3];
-        [e setFragmentTexture:glow atIndex:5];
+        [e setFragmentTexture:frame.color atIndex:1];
+        [e setFragmentTexture:frame.depth atIndex:2];
+        [e setFragmentTexture:frame.reflection atIndex:3];
+        [e setFragmentTexture:frame.glow atIndex:5];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [e endEncoding];
-        if(aa!=Off){
+        if(!frame.direct()){
             auto finalPass=[MTLRenderPassDescriptor renderPassDescriptor];
             finalPass.colorAttachments[0].texture=dst;
             finalPass.colorAttachments[0].loadAction=MTLLoadActionDontCare;
             finalPass.colorAttachments[0].storeAction=MTLStoreActionStore;
             int next=sequence%2;
             if(temporal()){
-                finalPass.colorAttachments[1].texture=history[next];
+                finalPass.colorAttachments[1].texture=frame.history[next];
                 finalPass.colorAttachments[1].loadAction=MTLLoadActionDontCare;
                 finalPass.colorAttachments[1].storeAction=MTLStoreActionStore;
             }
             auto resolve=[cmd renderCommandEncoderWithDescriptor:finalPass];
             resolve.label=@"Anti-aliasing";
-            [resolve setRenderPipelineState:aaPS];
+            [resolve setRenderPipelineState:temporal()?temporalPS:spatialPS];
             [resolve setFragmentBytes:&u length:sizeof(u) atIndex:1];
-            [resolve setFragmentTexture:finished atIndex:0];
+            [resolve setFragmentTexture:frame.finished atIndex:0];
             if(temporal()){
                 [resolve setFragmentBytes:&previous length:sizeof(previous) atIndex:2];
-                [resolve setFragmentTexture:depth atIndex:1];
-                [resolve setFragmentTexture:history[1-next] atIndex:2];
+                [resolve setFragmentTexture:frame.depth atIndex:1];
+                [resolve setFragmentTexture:frame.history[1-next] atIndex:2];
                 previous=u;
                 sequence++;
             }
@@ -585,7 +644,8 @@ struct Renderer {
         return cmd;
     }
     std::vector<unsigned char> read(id<MTLTexture> t)const{
-        std::vector<unsigned char> bytes(width*height*4);
+        int width=int(t.width),height=int(t.height);
+        std::vector<unsigned char> bytes(size_t(width)*height*4);
         [t getBytes:bytes.data() bytesPerRow:width*4 fromRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0];
         return bytes;
     }
@@ -593,6 +653,7 @@ struct Renderer {
         auto data=read(t);
         for(size_t k=0;k<data.size();k+=4)std::swap(data[k],data[k+2]);
         unsigned char* p=data.data();
+        int width=int(t.width),height=int(t.height);
         auto img=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:&p pixelsWide:width pixelsHigh:height bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:width*4 bitsPerPixel:32];
         auto out=[img representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         if(![out writeToFile:[NSString stringWithUTF8String:path] atomically:YES])

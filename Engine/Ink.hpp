@@ -1,26 +1,33 @@
 #pragma once
-#import <CoreText/CoreText.h>
+#include "LabelCache.hpp"
 #import <Metal/Metal.h>
 #include "Inspection.hpp"
 #include "Sprites.hpp"
 
 namespace sw {
 struct Ink {
-    struct Point { V2 pos,uv; uint32_t tint,pad=0; };
-    static_assert(sizeof(Point)==24);
-    static constexpr int cols=16,rows=6,cell=72,fonts=3;
-    static constexpr int atlasW=cols*cell,atlasH=rows*fonts*cell;
+    struct Point { V2 pos,uv; uint32_t tint,start=0,pitch=0; };
+    static_assert(sizeof(Point)==32);
     enum Face { Body,Book,Mono };
-    float advance[fonts][96]{};
+    LabelCache lettering;
     std::vector<Point> vertices;
     Inspection inspector;
     std::array<std::vector<Rect>,itemCount+1> icons;
     std::array<std::vector<C>,itemCount+1> colors;
-    id<MTLTexture> type=nil;
+    id<MTLTexture> empty=nil;
     id<MTLRenderPipelineState> pipeline=nil;
-    V2 scale{};
-    static constexpr V2 white{.5f/atlasW,.5f/atlasH};
-    void init(id<MTLDevice> device,id<MTLLibrary> library,int width,int height){
+    Viewport viewport;
+    V2 scale{},offset{};
+    V2 hover{-1,-1};
+    std::string fullLabel;
+    V2 position(V2 p)const{return (p+offset-Viewport::center)*scale;}
+    void resize(Viewport next){
+        viewport=next;
+        scale=viewport.ndcScale();
+        inspector.resize(next);
+    }
+    static constexpr V2 white{};
+    void init(id<MTLDevice> device,id<MTLLibrary> library){
         inspector.init(device,library);
         auto p=[MTLRenderPipelineDescriptor new];
         p.vertexFunction=[library newFunctionWithName:@"inkVertex"];
@@ -34,39 +41,11 @@ struct Ink {
         NSError* error=nil;
         pipeline=[device newRenderPipelineStateWithDescriptor:p error:&error];
         if(!pipeline)throw std::runtime_error(error.localizedDescription.UTF8String);
-        float s=std::min(width/Interface::width,height/Interface::height);
-        scale={s*2.f/width,-s*2.f/height};
+        lettering.device=device;
         auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
-            width:atlasW height:atlasH mipmapped:NO];
+                     width:1 height:1 mipmapped:NO];
         desc.usage=MTLTextureUsageShaderRead;
-        desc.storageMode=MTLStorageModeShared;
-        type=[device newTextureWithDescriptor:desc];
-        std::vector<uint8_t> bytes(atlasW*atlasH,0);
-        CGColorSpaceRef space=CGColorSpaceCreateDeviceGray();
-        auto ctx=CGBitmapContextCreate(bytes.data(),atlasW,atlasH,8,atlasW,space,kCGImageAlphaNone);
-        CGColorSpaceRelease(space);
-        if(!type||!ctx)throw std::runtime_error("Could not create the HUD atlas");
-        CGContextSetGrayFillColor(ctx,1,1);
-        CGContextSetShouldSmoothFonts(ctx,false);
-        CGContextSetShouldAntialias(ctx,true);
-        auto names=std::array{CFSTR("AvenirNext-DemiBold"),CFSTR("Georgia-Bold"),CFSTR("Menlo-Bold")};
-        for(int f=0;f<fonts;f++){
-            auto font=CTFontCreateWithName(names[f],48,nullptr);
-            for(int k=0;k<96;k++){
-                UniChar ch=UniChar(k+32);
-                CGGlyph glyph;
-                CTFontGetGlyphsForCharacters(font,&ch,&glyph,1);
-                CGSize sz{};
-                CTFontGetAdvancesForGlyphs(font,kCTFontOrientationHorizontal,&glyph,&sz,1);
-                advance[f][k]=float(sz.width);
-                CGPoint pos=CGPointMake((k%cols)*cell+7,atlasH-((k/cols)+rows*f)*cell-51);
-                CTFontDrawGlyphs(font,&glyph,&pos,1,ctx);
-            }
-            CFRelease(font);
-        }
-        CGContextRelease(ctx);
-        bytes[0]=bytes[1]=bytes[atlasW]=bytes[atlasW+1]=255;
-        [type replaceRegion:MTLRegionMake2D(0,0,atlasW,atlasH) mipmapLevel:0 withBytes:bytes.data() bytesPerRow:atlasW];
+        empty=[device newTextureWithDescriptor:desc];
         for(int k=0;k<=itemCount;k++){
             Sprite image{Item(k)};
             for(int y=0;y<Sprite::n;y++)for(int x=0;x<Sprite::n;){
@@ -82,11 +61,15 @@ struct Ink {
         }
         vertices.reserve(20000);
     }
-    void quad(Rect r,C c,float opacity,V2 uv=white,V2 end=white){
-        V2 a=(V2{r.x,r.y}-V2{640,360})*scale,b=a+V2{r.w,r.h}*scale;
+    void emit(V2 a,V2 b,C c,float opacity,V2 uv,V2 end,uint32_t start=0,uint32_t pitch=0){
         uint32_t tint=c|(uint32_t(saturate(opacity)*255.f+.5f)<<24);
-        Point p{a,uv,tint},q{{b.x,a.y},{end.x,uv.y},tint},t{b,end,tint},s{{a.x,b.y},{uv.x,end.y},tint};
+        Point p{a,uv,tint,start,pitch},q{{b.x,a.y},{end.x,uv.y},tint,start,pitch};
+        Point t{b,end,tint,start,pitch},s{{a.x,b.y},{uv.x,end.y},tint,start,pitch};
         vertices.insert(vertices.end(),{p,q,t,p,t,s});
+    }
+    void quad(Rect r,C c,float opacity,V2 uv=white,V2 end=white){
+        V2 a=position({r.x,r.y}),b=a+V2{r.w,r.h}*scale;
+        emit(a,b,c,opacity,uv,end);
     }
     void fill(Rect r,C tint,float opacity=1){
         if(opacity>0&&r.w>0&&r.h>0)quad(r,tint,opacity);
@@ -98,11 +81,10 @@ struct Ink {
         line(r.x+r.w-offset,r.y+offset,offset,r.h-offset*2,c,a);
     }
     void preview(Rect r,const ArtifactRef& specimen,float roll=.65f,float turn=-.6f,float zoom=1){
-        inspector.add(r,specimen,roll,turn,zoom);
-        V2 dims{Interface::width,Interface::height};
-        V2 a=V2{r.x,r.y}/dims,b=a+V2{r.w,r.h}/dims;
-        a.x=-a.x;b.x=-b.x;
-        quad(r,0xffffff,1.f,a,b);
+        if(!specimen||specimen->shape.v.empty()||r.w<=0||r.h<=0)return;
+        V2 uv=inspector.add({r.x+offset.x,r.y+offset.y,r.w,r.h},specimen,roll,turn,zoom);
+        V2 a=position({r.x,r.y}),size{r.w,r.h};
+        emit(a,a+size*scale,0xffffff,1,uv,uv+size*viewport.scale,UINT32_MAX,0);
     }
     void icon(Item item,float x,float y,float size,float opacity=1){
         int k=int(item);
@@ -114,37 +96,31 @@ struct Ink {
             fill({x+r.x*s,y+r.y*s,r.w*s,s},colors[k][i],opacity);
         }
     }
-    static int index(char c){return c>=32&&c<=126?c-32:0;}
-    float measure(const std::string& s,float size,Face font=Body,float track=0)const{
-        float w=0;
-        for(auto ch:s)w+=advance[font][index(ch)]*size/48+track;
-        return std::max(0.f,w-track);
+    float measure(const std::string& s,float size,Face font=Body,float track=0){
+        return lettering.get(s,font,size,track,0).advance/viewport.scale;
     }
     void label(float x,float baseline,const std::string& s,float size,C color,Face font=Body,
                float align=0,float alpha=1,float track=0,float limit=0){
-        float w=measure(s,size,font,track);
-        if(limit>0&&w>limit){
-            size*=limit/w;
-            w=measure(s,size,font,track);
+        if(s.empty()||alpha<=0)return;
+        const auto& line=lettering.get(s,font,size,track,limit);
+        if(line.shortened&&limit>0){
+            Rect area{x+offset.x-align*limit,baseline+offset.y-size,limit,size*1.35f};
+            if(area.contains(hover))fullLabel=s;
         }
-        x-=align*w;
-        float r=size/48.f;
-        for(auto ch:s){
-            int k=index(ch);
-            if(k>0){
-                V2 uv=V2{float(k%cols),float(k/cols+font*rows)}*cell;
-                V2 dims{float(atlasW),float(atlasH)};
-                quad({x-7*r,baseline-51*r,cell*r,cell*r},color,alpha,uv/dims,(uv+cell)/dims);
-            }
-            x+=r*advance[font][k]+track;
-        }
+        V2 pt=viewport.pixel(V2{x,baseline}+offset);
+        V2 anchor{roundf(pt.x-align*line.advance)-line.left,roundf(pt.y)-line.up};
+        V2 extent{float(line.pitch),float(line.height)};
+        V2 ndc=V2{2,-2}/viewport.pixels;
+        V2 a=(anchor-viewport.pixels*.5f)*ndc;
+        emit(a,a+extent*ndc,color,alpha,{},extent,line.start,line.pitch);
     }
     void encode(id<MTLDevice> device,id<MTLCommandBuffer> cmd,id<MTLTexture> dst){
         if(vertices.empty())return;
         auto buffer=[device newBufferWithBytes:vertices.data() length:vertices.size()*sizeof(Point)
                   options:MTLResourceStorageModeShared];
         if(!buffer)throw std::runtime_error("HUD vertex upload failed");
-        auto cards=inspector.render(device,cmd,type);
+        auto cards=inspector.render(device,cmd,empty);
+        lettering.reserve(1);
         auto rp=[MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture=dst;
         rp.colorAttachments[0].loadAction=MTLLoadActionLoad;
@@ -153,7 +129,7 @@ struct Ink {
         pass.label=@"Field interface";
         [pass setRenderPipelineState:pipeline];
         [pass setVertexBuffer:buffer offset:0 atIndex:0];
-        [pass setFragmentTexture:type atIndex:0];
+        [pass setFragmentBuffer:lettering.bytes offset:0 atIndex:0];
         [pass setFragmentTexture:cards atIndex:1];
         [pass drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:vertices.size()];
         [pass endEncoding];

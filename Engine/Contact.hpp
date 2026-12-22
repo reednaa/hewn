@@ -9,6 +9,12 @@ namespace sw {
 struct ContactIndex {
     static constexpr int n=44;
     std::vector<std::vector<int>> bins=std::vector<std::vector<int>>(n*n);
+    // Neighbouring faces in mesh order usually belong to one branch or
+    // one fracture. A short ray can skip a whole run without changing the
+    // order of equal-depth hits or material ids.
+    static constexpr size_t run=16;
+    struct Bounds {V3 low,high;uint32_t anchor;};
+    std::vector<std::vector<Bounds>> bounds=std::vector<std::vector<Bounds>>(n*n);
     static int cell(float x){return std::clamp(int(floorf(x))+n/2,0,n-1);}
     static V3 point(const Vertex& v){return {v.x,v.y,v.z};}
     // Packed anchor ids are stable while soil moves vertically. Updating
@@ -21,9 +27,12 @@ struct ContactIndex {
     void build(const Mesh& m,int first=0,bool includeAnchoredStone=false){
         // Vertex runs are appended in increasing order. Replacing only
         // the suffix leaves every untouched triangle in its original bin.
-        for(auto& b:bins){
+        for(size_t i=0;i<bins.size();i++){
+            auto& b=bins[i];
             if(!first)b.clear();
             else if(!b.empty()&&b.back()>=first)b.erase(std::lower_bound(b.begin(),b.end(),first),b.end());
+            // A partial final run may acquire different faces.
+            if(!bounds[i].empty())bounds[i].resize(b.size()/run);
         }
         for(int k=first;k<int(m.v.size());k+=3){
             auto material=m.v[k].attrs&255;
@@ -34,6 +43,27 @@ struct ContactIndex {
             if(lo.x>20||hi.x< -20||lo.z>24||hi.z< -4)continue;
             for(int i=cell(lo.z);i<=cell(hi.z);i++)for(int j=cell(lo.x);j<=cell(hi.x);j++)
                 bins[i*n+j].push_back(k);
+        }
+        for(size_t i=0;i<bins.size();i++){
+            auto& b=bins[i];
+            auto& groups=bounds[i];
+            if(b.size()<2*run){groups.clear();continue;}
+            groups.reserve((b.size()+run-1)/run);
+            for(size_t start=groups.size()*run;start<b.size();start+=run){
+                auto p=point(m.v[b[start]]);
+                Bounds box{p,p,m.v[b[start]].attrs>>16};
+                for(size_t j=start;j<std::min(start+run,b.size());j++){
+                    auto* v=m.v.data()+b[j];
+                    if((v->attrs>>16)!=box.anchor)box.anchor=UINT32_MAX;
+                    for(int k=0;k<3;k++){
+                        box.low=simd_min(box.low,point(v[k]));
+                        box.high=simd_max(box.high,point(v[k]));
+                    }
+                }
+                // Independently moving anchors share only horizontal bounds.
+                if(box.anchor==UINT32_MAX){box.low.y=-INFINITY;box.high.y=INFINITY;}
+                groups.push_back(box);
+            }
         }
     }
     struct Triangle {
@@ -52,15 +82,33 @@ struct ContactIndex {
             return true;
         }
     };
-    template<class Visit>void nearby(V3 lo,V3 hi,Visit&& test)const{
+    template<bool narrow=false,class Visit>void nearby(V3 lo,V3 hi,Visit&& test)const{
         if(lo.x>20||hi.x< -20||lo.z>24||hi.z< -4)return;
-        for(int i=cell(lo.z);i<=cell(hi.z);i++)for(int j=cell(lo.x);j<=cell(hi.x);j++)
-            for(int k:bins[i*n+j])test(k);
+        for(int i=cell(lo.z);i<=cell(hi.z);i++)for(int j=cell(lo.x);j<=cell(hi.x);j++){
+            auto& b=bins[i*n+j];
+            if constexpr(narrow){
+                auto& groups=bounds[i*n+j];
+                if(!groups.empty()){
+                    // trace() admits t up to 1.00001. Also allow for
+                    // rounding when a face is translated by an anchor.
+                    V3 pad=.0005f+(hi-lo)*.000011f;
+                    for(size_t s=0;s<groups.size();s++){
+                        auto& box=groups[s];
+                        float y=box.anchor&&box.anchor<=shifts.size()?shifts[box.anchor-1]:0.f;
+                        V3 shift{0,y,0};
+                        if(simd_any(box.low+shift>hi+pad)||simd_any(box.high+shift<lo-pad))continue;
+                        for(size_t k=s*run;k<std::min((s+1)*run,b.size());k++)test(b[k]);
+                    }
+                    continue;
+                }
+            }
+            for(int k:b)test(k);
+        }
     }
     bool trace(const Mesh& m,V3 a,V3 b,V3& hit,int* face=nullptr)const{
         V3 ray=b-a;
         float limit=1.00001f;
-        nearby(simd_min(a,b),simd_max(a,b),[&](int k){
+        nearby<true>(simd_min(a,b),simd_max(a,b),[&](int k){
             V3 p=point(m.v[k]),v=point(m.v[k+1])-p,w=point(m.v[k+2])-p;
             p.y+=offset(m.v[k]);
             Triangle t{p,v,w,cross(v,w),k};
@@ -74,7 +122,7 @@ struct ContactIndex {
     // Reject untouched triangles once and reuse the survivors' planes.
     std::vector<Triangle> sweep(const Mesh& m,V3 lo,V3 hi)const{
         std::vector<Triangle> hits;
-        nearby(lo,hi,[&](int k){
+        nearby<true>(lo,hi,[&](int k){
             V3 a=point(m.v[k]),b=point(m.v[k+1]),c=point(m.v[k+2]);
             float dy=offset(m.v[k]);
             a.y+=dy;b.y+=dy;c.y+=dy;
@@ -85,7 +133,7 @@ struct ContactIndex {
     }
 };
 
-enum class Impact : uint8_t { Flight,Soil,Rock,Tree,House,Source,Basket };
+enum class Impact : uint8_t { Flight,Soil,Rock,Tree,House,Source,Basket,Arm };
 template<class WorldType>
 inline Impact sweepContact(const WorldType& w,V3 from,V3 to,V3& hit){
     Impact kind=Impact::Flight;

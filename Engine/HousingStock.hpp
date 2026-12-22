@@ -141,8 +141,8 @@ struct HouseTrade {
                 ArtifactRef fill;
                 for(const auto& a:after.of(request.item))
                     if(houseFits(type,*a)&&after.takeId(a->id,fill))break;
-                if(!fill&&request.item==Item::Log)for(const auto& a:yard){
-                    if(!houseFits(type,*a)||std::find(staged.begin(),staged.end(),a)!=staged.end())continue;
+                if(!fill)for(const auto& a:yard){
+                    if(a->item!=request.item||!houseFits(type,*a)||std::find(staged.begin(),staged.end(),a)!=staged.end())continue;
                     fill=a;staged.push_back(a);break;
                 }
                 if(!fill)++shortage;
@@ -179,9 +179,9 @@ struct HouseTrade {
                 fitted.push_back(std::move(taken));
                 --request.count;
             }
-            if(request.item==Item::Log)for(const auto& obj:yard){
+            for(const auto& obj:yard){
                 if(!request.count)break;
-                if(!houseFits(type,*obj))continue;
+                if(obj->item!=request.item||!houseFits(type,*obj))continue;
                 staged.push_back(obj);
                 fitted.push_back(obj);
                 --request.count;

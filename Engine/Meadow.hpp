@@ -521,9 +521,14 @@ struct Meadow {
             V3 contact{},tip{};
             for(int k=0;k<3;k++){
                 V3 end=ribbon.p[k+1];
-                float local=2.f;
-                for(auto& face:faces)local=std::min(local,face.intersect(last,end));
-                if(local<=1&&float(k)+local<hit*3.f){hit=(k+local)/3.f;contact=blend(last,end,local);}
+                // Only spans crossing the rotor's vertical sweep can meet
+                // any of its four triangles. Later spans cannot precede a
+                // hit already found closer to the root.
+                if(float(k)<hit*3.f&&std::max(last.y,end.y)>=low&&std::min(last.y,end.y)<=high){
+                    float local=2.f;
+                    for(auto& face:faces)local=std::min(local,face.intersect(last,end));
+                    if(local<=1&&float(k)+local<hit*3.f)hit=(k+local)/3.f;
+                }
                 tip=blend(last,end,saturate(3.f*retained[id]-k));
                 if(3.f*retained[id]<=k+1)break;
                 last=end;

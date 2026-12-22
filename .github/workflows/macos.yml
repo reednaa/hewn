@@ -1,0 +1,64 @@
+name: Hewn for macOS
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw Engine/Info.plist)
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version for this build"
+            exit 1
+          fi
+      - name: Test and package the Apple Silicon app
+        run: make -j3 test package
+      - name: Verify the packaged app
+        working-directory: Output
+        run: |
+          ditto -x -k Hewn.app.zip "$RUNNER_TEMP/unpacked"
+          app="$RUNNER_TEMP/unpacked/Hewn.app"
+          codesign --verify --deep --strict "$app"
+          lipo -verify_arch arm64 "$app/Contents/MacOS/hewn"
+          shasum -a 256 Hewn.app.zip > Hewn.app.zip.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Hewn-macOS-arm64
+          path: |
+            Output/Hewn.app.zip
+            Output/Hewn.app.zip.sha256
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Hewn-macOS-arm64
+      - name: Publish the verified app and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum --check Hewn.app.zip.sha256
+          gh release create "$GITHUB_REF_NAME" Hewn.app.zip Hewn.app.zip.sha256 \
+            --verify-tag --title "Hewn ${GITHUB_REF_NAME#v}" \
+            --notes "Download Hewn.app.zip for Apple Silicon Macs running macOS 14 or later. Unzip it and open Hewn.app. This prototype uses an ad hoc signature and has not been notarized by Apple."

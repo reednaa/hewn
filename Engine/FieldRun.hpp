@@ -339,10 +339,10 @@ struct FieldRun {
         w.actions.releaseUse(w,eye);
         wait(.54f);
     }
-    void weaken(int id){
+    void weaken(int id,int firstPass=0){
         auto& t=w.forest.trees[id];
         for(int trial=0;trial<55&&!t.falling()&&!t.cut.felled;trial++){
-            require(aimBlow(id,trial),"edge reach");
+            require(aimBlow(id,firstPass+trial),"edge reach");
             chop();
         }
         require(t.falling()||t.cut.felled,"sever trunk");

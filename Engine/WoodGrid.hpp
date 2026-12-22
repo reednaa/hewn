@@ -2,6 +2,9 @@
 #include "Voronoi.hpp"
 #include <memory>
 #include <iterator>
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #ifndef SW_WOOD_PITCH
 #define SW_WOOD_PITCH .004f
 #endif
@@ -15,6 +18,7 @@ namespace sw {
 struct WoodProfile {
     struct Column {uint16_t n=0,x=0,z=0,diagonal=0;};
     float length,r0,r1;
+    float core,slope;
     int sides,nx,nz,ny;
     std::vector<Column> columns;
     int order(int j)const{return r0>=r1?j:ny-1-j;}
@@ -29,6 +33,10 @@ struct WoodProfile {
         // the six-sided Voronoi footprint. A side bond exists only when
         // the common edge itself intersects the taper.
         float inscribed=cosf(pi/sides);
+        // Only warp corners whose entire incident cells are clear of
+        // the bark, including the taper over the neighbouring layer.
+        slope=(r1-r0)*inscribed/length;
+        core=r0*inscribed/pitch-1.6f-fabsf(slope)*2;
         V2 normal[16],corner[16];
         for(int j=0;j<sides;j++){
             float a=j*tau/sides,b=a+pi/sides;
@@ -115,6 +123,7 @@ struct WoodField {
     using Page=std::array<uint8_t,run>;
     struct Row {
         int x0=INT32_MAX,z0=INT32_MAX,x1=-1,z1=-1;
+        bool split=false;
         std::vector<std::shared_ptr<Page>> pages;
         explicit Row(int count):pages(count){}
     };
@@ -165,7 +174,27 @@ struct WoodField {
     // A section solver can stream a layer with no per-site indirection.
     void layer(int j,uint8_t* out)const{
         if(j<first||j>=last){std::fill_n(out,stride,0);return;}
-        for(int c=0;c<stride;c++)out[c]=original(j,c);
+        int c=0;
+#if defined(__APPLE__) && defined(__aarch64__)
+        // LD4 deinterleaves eight columns directly into the four threshold
+        // vectors. Pack the live links before overlaying copy-on-write pages.
+        static_assert(sizeof(WoodProfile::Column)==4*sizeof(uint16_t));
+        auto level=vdupq_n_u16(uint16_t(std::min(base->order(j),65535)));
+        int axial=j+1<last?std::max(base->order(j),base->order(j+1)):65535;
+        auto end=vdupq_n_u16(uint16_t(std::min(axial,65535)));
+        for(;c+8<=stride;c+=8){
+            auto columns=vld4q_u16(&base->columns[c].n);
+            uint16x8_t bits;
+            if(bonds){
+                bits=vcgtq_u16(columns.val[1],level)&vdupq_n_u16(1);
+                bits|=vcgtq_u16(columns.val[0],end)&vdupq_n_u16(2);
+                bits|=vcgtq_u16(columns.val[2],level)&vdupq_n_u16(4);
+                bits|=vcgtq_u16(columns.val[3],level)&vdupq_n_u16(8);
+            }else bits=vcgtq_u16(columns.val[0],level)&vdupq_n_u16(1);
+            vst1_u8(out+c,vmovn_u16(bits));
+        }
+#endif
+        for(;c<stride;c++)out[c]=original(j,c);
         if(auto& r=rows[j]){
             for(int k=0;k<int(r->pages.size());k++)if(auto& p=r->pages[k])
                 std::copy_n(p->data(),std::min(run,stride-k*run),out+run*k);
@@ -184,6 +213,7 @@ struct WoodField {
             for(int n=begin;n<std::min(begin+run,stride);n++)(*p)[n-begin]=original(j,n);
         }else if(p.use_count()!=1)p=std::make_shared<Page>(*p);
         (*p)[c%run]=value;
+        if(!bonds&&value==0)r->split=true;
         int k=c/base->nx,i=c-k*base->nx;
         r->x0=std::min(r->x0,i);r->x1=std::max(r->x1,i);
         r->z0=std::min(r->z0,k);r->z1=std::max(r->z1,k);
@@ -224,6 +254,7 @@ struct WoodGrid {
     float pitch=SW_WOOD_PITCH;
     int nx=0,ny=0,nz=0;
     uint32_t uid=0;
+    uint32_t grain=0;
     // 0 outside this piece, 1 present, 2 excised. A positive bond is
     // stored at its lower address. X=1, Y=2, Z=4, staggered Z=8.
     WoodField state,bonds;
@@ -237,6 +268,15 @@ struct WoodGrid {
             state.base->columns.capacity()*sizeof(WoodProfile::Column):0);
     }
     void mask(int first,int last){state.mask(first,last);bonds.mask(first,last);}
+    // Projecting a lone splinter as a load-bearing section would let
+    // bending detach it again with all the shoots of the original shaft.
+    // It remains a real target for contact and cutting.
+    std::pair<int,int> shaft()const{
+        int a=state.first,b=state.last;
+        while(a<b&&state.rows[a]&&state.rows[a]->split)++a;
+        while(b>a&&state.rows[b-1]&&state.rows[b-1]->split)--b;
+        return {a,b};
+    }
     int layer()const{return nx*nz;}
     int cell(int i,int j,int k)const{
         if(unsigned(i)>=unsigned(nx)||unsigned(j)>=unsigned(ny)||unsigned(k)>=unsigned(nz))return -1;
@@ -253,9 +293,47 @@ struct WoodGrid {
     V3 center(int id)const{
         return world(voronoi::site({float(ix(id)),float(iy(id)),float(iz(id))})*pitch);
     }
-    int at(V3 p)const{
-        auto q=voronoi::address(local(p)/pitch);
+    // All cells meeting at a corner sample the same height, in original
+    // grain coordinates. Keep the outer skin and partial tip cells fixed.
+    static constexpr float relief=.23f;
+    float offset(V3 p)const{
+        if(!grain||p.y<1||p.y>=ny-1)return 0;
+        float r=state.base->core+state.base->slope*p.y;
+        V2 d=p.xz-V2{nx*.5f,nz*.5f};
+        if(r<=0||simd_length_squared(d)>=r*r)return 0;
+        int x=int(roundf(256*p.x)),z=int(roundf(256*p.z));
+        return relief*(2*random2(x,z,grain^hash32(uint32_t(p.y)))-1);
+    }
+    // The same fan from corner zero is used for both windings, volume
+    // integration and contact lookup. All heights are in units of pitch.
+    float endOffset(V3 base,const voronoi::Footprint& f,const V2* point=nullptr)const{
+        auto det=[](V2 a,V2 b){return a.x*b.y-a.y*b.x;};
+        auto height=[&](int i){return offset(base+up(f.rim[i],0));};
+        float h=height(0),prev=height(1),sum=0;
+        for(int i=2;i<6;i++){
+            V2 a=f.rim[i-1]-f.rim[0],b=f.rim[i]-f.rim[0];
+            float twice=det(b,a),next=height(i);
+            if(point){
+                V2 q=*point-base.xz-f.rim[0];
+                float u=det(b,q)/twice,v=det(q,a)/twice;
+                if(u>=-.0001f&&v>=-.0001f)return h+(prev-h)*u+(next-h)*v;
+            }else sum+=twice*(h+prev+next);
+            prev=next;
+        }
+        return sum/6.f;
+    }
+    int address(V3 p)const{
+        auto q=voronoi::address(p);
+        float row=roundf(p.y);
+        if(grain&&fabsf(p.y-row)<=relief){
+            V2 at=p.xz;
+            float shift=endOffset({q.x,row,q.z},voronoi::Footprint(int(q.z)),&at);
+            q.y=row-(p.y<row+shift);
+        }
         return cell(int(q.x),int(q.y),int(q.z));
+    }
+    int at(V3 p)const{
+        return address(local(p)/pitch);
     }
     bool solid(int id)const{return size_t(id)<state.size()&&state[id]==1;}
     bool removed(int id)const{return size_t(id)<state.size()&&state[id]==2;}
@@ -284,6 +362,7 @@ struct WoodGrid {
                 for(int col=r*WoodField::run;col<std::min(stride,(r+1)*WoodField::run);col++){
                     int id=j*stride+col;
                     if(removed(id)){emit(id,uint8_t(16));continue;}
+                    if(!solid(id)&&state.original(j,col)){emit(id,uint8_t(17));continue;}
                     if(!solid(id))continue;
                     uint8_t lost=bonds.original(j,col)&~bonds[id];
                     if(!lost)continue;
@@ -293,12 +372,46 @@ struct WoodGrid {
             }
         }
     }
-    bool erase(int id){
+    bool erase(int id,bool excised=true){
+        if(!excised&&removed(id)){state[id]=0;return true;}
         if(!solid(id))return false;
         for(int axis=0;axis<4;axis++)sever(adjacent(id,axis,-1),axis);
-        state[id]=2;
+        state[id]=excised?2:0;
         bonds[id]=0;
         return true;
+    }
+};
+
+// The beam still has a reference section for bending and attachments.
+// Each grain column can actually end at a different bond around it.
+struct WoodSplit {
+    int row=0,first=0,last=0;
+    std::vector<int> height;
+    // Enumerate a fibre end and the sides of its pullout exactly once.
+    // A step above the reference belongs to the taller lower fibre,
+    // a step below belongs to the longer upper fibre.
+    template<class Visit>
+    void faces(const WoodGrid& g,int col,Visit visit)const{
+        int h=height[col],stride=g.layer(),end=(h-1)*stride+col;
+        if(g.solid(end)&&g.solid(end+stride))visit(end,1,1,true);
+        if(h==row)return;
+        for(int axis:{0,2,3})for(int sign:{-1,1}){
+            int other=g.adjacent(col,axis,sign);
+            if(other<0)continue;
+            int start=h>row?std::max(row,height[other]):h;
+            int stop=h>row?h:std::min(row,height[other]);
+            for(int j=start;j<stop;j++){
+                int id=j*stride+col;
+                if(g.solid(id)&&g.solid(j*stride+other))visit(id,axis,sign,h>row);
+            }
+        }
+    }
+    void retain(WoodGrid& g,bool top)const{
+        g.mask(top?first:0,top?g.ny:last);
+        for(int c=0;c<g.layer();c++){
+            int begin=top?first:height[c],end=top?height[c]:last;
+            for(int j=begin;j<end;j++)g.erase(j*g.layer()+c,false);
+        }
     }
 };
 }

@@ -39,23 +39,34 @@ inline void grasp(Mesh& g,Eye eye,V3 grip,V3 along,bool left){
     limb(a,b,.028f,.019f,warm);limb(b,c,.019f,.015f,warm);
     g.box(blend(b,c,.69f)+front*.014f,side*.008f,along*.006f,front*.002f,0xe8ac7d,Loose);
 }
-inline void bow(Mesh& g,Eye eye,const Artifact& weapon,float draw,float recoil,float clock,ArtifactRef arrowhead){
+struct BowHold {
+    shaping::Frame frame;
+    V3 nock,aim;
+};
+inline BowHold bowHold(Eye eye,const Artifact& weapon,float draw,float recoil,float clock,
+                       const ArtifactRef& arrowhead,bool drawHand,Mesh* bent=nullptr){
     V3 f=eye.forward(),r=eye.right(),u=eye.top();
     float tilt=.36f-.17f*draw+.035f*sinf(clock*1.8f);
     V3 along=u*cosf(tilt)+r*sinf(tilt);
     V3 side=cross(f,along);
     V3 grip=eye.p+f*(.626f+.162f*draw+.033f*recoil)
               +r*(-.232f+.159f*draw)+u*(-.149f+.086f*draw+.007f*sinf(clock*2.1f));
+    // Leave room under the sight line for the knuckles at full draw.
+    if(drawHand)grip+=(f*.125f-u*.072f-r*.040f)*draw;
     shaping::Frame pose{grip,side,along,-f};
     auto profile=workshop::profile(weapon.parts);
     float stroke=arrowhead?std::min(arrowhead->length*.78f,profile.capacity):profile.capacity;
     float tension=draw+recoil*.083f*sinf(21.f*recoil);
+    auto local=workshop::limbPose(weapon.parts,tension,stroke,bent);
+    return {pose,pose.point(local.nock),unit(pose.direction(local.rest-local.nock))};
+}
+inline void bow(Mesh& g,Eye eye,const Artifact& weapon,float draw,float recoil,float clock,ArtifactRef arrowhead,
+                bool drawHand=false){
     Mesh bent;
-    auto local=workshop::limbPose(weapon.parts,tension,stroke,&bent);
-    shaping::rigid(g,bent,pose);
-    V3 at=pose.point(local.nock),aim=unit(pose.direction(local.rest-local.nock));
-    if(arrowhead)arrow(g,*arrowhead,at+aim*arrowhead->length,aim,side);
-    grasp(g,eye,grip,along,true);
+    auto hold=bowHold(eye,weapon,draw,recoil,clock,arrowhead,drawHand,&bent);
+    shaping::rigid(g,bent,hold.frame);
+    if(arrowhead)arrow(g,*arrowhead,hold.nock+hold.aim*arrowhead->length,hold.aim,hold.frame.x);
+    grasp(g,eye,hold.frame.origin,hold.frame.y,true);
 }
 
 inline void stoneTool(Mesh& g,const Eye& eye,const Artifact& tool,const StoneEdge& edge,float phase,float time,float pull=0){

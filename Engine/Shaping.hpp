@@ -1,9 +1,17 @@
 #pragma once
 #include "Artifact.hpp"
+#include <bit>
 
 namespace sw::shaping {
 
 inline V3 xyz(const Vertex& v){return {v.x,v.y,v.z};}
+// A direct-mapped cache uses the high bits to find a likely repeat.
+// Always compare the actual coordinates before dropping a vertex.
+inline uint32_t pointHash(V3 p){
+    return std::bit_cast<uint32_t>(p.x)*0x9e3779b9u
+          +std::bit_cast<uint32_t>(p.y)*0x52dce729u
+          +std::bit_cast<uint32_t>(p.z)*0x85ebca6bu;
+}
 inline V3 normal(const Vertex& v){
     return unit(V3{float(v.normal&255),float((v.normal>>8)&255),float((v.normal>>16)&255)}-127.5f);
 }
@@ -25,10 +33,29 @@ inline Frame along(V3 center,V3 axis,V3 reference=X){
     V3 z=unit(cross(reference,y));
     return {center,cross(y,z),y,z};
 }
-inline void rigid(Mesh& g,const Mesh& src,const Frame& frame){
-    for(auto& v:src.v){
-        g.v.emplace_back(frame.point(xyz(v)),frame.direction(normal(v)),v.albedo,v.attrs);
+// A planar cut repeats a single packed normal across many vertices.
+// Keep its rotated encoding until the material normal changes.
+inline void rigidVertices(Vertex* dst,const Vertex* src,size_t count,const Frame& frame){
+    uint32_t prior=0,encoded=0;
+    for(size_t i=0;i<count;i++){
+        auto& v=src[i];
+        if(!i||v.normal!=prior){
+            prior=v.normal;
+            encoded=Vertex::encode(frame.direction(normal(v)));
+        }
+        V3 p=frame.point(xyz(v));
+        dst[i].x=p.x;dst[i].y=p.y;dst[i].z=p.z;
+        dst[i].albedo=v.albedo;dst[i].attrs=v.attrs;dst[i].normal=encoded;
     }
+}
+inline void rigid(Mesh& g,const Vertex* src,size_t count,const Frame& frame){
+    if(!count)return;
+    size_t start=g.v.size();
+    g.v.resize(start+count);
+    rigidVertices(g.v.data()+start,src,count,frame);
+}
+inline void rigid(Mesh& g,const Mesh& src,const Frame& frame){
+    rigid(g,src.v.data(),src.v.size(),frame);
 }
 template<class F>
 inline void deform(Mesh& g,const Mesh& src,F mapping){

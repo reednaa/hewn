@@ -1,0 +1,139 @@
+./build/recipe-check
+Portable designs, conflict remapping, dependencies and invalid inputs passed.
+./build/foliage-check
+  speed 0.02 neck 0.0018 load 0.0039
+  speed 0.02 neck 0.0230 load 0.0011
+  speed 10.00 neck 0.0018 load 2.7836
+  speed 10.00 neck 0.0230 load 0.7777
+./build/landing-check
+  drop diagnostics rock 1 hard 0 peak 0.410 damage 0 displaced 0 active 0
+  drop diagnostics rock 1 hard 1 peak 118.943 damage 1024 displaced 0 active 0
+  drop diagnostics rock 0 hard 1 peak 174.671 damage 0 displaced 3338084 active 0
+  Lower on stone, 0.410 J peak, 0 atoms fractured, 0.00000 L moved, slept in 0.233 s
+  Drop on stone, 118.943 J peak, 1024 atoms fractured, 0.00000 L moved, slept in 4.667 s
+  Drop on soil, 174.671 J peak, 0 atoms fractured, 3.33808 L moved, slept in 4.558 s
+  Two runs from the same moving crown agree. 17 pieces, 12 detached sprays, 2769 stone-damaged atoms, 1.6636 L soil moved.
+./build/timberpath-check
+Scene 0    tree 37, 32803 g with 1 limbs retained through two cuts, release, foundation, save and dismantling
+Scene 1    tree 11, 29058 g with 3 limbs retained through two cuts, release, foundation, save and dismantling
+Scene 2    tree 42, 11498 g with 333 limbs retained through two cuts, release, foundation, save and dismantling
+./build/kerf-check
+Kerf checks passed with 5422 atoms released by a crafted stone edge.
+./build/dynamics-check
+  timber transferred 22.79 J to stone, 25.09 J to soil, tethered strike 3.52 J
+  72 boulder drops, 72 direct impacts, 0.215 mm worst face penetration
+  36 gravity-driven falls, maximum gap 0.20 mm, longest free motion 4.37 s
+./build/debris-check
+  35479 actual cells, 1273 airborne chips, 969040 mg preserved through two landings and restore
+./build/windfall-check
+Scene 0 passed 32 empty-handed pickups and a full windfall save round trip.
+Scene 1 passed 32 empty-handed pickups and a full windfall save round trip.
+Scene 2 passed 32 empty-handed pickups and a full windfall save round trip.
+./build/forest-check
+  14 pines, 4 to 43 effective swings, 109850 persistent chips, pickup error 0.00000144 m
+./build/assembly-check
+96 assemblies and 288 split arrows, 16.68 to 34.89 m/s. Changing a limb altered speed by up to 5.04 m/s. Maximum cut surface error 0.00000258%.
+./build/treeparts-check
+Trees passed 814 individual cuts, branch pose and 114 successive sealed cuts.
+./build/check
+Style 0: footprint 2000.000000 m2, 0 irregular, 12.000 L, 19.748 kg, cut 6.7 cm, pile 15.5 cm, 0 active, balanced
+  0: peak neighbour jump 9.56 cm, residual 0.00000 L
+Style 1: footprint 2000.000000 m2, 0 irregular, 12.000 L, 19.742 kg, cut 5.9 cm, pile 15.7 cm, 0 active, balanced
+  1: peak neighbour jump 9.56 cm, residual 0.00000 L
+Style 2: footprint 1999.999999 m2, 493022 irregular, 12.000 L, 19.773 kg, cut 3.9 cm, pile 12.2 cm, 0 active, balanced
+  2: peak neighbour jump 11.99 cm, residual 0.00001 L
+Style 3: footprint 1999.999999 m2, 493022 irregular, 12.000 L, 19.773 kg, cut 4.6 cm, pile 12.1 cm, 0 active, balanced
+  3: peak neighbour jump 11.99 cm, residual 0.00000 L
+19 strokes including a boundary throw, 17.176 kg crossed edge, balanced
+./build/grass-check
+  12.5 cm, power 0: 0 more cuts, 860.3 g rooted, 0.0 g settled
+  12.5 cm, power 1: 3937 more cuts, 673.4 g rooted, 186.8 g settled
+  12.5 cm, power 1: 0 more cuts, 673.4 g rooted, 186.8 g settled
+  20.0 cm, power 1: 0 more cuts, 673.4 g rooted, 186.8 g settled
+  6.2 cm, power 1: 3937 more cuts, 528.1 g rooted, 332.2 g settled
+  6223 blades, 7873 landed clippings, mass conserved to the microgram
+./build/survival-check
+  scene 0, 92 natural sources, 37 harvests, all recipes and six house parts, 168343 g conserved
+  scene 1, 92 natural sources, 37 harvests, all recipes and six house parts, 171554 g conserved
+  scene 2, 92 natural sources, 37 harvests, all recipes and six house parts, 175876 g conserved
+./build/housing-check
+  scene 0, 61919 triangles, cover 28.3 -> 75.1 percent
+  scene 1, 61252 triangles, cover 34.2 -> 78.7 percent
+  scene 2, 59582 triangles, cover 36.5 -> 80.3 percent
+./build/storage-check
+  scene 0, 45 individual cherts weighing 39901 g, next 574 g refused
+  scene 1, 49 individual cherts weighing 39485 g, next 846 g refused
+  scene 2, 44 individual cherts weighing 39781 g, next 957 g refused
+./build/field-check
+Scene 0   74 gathering stops, 5.43 kg carried, 3 shots, laced shelter, gate and basket
+  37041 wood atoms released in 5871 fragments, 187.361 kg accounted for
+Scene 1   75 gathering stops, 5.66 kg carried, 3 shots, laced shelter, gate and basket
+  21338 wood atoms released in 6276 fragments, 242.116 kg accounted for
+Scene 2   76 gathering stops, 6.03 kg carried, 3 shots, laced shelter, gate and basket
+  15261 wood atoms released in 2317 fragments, 87.001 kg accounted for
+./build/archive-check
+  furnished home   10046629 bytes, exact round trip, damaged and truncated records rejected
+  furnished home   10536102 bytes, exact round trip, damaged and truncated records rejected
+  furnished home   9937085 bytes, exact round trip, damaged and truncated records rejected
+  notch & chips    10237803 bytes, exact round trip, damaged and truncated records rejected
+  falling tree     44713020 bytes, exact round trip, damaged and truncated records rejected
+  settled timber   45332957 bytes, exact round trip, damaged and truncated records rejected
+  launched arrow   45337921 bytes, exact round trip, damaged and truncated records rejected
+  mown meadow      45772012 bytes, exact round trip, damaged and truncated records rejected
+  cut in progress  45763189 bytes, exact round trip, damaged and truncated records rejected
+  airborne soil    45748577 bytes, exact round trip, damaged and truncated records rejected
+build/test-Voronoi
+  5768 reciprocal faces, 20000 nearest-site queries, sloped skin and grass partitions verified.
+build/test-Vegetation
+  Two incisions left 45 of 116 tissue cells attached. Total 4178000 mg, including both original tips.
+  One loose strip cut at rest and again in flight, 241044 micrograms accounted for.
+  162615 stems, 1695 flowers, 33161 margin blades. Crown and clippings replayed identically.
+  3673 distinct autumn leaves. Kicked leaf 1880 travelled 0.14 m.
+build/test-StoneDamage
+Stone passed 3313 retained atom addresses in 768 mineral fragments, including an anchored and a fixed boulder.
+build/test-EdgeWear
+Axe struck a natural boulder at 27.48 J, releasing 8337 mg of rock and 947 mg of edge. Reach changed by 2.98 mm.
+All tool and rock cell IDs and 2801 mg of detached flint accounted for after save, unlash and rebind.
+A pick missed from a distance, freed exactly the touched nodule up close, then cut 1591 cells from a standing pine.
+build/test-BranchStrain
+  20 mm branch, 1.350 m onto soil, peak 0.2006 rad, 28 bonds, 1 breaks in 1.075 s
+  60 mm branch, 1.350 m onto soil, peak 0.0351 rad, 0 bonds, 0 breaks in 1.142 s
+  20 mm branch, 0.001 m onto soil, peak 0.0700 rad, 0 bonds, 0 breaks in 0.833 s
+  20 mm branch, 1.350 m onto stone, peak 0.2006 rad, 28 bonds, 1 breaks in 2.325 s
+  60 mm branch, 1.350 m onto stone, peak 0.0351 rad, 0 bonds, 0 breaks in 2.150 s
+  20 mm branch, 0.001 m onto stone, peak 0.0700 rad, 0 bonds, 0 breaks in 1.500 s
+  Crossed logs, 309.21 J peak, 2.144 m/s transfer, 0.2398 m spacing, 0 active
+  Swept roof contact, 69.80 J peak, 23.98 mm centre height above roof
+build/test-Trample
+  Footprints recover after a light step, hard landing leaves 31.4 mm of set
+  Trunk, air gap and leaf contacts persist across reload and release on lifting
+  Physical mower clears a flattened blade, detachment retains the original three spans
+  Jump and alternating footfall load 127 actual blades
+  Edge sample stops against an obstruction and leaves the farther shoot intact
+build/test-Ruin
+  scene 0, Axe, 1 swings, 2 timber sections, 1647 atoms, 2481000 mg accounted for
+  scene 1, Pick, 1 swings, 2 timber sections, 5522 atoms, 2871000 mg accounted for
+  scene 2, Axe, 1 swings, 2 timber sections, 1855 atoms, 2766000 mg accounted for
+build/test-Valley
+Scene 0, 512000 soil columns. Moved 3.515 L across eight sites including the valley corners. Exact roundtrip.
+Scene 1, 512000 soil columns. Moved 2.903 L across eight sites including the valley corners. Exact roundtrip.
+Scene 2, 512000 soil columns. Moved 3.312 L across eight sites including the valley corners. Exact roundtrip.
+build/test-Throw
+Thrown mineral strike. Boulder released 8758 mg and projectile released 2653 mg.
+The second stone knocked out 645 wood cells.
+build/test-PlayModes
+  Fell a Pine, 31.104 J, 224 released fragments
+  Chip a Boulder, 27.482 J, 33 released fragments
+  Cut Wood with a Pick, 72.581 J, 302 released fragments
+  Break a Shelter Post, 21.662 J, 148 released fragments
+  Raised stroke detached 9 leaves
+  Crouching stroke cut 15 stems
+  Mower sandbox, 2095 cuts.
+  Survival and practice restored independently, including a failed switch.
+build/test-Workshop
+Worked stone 275020 mg, wedge 1.59 rad
+Point 21.373 -> 2.586 mm, 28 retained pieces
+Scene 0 / 12 local rafters provide cover
+Scene 1 / 12 local rafters provide cover
+Scene 2 / 12 local rafters provide cover
+Working surfaces, binding, saved progress, placement, hinge and failure passed.

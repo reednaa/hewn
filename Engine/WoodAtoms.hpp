@@ -13,6 +13,7 @@ inline WoodGrid lattice(const Mesh& m,int limb){
     const auto& l=m.limbs[limb];
     WoodGrid grid;
     grid.uid=l.uid;
+    grid.grain=hash32(l.uid^uint32_t(m.treeId)^hash32(uint32_t(m.treeId>>32)))|1u;
     float length=simd_distance(l.a,l.b);
     grid.y=unit(l.b-l.a);
     V3 radial=treeparts::point(m.v[l.first])-l.a;
@@ -51,10 +52,12 @@ struct Slice {
     V3 load{},moment{},center{};
     struct Fibre {
         int atom;
+        uint32_t first,end;
         V3 q;
         float area,limit;
     };
     std::vector<Fibre> fibres;
+    std::vector<V2> outline;
 };
 struct Result {
     int limb=-1;
@@ -67,6 +70,18 @@ struct Result {
     int failed=0;
     bool separated=false;
     Slice hinge{};
+    WoodSplit split;
+};
+
+// The beam calculation finds an initiation site. Resolve the actual
+// failure surface only in its neighbourhood, in original grain coordinates.
+struct CrackFront {
+    WoodSplit split;
+    struct Fibre {
+        float strength=0,sideWork=0;
+        bool live=false;
+    };
+    std::vector<Fibre> fibres;
 };
 
 // The edge deforms a local wedge. Propagation starts at the stone's
@@ -295,7 +310,7 @@ inline Supported load(const Mesh& m,int limb,V3 at){
 // An axe supplies an edge force. During a fall the elastic solver supplies
 // the transmitted sectional force and moment directly.
 inline Slice sectionAt(const Mesh& m,int limb,const WoodGrid& g,int row,V3 force,V3 moment,
-                       bool clipped=false){
+                       bool clipped=false,const CrackFront* front=nullptr){
     auto& l=m.limbs[limb];
     Slice slice;
     slice.row=row;
@@ -312,21 +327,27 @@ inline Slice sectionAt(const Mesh& m,int limb,const WoodGrid& g,int row,V3 force
     int first=(row-1)*g.layer();
     std::vector<uint8_t> links(g.layer()+2*g.nx);
     auto section=links.data()+g.nx;
-    g.bonds.layer(row-1,section);
+    if(front){
+        for(int c=0;c<g.layer();c++)section[c]=front->fibres[c].live?2:0;
+    }else g.bonds.layer(row-1,section);
     slice.fibres.reserve(g.layer());
+    if(clipped)slice.outline.reserve(6*size_t(g.layer()));
     float inradius=slice.radius*cosf(pi/l.sides);
     for(int k=0;k<g.nz;k++){
       V2 delta=voronoi::Footprint(k).centroid()-.5f;
       for(int i=0;i<g.nx;i++){
-        int id=first+k*g.nx+i;
-        if(!(section[id-first]&2))continue;
+        int col=k*g.nx+i;
+        if(!(section[col]&2))continue;
+        int end=front?front->split.height[col]:row;
+        int id=(end-1)*g.layer()+col;
         float x=g.pitch*(i-cx+delta.x),z=g.pitch*(k-cz+delta.y);
         float r2=x*x+z*z;
-        V3 d=g.x*x+g.z*z;
+        V3 d=g.x*x+g.z*z+g.y*((end-row)*g.pitch);
         float a=area;
-        if(clipped||r2>sq(std::max(0.f,inradius-g.pitch))){
-            auto face=profile.bond(id);
-            if(face.area<=area*.000001f)continue;
+        auto start=uint32_t(slice.outline.size());
+        if(clipped||end!=row||r2>sq(std::max(0.f,inradius-g.pitch))){
+            auto face=profile.bond(id,clipped?&slice.outline:nullptr);
+            if(!(face.area>0))continue;
             a=std::min(area,face.area);
             d=face.center-slice.p;
         }
@@ -334,17 +355,18 @@ inline Slice sectionAt(const Mesh& m,int limb,const WoodGrid& g,int row,V3 force
         // neighbour inside the original limb is a crack, not free bark.
         float exposure=0;
         for(int shift:{1,-1,g.nx,-g.nx}){
-            int n=id+shift;
+            int n=first+col+shift;
             if(section[n-first]&2)continue;
             int steps=0;
             while(steps<26&&n>=first&&n<first+g.layer()&&
-                  (g.removed(n)||g.removed(n+g.layer())||(g.solid(n)&&g.solid(n+g.layer())&&!g.linked(n,1)))){
+                  (g.removed(n)||g.removed(n+g.layer())||(g.solid(n)&&g.solid(n+g.layer())&&!(section[n-first]&2)))){
                 ++steps;n+=shift;
             }
             exposure=std::max(exposure,float(steps));
         }
         float intensity=1.f+1.75f*sqrtf(exposure);
-        slice.fibres.push_back({id,slice.p+d,a,quality(m.treeId,g.uid,id)/intensity});
+        float strength=front?front->fibres[col].strength:quality(m.treeId,g.uid,id);
+        slice.fibres.push_back({id,start,uint32_t(slice.outline.size()),slice.p+d,a,strength/intensity});
         offset+=d*a;slice.area+=a;
       }
     }
@@ -412,10 +434,165 @@ inline Stress stress(const Slice& s,const WoodGrid& grid){
     out.dz=(xx*uz-xz*ux)/determinant;
     return out;
 }
+// A weak region spans several neighbouring fibres. Its position is a
+// material property, independent of the strike, pose and order of visits.
+inline float toughness(uint64_t tree,const WoodGrid& g,int id){
+    uint32_t seed=hash32(uint32_t(g.iy(id))^g.grain);
+    float patch=noise(g.ix(id)*.19f,g.iz(id)*.19f,seed);
+    return quality(tree,g.uid,id)*(.52f+.96f*patch);
+}
+
+inline int bondOrigin(const WoodGrid& g,int id,int axis,int sign){
+    return sign>0?id:g.adjacent(id,axis,-1);
+}
+
+// Advance from the most overloaded fibre through its six neighbours.
+// At each step compare cutting across the grain with peeling the cheap
+// side bonds to reach a weaker end above or below the advancing crack.
+// Stop at a void or an earlier break. Never jump across a missing fibre.
+template<class Demand>
+inline CrackFront traceCrack(const Mesh& m,const WoodGrid& g,const Slice& start,Demand demand){
+    const int stride=g.layer(),row=start.row;
+    CrackFront front;
+    auto& path=front.split;
+    path.row=path.first=path.last=row;
+    path.height.assign(stride,row);
+    front.fibres.resize(stride);
+    auto field=stress(start,g);
+    V2 center=g.local(field.centroid).xz/g.pitch;
+    enum State {Missing,Intact,Pending,Reached};
+    struct Site {float load=0;State state=Missing;};
+    std::vector<Site> sites(stride);
+    int seed=-1;
+    for(auto& f:start.fibres){
+        int c=f.atom%stride;
+        sites[c]={demand(field,f,start,center),Intact};
+        if(seed<0||sites[c].load>sites[seed].load)seed=c;
+    }
+    // Bound the search by the local radius and by the ends of this piece.
+    int reach=std::clamp(int(ceilf(.65f*start.radius/g.pitch)),3,16);
+    auto [begin,end]=g.shaft();
+    int lo=std::max(begin+1,row-reach),hi=std::min(end-1,row+reach);
+    constexpr float peel=.044f;
+    auto weaker=[&](int a,int b){
+        return sites[a].load==sites[b].load?a>b:sites[a].load<sites[b].load;
+    };
+    std::vector<int> pending;
+    auto push=[&](int c){
+        sites[c].state=Pending;
+        pending.push_back(c);
+        std::push_heap(pending.begin(),pending.end(),weaker);
+    };
+    if(seed>=0)push(seed);
+    int next=0;
+    for(;;){
+        if(pending.empty()){
+            // A deep notch may leave several unconnected ligaments.
+            while(next<stride&&sites[next].state!=Intact)++next;
+            if(next==stride)break;
+            push(next);
+        }
+        std::pop_heap(pending.begin(),pending.end(),weaker);
+        int c=pending.back();pending.pop_back();
+        int neighbours[6],count=0;
+        for(int axis:{0,2,3})for(int sign:{-1,1}){
+            int n=g.adjacent(c,axis,sign);
+            if(n<0)continue;
+            if(sites[n].state==Intact)push(n);
+            if(sites[n].state==Reached)neighbours[count++]=path.height[n];
+        }
+        float best=INFINITY;
+        auto consider=[&](int h){
+            int id=(h-1)*stride+c;
+            if(!g.solid(id)||!g.solid(id+stride))return false;
+            bool intact=g.linked(id,1);
+            float strength=toughness(m.treeId,g,id);
+            float cost=intact?strength:0;
+            // A longer detour unloads the tip. Each already opened
+            // neighbour also contributes the length of the new side seam.
+            cost+=.012f*std::abs(h-row);
+            for(int i=0;i<count;i++)cost+=peel*std::abs(h-neighbours[i]);
+            if(cost<best){
+                best=cost;path.height[c]=h;
+                front.fibres[c].strength=strength;
+            }
+            return intact;
+        };
+        consider(row);
+        if(count){
+            for(int h=row+1;h<=hi;h++)if(!consider(h))break;
+            for(int h=row-1;h>=lo;h--)if(!consider(h))break;
+        }
+        sites[c].state=Reached;
+        path.first=std::min(path.first,path.height[c]);
+        path.last=std::max(path.last,path.height[c]);
+    }
+    // Price only intact links, once, now that both sides of every step
+    // are known. A previously opened seam costs no additional work.
+    for(auto& f:start.fibres){
+        int c=f.atom%stride;
+        auto& fibre=front.fibres[c];
+        path.faces(g,c,[&](int id,int axis,int sign,bool){
+            int lower=bondOrigin(g,id,axis,sign);
+            if(!g.linked(lower,axis))return;
+            fibre.live=true;
+            if(axis!=1)fibre.sideWork+=peel*sq(g.pitch)*quality(m.treeId,g.uid,lower);
+        });
+    }
+    return front;
+}
+
+// Project the uneven front onto the beam for each redistribution of
+// load. Opening a fibre requires both its end and every intervening side
+// bond. The exact failed links persist even if the crack arrests.
+template<class Demand>
+inline bool tear(const Mesh& m,int limb,WoodGrid& g,Result& result,Slice start,
+                 float work,float& budget,bool clipped,Demand demand){
+    auto front=traceCrack(m,g,start,demand);
+    V3 moment=start.moment+cross(start.center-start.p,start.load);
+    result.hinge=std::move(start);
+    for(;;){
+        auto slice=sectionAt(m,limb,g,front.split.row,result.hinge.load,moment,clipped,&front);
+        if(slice.fibres.empty()){
+            // Roundoff can leave a topological edge with zero clipped
+            // area at a bark tangent. Never hand a live bridge to detach.
+            for(int c=0;c<g.layer();c++){
+                int id=(front.split.height[c]-1)*g.layer()+c;
+                if(front.fibres[c].live&&front.fibres[c].sideWork>0)return false;
+                if(!g.linked(id,1))continue;
+                if(kerf::bond(m,limb,g,id).area>0)return false;
+                result.failed+=g.sever(id,1);
+            }
+            result.split=std::move(front.split);
+            return true;
+        }
+        auto field=stress(slice,g);
+        V2 center=g.local(field.centroid).xz/g.pitch;
+        bool advanced=false;
+        for(auto& f:slice.fibres){
+            if(demand(field,f,slice,center)<=1)continue;
+            int c=f.atom%g.layer();
+            auto& fibre=front.fibres[c];
+            float end=g.linked(f.atom,1)?f.area*fibre.strength:0;
+            float cost=work*(end+fibre.sideWork);
+            if(cost>budget)continue;
+            front.split.faces(g,c,[&](int id,int axis,int sign,bool){
+                result.failed+=g.sever(bondOrigin(g,id,axis,sign),axis);
+            });
+            fibre.live=false;
+            advanced=true;
+            budget-=cost;
+        }
+        if(!advanced)return false;
+        result.hinge=std::move(slice);
+    }
+}
+
 inline bool solve(const Mesh& m,int limb,WoodGrid& grid,Result& result,V3 gravity,
                   const WoodImpact& hit,bool rooted){
     auto& l=m.limbs[limb];
-    int minRow=std::max(1,result.low),maxRow=std::min(grid.ny-1,result.high+1);
+    auto [begin,end]=grid.shaft();
+    int minRow=std::max(begin+1,result.low),maxRow=std::min(end-1,result.high+1);
     Slice weakest;
     float greatest=-1;
     for(int row=minRow;row<=maxRow;row++){
@@ -428,34 +605,16 @@ inline bool solve(const Mesh& m,int limb,WoodGrid& grid,Result& result,V3 gravit
         if(demand<=greatest)continue;
         greatest=demand;weakest=std::move(s);
     }
-    result.hinge=weakest;
-    if(!weakest.row||greatest<1)return false;
-    // No strike count. Each broken link changes the load, then the
-    // surviving neighbours are re-equilibrated until stable or yielding.
-    Slice last=weakest;
+    if(!weakest.row||greatest<1){result.hinge=std::move(weakest);return false;}
     // Contact work spent crushing the notch cannot be spent again to
     // break every remaining longitudinal bond in the same section. A
     // detached limb also carries elastic strain, resolved independently.
     float remaining=hit.stone?std::max(0.f,hit.energy-result.energy):INFINITY;
-    while(!weakest.fibres.empty()){
-        auto solution=stress(weakest,grid);
-        bool snapped=false;
-        for(auto& f:weakest.fibres)if(solution.demand(f)>1.f){
-            float cost=f.area*618.f*quality(m.treeId,grid.uid,f.atom);
-            if(cost>remaining)continue;
-            if(grid.sever(f.atom,1)){
-                ++result.failed;snapped=true;
-                if(hit.stone){remaining-=cost;result.energy+=cost;}
-            }
-        }
-        if(!snapped)return false;
-        last=std::move(weakest);
-        weakest=section(m,limb,grid,last.row,gravity,hit,rooted);
-    }
-    // The last stretched ligaments have passed their elastic limit. Their
-    // residual traction and pullout now act on the moving piece.
-    result.hinge=std::move(last);
-    return true;
+    float before=remaining;
+    bool free=tear(m,limb,grid,result,std::move(weakest),618.f,remaining,false,
+        [](const Stress& s,const Slice::Fibre& f,const Slice&,V2){return s.demand(f);});
+    if(hit.stone)result.energy+=before-remaining;
+    return free;
 }
 
 // Pull-out of the last yielding fibres. Each still resists at its actual
@@ -485,7 +644,8 @@ struct Bridge {
         for(auto& f:s.fibres){
             float lever=simd_length(cross(axis,pose.direction(f.q-s.center)));
             lever=sqrtf(sq(lever)+sq(g.pitch)*.21f);
-            float extension=g.pitch*(.13f+.44f*f.limit);
+            float pullout=std::abs(g.iy(f.atom)+1-s.row)*g.pitch;
+            float extension=g.pitch*(.13f+.44f*f.limit)+.12f*pullout;
             ties.push_back({f.atom,lever,extension,f.area*1.06e5f*f.limit});
         }
     }
@@ -549,7 +709,7 @@ inline bool detach(Mesh& source,const Result& result,Mesh& high){
     if(!result.separated)return false;
     auto& l=source.limbs[result.limb];
     auto cut=treeparts::cutAt(source,result.limb,treeparts::projection(l,result.hinge.p));
-    return cut.valid()&&kerf::separate(source,cut,high);
+    return cut.valid()&&kerf::separate(source,cut,high,result.split.row?&result.split:nullptr);
 }
 }
 

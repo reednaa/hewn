@@ -56,7 +56,7 @@ inline NSData* encode(const Book& b){
     b.validate();
     NSMutableArray* recipes=[NSMutableArray array];
     for(auto& [k,d]:b.entries)[recipes addObject:document(d)];
-    NSData* data=[NSJSONSerialization dataWithJSONObject:@{@"format":@"subwrecipes",@"version":@1,@"recipes":recipes}
+    NSData* data=[NSJSONSerialization dataWithJSONObject:@{@"format":@"hewnrecipes",@"version":@1,@"recipes":recipes}
         options:NSJSONWritingSortedKeys error:nil];
     Book::require(data&&data.length<=fileLimit);
     return data;
@@ -64,7 +64,8 @@ inline NSData* encode(const Book& b){
 inline Book decode(NSData* data){
     Book::require(data.length>0&&data.length<=fileLimit);
     NSDictionary* root=dict([NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
-    Book::require(str(root[@"format"])=="subwrecipes"&&integer(root[@"version"])==1);
+    auto format=str(root[@"format"]);
+    Book::require((format=="hewnrecipes"||format=="subwrecipes")&&integer(root[@"version"])==1);
     Book b;
     for(id record in array(root[@"recipes"],2048)){
         NSDictionary* d=dict(record);
@@ -72,6 +73,10 @@ inline Book decode(NSData* data){
         r.id=str(d[@"id"],80);r.revision=integer(d[@"revision"]);r.name=str(d[@"name"]);
         r.description=str(d[@"description"],2048);r.collection=str(d[@"collection"]);
         r.author=str(d[@"author"]);r.parent=str(d[@"parent"]);
+        // The author participates in conflict detection. Keep old field
+        // guides identical to their built-in counterparts during import.
+        if(format=="subwrecipes"&&r.author=="Subw"&&(r.id.starts_with("field.")||r.id=="examples.latch"))
+            r.author="Hewn";
         for(id step in array(d[@"steps"],512)){
             NSDictionary* row=dict(step);
             Step s;

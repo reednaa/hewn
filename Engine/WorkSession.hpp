@@ -48,7 +48,8 @@ inline Result shape(ArtifactRef a,ArtifactRef b,const Step& s){
     float energy=std::min(s.effort,75.f*float(b->milligrams())*1.e-6f+(shave?3.f:0.f));
     return separate(a,b,n,d,energy,shave);
 }
-inline Attempt perform(World& w,Eye eye,Step s,uint64_t target=0,uint64_t tool=0,bool following=false){
+inline Attempt perform(World& w,Eye eye,Step s,uint64_t target=0,uint64_t tool=0,bool following=false,
+                       const Stock& selected={}){
     auto& bag=w.survival.inv;
     auto& book=w.notebook;
     auto& job=book.job;
@@ -69,14 +70,22 @@ inline Attempt perform(World& w,Eye eye,Step s,uint64_t target=0,uint64_t tool=0
         w.actions.sound(s.op==Op::Strike?Cue::Stone:Cue::Knock);
         return Attempt{true,ok,id,message};
     };
-    if(s.op==Op::Guide){
-        if(auto why=bag.reason(s.target.kind);!why.empty())return fail(why);
-        if(!bag.craft(s.target.kind))return fail(bag.reason(s.target.kind).empty()?"Choose stock that fits":bag.reason(s.target.kind));
-        return finish(bag.find(s.target.kind)->id,0,0);
-    }
-    if(s.op==Op::Basket){
-        if(!w.storage.create(w,eye,bag))return fail(w.storage.feedback);
-        return finish(0,0,0);
+    if(s.op==Op::Guide||s.op==Op::Basket){
+        Inventory trial=bag;
+        for(auto it=selected.rbegin();it!=selected.rend();++it){
+            if(!*it||bag.find((*it)->id)!=*it)return fail("Replace the missing material");
+            trial.prefer((*it)->id);
+        }
+        uint64_t id=0;
+        if(s.op==Op::Guide){
+            bool manual=!selected.empty();
+            if(auto why=trial.reason(s.target.kind,manual);!why.empty())return fail(why);
+            if(manual&&trial.ingredients(s.target.kind,true)!=selected)return fail("Check the selected materials");
+            if(!trial.craft(s.target.kind,manual))return fail("Choose stock that fits");
+            id=trial.find(s.target.kind)->id;
+        }else if(!w.storage.create(w,eye,trial))return fail(w.storage.feedback);
+        bag=std::move(trial);
+        return finish(id,0,0);
     }
     auto a=job.choose(bag,s.target,target);
     if(!a)return fail("Choose a suitable "+std::string(itemName(s.target.kind)));

@@ -1,9 +1,9 @@
 CXX := xcrun clang++
 CPPFLAGS := -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine
 FRAMEWORKS := -framework Cocoa -framework Metal -framework MetalKit -framework QuartzCore -framework CoreGraphics -framework CoreText
-BIN := build/subw
+BIN := build/hewn
 
-.PHONY: all play
+.PHONY: all play arm
 all: $(BIN)
 
 $(BIN): Engine/*.mm Engine/*.hpp Makefile
@@ -13,8 +13,31 @@ $(BIN): Engine/*.mm Engine/*.hpp Makefile
 play: $(BIN)
 	./$(BIN)
 
+arm: $(BIN)
+	./$(BIN) --shot arm
+
+# Optional on-device regression tests. A Metal device is required.
+.PHONY: test-display test-controls
+test-display: build/test-Display build/display-metal
+	./build/test-Display
+	MTL_DEBUG_LAYER=1 ./build/display-metal --save-dir build/DisplayTest
+
+build/display-metal: Tests/DisplayMetal.mm Engine/*.hpp Makefile
+	@mkdir -p build
+	$(CXX) $(CPPFLAGS) -mmacosx-version-min=14.0 -fobjc-arc $< $(FRAMEWORKS) -o $@
+
+# AppKit routes local mouse events through the actual inventory and workbench.
+test-controls: build/display-controls
+	./build/display-controls --shot store --size 3024x1964 --ui-scale 115 --render-scale 70 --save-dir build/DisplayTest
+	./build/display-controls --shot workshop --size 2560x1440 --save-dir build/DisplayTest
+
+build/display-controls: Trials/Display/Interaction.mm Engine/*.mm Engine/*.hpp Makefile
+	@mkdir -p build
+	$(CXX) $(CPPFLAGS) -mmacosx-version-min=14.0 -fobjc-arc $< $(FRAMEWORKS) -o $@
+
 .PHONY: test
-PHYSICS := Voronoi Vegetation StoneDamage EdgeWear BranchStrain Trample Ruin Valley Throw PlayModes Workshop
+PHYSICS := Voronoi Vegetation StoneDamage EdgeWear BranchStrain Trample Ruin Valley Throw PlayModes Workshop Panels Display
+PHYSICS += PhysicsKernels Home Forearm
 PHYSICS_TESTS := $(addprefix build/test-,$(PHYSICS))
 
 build/test-%: Tests/%.cpp Engine/*.hpp Makefile
@@ -123,25 +146,25 @@ bench: build/bench build/forest-bench
 	./build/bench
 	./build/forest-bench
 
-APP := Output/Subw.app
+APP := Output/Hewn.app
 .PHONY: app practice package
-app: $(BIN) Engine/Info.plist Engine/Subw.icns Shaders/*.metal
+app: $(BIN) Engine/Info.plist Engine/Hewn.icns Shaders/*.metal
 	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources/Shaders
-	cp $(BIN) $(APP)/Contents/MacOS/subw
+	cp $(BIN) $(APP)/Contents/MacOS/hewn
 	cp Engine/Info.plist $(APP)/Contents/Info.plist
-	cp Engine/Subw.icns $(APP)/Contents/Resources/
+	cp Engine/Hewn.icns $(APP)/Contents/Resources/
 	cp Shaders/*.metal $(APP)/Contents/Resources/Shaders/
 	codesign --force --sign - $(APP)
 	codesign --verify --strict $(APP)
 
 package: app
-	ditto -c -k --keepParent $(APP) Output/Subw.app.zip
-	unzip -tq Output/Subw.app.zip
+	ditto -c -k --keepParent $(APP) Output/Hewn.app.zip
+	unzip -tq Output/Hewn.app.zip
 
 # A local practice run acquired through normal gathering and assembly.
 practice: $(BIN)
-	./$(BIN) --shot practice --save build/practice.subw --png build/practice.png
-	./$(BIN) --resume build/practice.subw --save-dir Saves/Practice
+	./$(BIN) --shot practice --save build/practice.hewn --png build/practice.png
+	./$(BIN) --resume build/practice.hewn --save-dir Saves/Practice
 
 
 build/recipe-check: Tests/Recipes.mm Engine/*.hpp Makefile
@@ -155,3 +178,11 @@ recipe-example: build/share-check
 build/share-check: Trials/Survival/Recipes.mm Engine/*.hpp Makefile
 	@mkdir -p build
 	$(CXX) $(CPPFLAGS) -fobjc-arc $< -framework Foundation -o $@
+
+.PHONY: test-metal-bed
+build/metal-bed-check: Tests/MetalBed.mm Engine/*.hpp Shaders/Bed.metal Makefile
+	@mkdir -p build
+	$(CXX) $(CPPFLAGS) -mmacosx-version-min=14.0 -fobjc-arc $< -framework Foundation -framework Metal -o $@
+
+test-metal-bed: build/metal-bed-check
+	./build/metal-bed-check

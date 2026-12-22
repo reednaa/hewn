@@ -1,3 +1,34 @@
 build/
 .DS_Store
 Saves/
+
+# Local app bundles, generated practice starts and recordings
+/Output/*.app/
+/Output/*.zip
+/Output/*.sha256
+/Output/Preview/
+/Output/Field/*.hewn
+/Output/Field/*.png
+!/Output/Field/Amber.png
+!/Output/Field/Dusk.png
+!/Output/Field/Ground.png
+!/Output/Field/LowPine.png
+!/Output/Field/Meadow.png
+!/Output/Field/Shelter.png
+!/Output/Field/Timber.png
+/Output/Field/Growth.html
+/Output/Field/Growth.csv
+/Output/**/*.mp4
+/Trials/Growth/SHA256.txt
+
+# Local reference material and uncurated captures
+/*.mp4
+/*.png
+/Trials/*.png
+/Trials/AA/*.png
+/Trials/AA/*-720.csv
+/Trials/Beds/*.png
+/Trials/Cove/*.png
+/Trials/Kerf/*.png
+/Trials/Mill/*.png
+/Trials/Tarn/*.png

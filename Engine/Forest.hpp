@@ -723,7 +723,13 @@ struct Forest {
             TimberStump stump;
             Tree* tree=p.hinge>=0?&trees[p.hinge]:nullptr;
             auto& bridge=p.bridge;
-            if(tree)stump={tree->base,tree->cut.pivot,tree->cut.radius};
+            if(tree){
+                stump={tree->base,tree->cut.pivot,tree->cut.radius};
+                for(auto& grid:tree->shape.grids)if(grid.uid==p.shape.limbs.front().uid){
+                    stump.wood=&grid;
+                    break;
+                }
+            }
             bool settled=false;
             auto neighbors=partners(p,dt);
             if(tree&&!bridge.ties.empty()){

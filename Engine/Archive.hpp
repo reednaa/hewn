@@ -22,6 +22,7 @@ struct Archive {
     std::span<const uint8_t> src{};
     Bytes out;
     size_t cursor=0;
+    int version=13;
     template<class T>
     void scalar(T& t){
         static_assert(std::is_arithmetic_v<T>);
@@ -183,6 +184,7 @@ struct Archive {
         std::unordered_set<uint32_t> grids;
         list(m.grids,m.limbs.size(),[&](WoodGrid& g){
             (*this)(g.origin,g.x,g.y,g.z,g.pitch,g.nx,g.ny,g.nz,g.uid);
+            if(version>=13)scalar(g.grain);
             check(g.nx>0&&g.nx<=1025&&g.nz==g.nx&&g.ny>0&&g.ny<65536&&g.pitch==WoodGrid{}.pitch);
             check(fabsf(simd_length(g.x)-1)<.003f&&fabsf(simd_length(g.y)-1)<.003f&&
                   simd_distance(cross(g.x,g.y),g.z)<.003f);
@@ -214,9 +216,9 @@ struct Archive {
                 for(uint32_t n=0;n<count;n++){
                     int id=0;uint8_t bits=0;
                     (*this)(id,bits);
-                    check(id>previous&&g.solid(id)&&bits>=1&&bits<=16);
+                    check(id>previous&&g.solid(id)&&bits>=1&&bits<=(version>=13?17:16));
                     previous=id;
-                    if(bits==16)check(g.erase(id));
+                    if(bits>=16)check(g.erase(id,bits==16));
                     else for(int axis=0;axis<4;axis++)if(bits&(1<<axis))check(g.sever(id,axis));
                 }
             }else{
@@ -427,6 +429,31 @@ struct Archive {
             w.indexRocks();
         }
     }
+    void forearm(Forearm& arm){
+        expect(0x41524d31);
+        if constexpr(reading)arm.active=true;
+        (*this)(arm.lane,arm.blood,arm.reach,arm.view.p,arm.view.yaw,arm.view.pitch,arm.view.fov);
+        (*this)(arm.inspecting,arm.turn);
+        check(arm.turn>=0&&arm.turn<=1);
+        check(arm.lane>=0&&arm.lane<Forearm::laneCount&&arm.blood>=0&&arm.blood<=1&&arm.reach>=0&&arm.reach<=1);
+        check(simd_length(arm.view.p)<500&&fabsf(arm.view.pitch)<=1.58f&&arm.view.fov>15&&arm.view.fov<145);
+        pose(arm.pose);
+        int count=int(arm.cuts.size());
+        scalar(count);
+        check(count>=0&&count<=Forearm::rows*Forearm::width*Forearm::width);
+        if constexpr(reading){
+            int last=-1;
+            for(int i=0;i<count;i++){
+                int id=0;float damage=0;
+                (*this)(id,damage);
+                check(id>last&&id<Forearm::rows*Forearm::width*Forearm::width&&damage>0&&damage<=1);
+                auto kind=Forearm::tissue(Forearm::site(id));
+                check(kind!=Forearm::Air);
+                arm.damage(id,kind,damage);
+                last=id;
+            }
+        }else for(auto [id,damage]:arm.cuts)(*this)(id,damage);
+    }
     void life(World& w){
         auto& a=w.actions;
         auto& s=w.survival;
@@ -464,9 +491,15 @@ struct Archive {
             (*this)(sh.point,sh.velocity,kind,sh.time,sh.drag);
             specimen(sh.object);
             check(Archery::canShoot(*sh.object)&&sh.drag>0&&sh.drag<.1f);
-            check(kind<=uint8_t(Impact::Basket)&&sh.time>=0&&sh.time<=8.1f);
+            check(kind<=uint8_t(w.arm.active?Impact::Arm:Impact::Basket)&&sh.time>=0&&sh.time<=8.1f);
             check(simd_length(sh.point)<1000.f&&simd_length(sh.velocity)<500.f);
             sh.impact=Impact(kind);
+            if(sh.impact==Impact::Arm){
+                (*this)(sh.anchor,sh.axis);
+                check(!w.arm.cuts.empty()&&fabsf(sh.anchor.y)<.155f&&simd_length(sh.anchor.xz)<.066f);
+                check(fabsf(simd_length(sh.axis)-1)<.002f&&simd_distance(sh.point,w.arm.pose.point(sh.anchor))<.0001f);
+                check(simd_distance(sh.velocity,w.arm.pose.direction(sh.axis))<.0001f);
+            }
         });
         a.airborne.archive(*this,reading);
         woods(w);
@@ -551,15 +584,64 @@ struct Archive {
             a.bow.baskets=w.storage.revision;
         }
     }
+    void pockets(World& w){
+        // Earlier v12 landscapes end immediately after motion.
+        if constexpr(reading)if(cursor+sizeof(int)==src.size())return;
+        expect(0x534c4f54);
+        auto& inv=w.survival.inv;
+        if constexpr(!reading){
+            inv.arrange();
+            for(auto& b:w.storage.baskets)b.pockets.sync(b.contents);
+        }
+        auto layout=[&](Pockets& p,const Stock& stock,ArtifactRef hauled={}){
+            list(p.slots,8192,[&](uint64_t& id){scalar(id);});
+            if constexpr(reading){
+                auto copy=p;
+                copy.sync(stock,hauled);
+                check(copy.slots==p.slots);
+            }
+        };
+        layout(inv.pockets,inv.stock(),inv.hauled());
+        std::unordered_set<uint64_t> seen;
+        for(auto& id:inv.shortcuts){
+            scalar(id);
+            check(!id||(inv.find(id)&&inv.find(id)!=inv.hauled()&&seen.insert(id).second));
+        }
+        for(auto& b:w.storage.baskets)layout(b.pockets,b.contents);
+    }
+    void homesite(Home& home){
+        // Only marked sites extend a landscape. Older files end after
+        // motion or pockets, and both still load with an unmarked site.
+        if constexpr(reading){if(cursor+sizeof(int)==src.size())return;}
+        else if(!home.marked())return;
+        expect(0x484f4d45);
+        auto& p=home.site;
+        (*this)(p.center,p.angle,home.front,home.angle,home.speed,home.turns);
+        check(home.front>=0&&home.front<4&&fabsf(p.center.x)<=17.75f&&p.center.y>=-1.45f&&p.center.y<=21.75f);
+        check(home.angle>=0&&home.angle<tau&&home.speed>=0&&home.speed<100&&home.turns>=0);
+        stock(home.spindle,7);stock(home.feed,8);stock(home.supplies,128);
+        check(home.spindle.size()==7&&home.feed.size()%2==0);
+        for(int k=0;k<7;k++){
+            auto& obj=*home.spindle[k];
+            check(obj.item==(k<3?Item::Stick:Item::Fibre)&&Home::framePiece(obj));
+        }
+        for(auto& a:home.feed)check(a->item==Item::Fibre&&Home::framePiece(*a));
+        check(home.feed.empty()?home.turns==0:home.turns<home.required());
+        for(auto& a:home.supplies)check(houseFits(HousePart::Deck,*a));
+        for(auto id:parents)check(!held.contains(id));
+    }
     void scene(World& w,Eye& eye,float& clock){
         expect(0x5357424d); // SWBM
-        expect(12);
+        if constexpr(!reading)if(w.arm.active)version=14;
+        scalar(version);
+        check(version==12||version==13||version==14);
         expect(int(lroundf(WoodGrid{}.pitch*1.e6f)));
         expect(int(lroundf(mineral::pitch*1.e6f)));
         expect(w.scene);expect(w.island);expect(int(w.style));expect(w.study);
         (*this)(eye.p,eye.yaw,eye.pitch,eye.fov,clock);
         check(simd_length(eye.p)<500&&fabsf(eye.pitch)<=1.58f&&eye.fov>15&&eye.fov<145&&clock>=0);
-        soil(w);minerals(w);meadow(w);life(w);motion(w);
+        if(version==14)forearm(w.arm);
+        soil(w);minerals(w);meadow(w);life(w);motion(w);pockets(w);homesite(w.home);
         expect(0x53574245);
         if constexpr(reading)check(cursor==src.size());
     }

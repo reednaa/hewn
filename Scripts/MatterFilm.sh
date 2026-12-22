@@ -15,7 +15,7 @@ fi
 if [[ "$*" != *--edit* ]]; then
   make all
   for i in "${!names[@]}"; do
-    ./build/subw --aa ultra --size 1280x720 --shot "${shots[i]}" --fps "${speeds[i]}" --frames "${frames[i]}" --raw build/film.bgra
+    ./build/hewn --aa ultra --size 1280x720 --shot "${shots[i]}" --fps "${speeds[i]}" --frames "${frames[i]}" --raw build/film.bgra
     ffmpeg -v error -y -f rawvideo -pixel_format bgra -video_size 1280x720 -framerate 30 -i build/film.bgra -c:v libx264 -pix_fmt yuv420p -preset veryfast -crf 15 -movflags +faststart "build/${names[i]}.mp4"
   done
 fi

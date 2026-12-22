@@ -1,5 +1,6 @@
 #pragma once
 #include "Assembly.hpp"
+#include "Pockets.hpp"
 
 namespace sw {
 
@@ -11,6 +12,7 @@ struct Basket {
     V3 p{};
     float yaw=0;
     Stock frame,contents;
+    Pockets pockets;
 
     const Stock& stock() const {return contents;}
     int count(Item item) const {return stockCount(contents,item);}

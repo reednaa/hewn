@@ -1,0 +1,72 @@
+HEWN   /   0.12.0
+Apple Silicon Mac with macOS 14 or later
+
+Double-click Hewn.app in Finder. The app works on its own.
+You begin empty-handed. Click in the window to look around. Walk with WASD,
+click to gather with empty hands and see all controls with H.
+Press Esc to release the pointer.
+
+To build a home, gather fallen sticks and blue flax along the path.
+Press N and click to set a wind spindle by your future gate. Press Q to
+find a nearby clearing if needed. Follow the gold marker and return to
+the spindle with stones and poles. Press N there to deliver each load.
+The spindle twists flax into cord while you gather. With empty hands,
+aim at it and press E to take cord or load more flax. Shift-N hides or
+shows the guide. Shift-B opens the house builder for changes and repairs.
+
+The View menu shows the current resolution and interface size.
+Press Command-Plus or Command-Minus to resize the interface. Command-0
+restores 110%. Control-Command-F toggles full screen. For faster movement
+on a large display, try View → World Resolution → 85%. The interface
+stays at full resolution. Hover over a shortened name to read it in full.
+
+Choose Practice → Inventory and Crafting to try the interface right away.
+It opens with sticks, stones and fibres gathered in a separate cove.
+Return to Survival restores the landscape and pack you left behind.
+
+Right-click with empty hands to open Inventory. Drag pieces to arrange
+your pack or pin them to quick slots 2 through 5. Select a piece to work
+on it, equip it, place it in the world, drop it or throw it. Open a
+basket with E to drag items between the two grids.
+
+Press I for Inventory and P for Recipes or the active workbench.
+To make an axe, gather sticks, stone and flax. Use Knap stone to shape
+an edge, then Cord to twist fibres. Choose Axe and Start recipe.
+In the practice you can click Next after each finished step.
+Drag the branch and worked stone you want into the marked slots.
+Click Make Axe and inspect the result. Drag it onto the quick bar.
+The accompanying Display/Crafting.mp4 shows the full sequence.
+
+Gather two stones and a stick. Choose Recipes, Knap stone, Start recipe.
+Drag a replacement into a slot or use the suggested pair. Click Strike,
+then Sharpened stake and Repeat passes. Use Save recipe to keep your
+method. Try New recipe and Models to plan before gathering. Share lets
+you import or export a design, collection or entire personal library.
+Try Field/Camp.hewnrecipes with two sticks and two fibres on level ground.
+
+B starts free construction. Select a member with Q. Turn with R, T and Y.
+Use the wheel for depth, H for a hinge, click to place and X to recover.
+
+For a quick start, choose Practice in the Mac menu bar.
+
+  Fell a Pine            Strike the trunk from different angles.
+  Chip a Boulder         Hold Control to crouch before swinging the axe.
+  Cut Wood with a Pick   Strike the pine with the pick.
+  Break a Shelter Post   Strike the near corner post, then step back.
+  Brush a Low Pine       Walk through the leaves, then swing at a tip.
+  Cut Meadow Grass       Crouch with Control and click to cut the stems.
+  Mower Sandbox          Click for power, walk with W and adjust with [ ].
+  Inventory and Crafting Drag pieces and work through an axe recipe.
+
+Click once to capture the mouse, then click again to swing the tool.
+Choose Practice → Return to Survival to resume the original world.
+
+Save before you quit. Use Command-S to save the current landscape and
+Command-O to restore it in the same mode and landscape. The saves for each
+practice are separate from your survival saves.
+
+Hewn reads previous version 12 saves. Saving adds inventory positions
+and quick slots. Use this build to reopen saves with that extra data.
+Use 7, 8 and 9 to visit the cove, autumn river and tarn.
+Open Field/Growth.html in a browser and step through a cut with the
+arrow keys. Field/Growth.mp4 is the same recording without the readout.

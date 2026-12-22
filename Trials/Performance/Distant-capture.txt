@@ -1,0 +1,7 @@
+--shot stone --time .993 --end 1.007 --aa ultra --fps 72 --frames 146 --size 1280x720
+Apple M1 Pro | scene 0 | 1280x720 | 1154697 triangles | world 0.30 s | Metal 190.9 MiB
+Wood atoms | 1121 edge, 237 impact | 434 fragments, 0 leaf sprays | 537.38 J peak stone at -3.595 3.267 13.891 | 86.15 J peak earth, 0.6279 L displaced | 2 moving timber
+41171 stems, 6 cuts, 0 airborne, 6 landed, 0.73 g removed
+CPU            median   1.31  p95   5.27  p99   6.27  max  113.48  mean   2.91 ms
+GPU            median   7.71  p95  12.33  p99  13.21  max   13.72  mean   8.08 ms
+Wall           median   9.96  p95  16.29  p99  19.28  max  129.11  mean  11.59 ms

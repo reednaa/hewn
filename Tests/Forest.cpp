@@ -121,7 +121,14 @@ static Scar bite(const Swing& swing,float angle,float distance,float y,float sid
             auto site=kerf::detail::unitCell(grid,cell);
             assert(interior||std::any_of(chip.shape.v.begin(),chip.shape.v.end(),[&](auto& v){
                 V3 q=grid.local(shaping::xyz(v))/grid.pitch;
-                return voronoi::outside(site,q)*grid.pitch<=.000006f;
+                V3 projected=q;
+                projected.y=site.y+.5f;
+                if(voronoi::outside(site,projected)*grid.pitch>.000006f)return false;
+                V2 at=q.xz;
+                voronoi::Footprint foot(grid.iz(cell));
+                float bottom=site.y+grid.endOffset(site,foot,&at);
+                float top=site.y+1+grid.endOffset(site+Y,foot,&at);
+                return std::max(bottom-q.y,q.y-top)*grid.pitch<=.000006f;
             }));
         }
         scar.center+=p*chip.milligrams;
@@ -291,7 +298,19 @@ static void felling(const Swing& swing) {
         assert(tree.cut.felled&&!tree.falling()&&f.wood.front().resting&&f.wood.front().hinge<0);
         assert(!f.active&&!f.debris.active()&&milligrams(f)==original);
         assert(initial.y>center().y+.40f);
-        for(auto& body:f.wood)assert(fabsf(body.motion.clearance(w,body.pose))<.0035f);
+        for(auto& body:f.wood){
+            float gap=body.motion.clearance(w,body.pose);
+            assert(gap>-.0035f);
+            if(gap<.0035f)continue;
+            // A torn fork can come to rest on another piece of timber.
+            // Require a real upward contact with that sleeping support.
+            std::vector<int> on;
+            auto peers=f.partners(body,0);
+            body.motion.supported(w,body.pose,peers,on);
+            assert(std::any_of(on.begin(),on.end(),[&](int i){
+                return &f.wood.at(i)!=&body&&f.wood[i].resting;
+            }));
+        }
         totalChips+=f.debris.chips.size();
         for (const auto& chip:f.debris.chips) assert(chip.settled);
 

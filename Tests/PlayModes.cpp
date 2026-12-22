@@ -43,6 +43,23 @@ int main(){
     for(int mode=1;mode<int(std::size(playModes));++mode){
         select(mode);
         assert(names.insert(slots.prefix()).second);
+        if(playModes[mode].arm()){
+            assert(w->arm.active&&w->actions.held==Item::Bow);
+            assert(w->actions.bow.incoming(*w));
+            for(int i=0;i<30;i++)w->step(eye,1./120.);
+            assert(!w->arm.cuts.empty()&&w->arm.limit()<1);
+            after[mode]=snapshot();
+            continue;
+        }
+        if(playModes[mode].workshop()){
+            auto& inv=w->survival.inv;
+            assert(w->actions.held==Item::Count&&!inv.has(Item::Axe)&&!inv.has(Item::Cord));
+            assert(inv.has(Item::Stick)&&inv.has(Item::Stone,2)&&inv.has(Item::Fibre,2));
+            assert(slots.prefix()=="practice-workshop");
+            after[mode]=snapshot();
+            printf("  Inventory and Crafting, %zu gathered objects, no tools\n",inv.stock().size());
+            continue;
+        }
         if(playModes[mode].poweredTrial){
             assert(w->survival.inv.grams()==0&&w->meadow.mower.equipped);
             auto& m=w->meadow;

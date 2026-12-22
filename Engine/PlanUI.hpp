@@ -17,7 +17,7 @@ void planUI(Canvas& ui,const Housing& h,Eye eye) {
     auto project=[&](V2 d)->V2{return {simd_dot(d,east),-simd_dot(d,north)};};
     auto point=[&](V2 p,C color,float opacity){
         uint32_t tint=color|(uint32_t(saturate(opacity)*255.f+.5f)<<24);
-        ui.vertices.push_back({(p-V2{640,360})*ui.scale,Canvas::white,tint});
+        ui.vertices.push_back({ui.position(p),Canvas::white,tint});
     };
     auto tri=[&](V2 a,V2 b,V2 c,C tint,float alpha=1.f){
         point(a,tint,alpha); point(b,tint,alpha); point(c,tint,alpha);

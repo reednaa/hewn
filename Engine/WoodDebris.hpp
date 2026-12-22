@@ -3,6 +3,7 @@
 #include "Kerf.hpp"
 #include "PlantSweep.hpp"
 #include "StoneContact.hpp"
+#include "VertexRuns.hpp"
 #if __APPLE__
 #include <dispatch/dispatch.h>
 #endif
@@ -65,6 +66,7 @@ struct WoodDebris {
         flying.clear();
         cache.clear();
         corners.clear();
+        patchTail.clear();
         cache.reserve(chips.size());
         for (size_t i=0;i<chips.size();i++) prepare(i);
         ++revision;
@@ -167,20 +169,32 @@ struct WoodDebris {
         if(changed)refreshPoses();
     }
     void draw(Mesh& moving) const {
-        for (auto id:flying) {
-            auto& chip=chips[id];
-            shaping::rigid(moving,chip.shape,chip.pose);
-        }
+        appendPoses(moving,flying);
     }
 
 private:
+    void appendPoses(Mesh& mesh,const std::vector<size_t>& ids)const{
+        if(ids.size()<64){
+            for(auto id:ids)shaping::rigid(mesh,chips[id].shape,chips[id].pose);
+            return;
+        }
+        appendRuns(mesh,ids.size(),[&](size_t i){return chips[ids[i]].shape.v.size();},
+            [&](size_t i,Vertex* dst){
+                const auto& c=chips[ids[i]];
+                shaping::rigidVertices(dst,c.shape.v.data(),c.shape.v.size(),c.pose);
+            });
+    }
     struct Geometry {
         V3 center{},inverse{};
         float radius=0;
         size_t first=0,end=0;
+        uint32_t tail=0,tailEnd=0;
     };
     std::vector<Geometry> cache;
     std::vector<V3> corners;
+    // Keep the original impulse patch, including its repeated corners
+    // beyond the first 32. Height and support extrema only need one copy.
+    std::vector<uint32_t> patchTail;
     std::vector<size_t> flying;
     std::vector<int> patchVersions;
     int lastBed=-1;
@@ -197,19 +211,31 @@ private:
         if (!treeparts::finite(center)||simd_any(center<bounds.lo)||simd_any(center>bounds.hi))
             center=bounds.mid();
         float radius2=0;
+        auto tail=uint32_t(patchTail.size());
+        std::array<uint32_t,256> recent;
         for (auto& v:chip.shape.v) {
             V3 p=shaping::xyz(v)-center;
             // A connected chip usually repeats each grid corner in several
             // triangles. Only one copy is needed by the contact solver.
             size_t k=first;
             while (k<corners.size()&&k<first+32&&simd_any(corners[k]!=p)) ++k;
-            if (k==corners.size()||k==first+32) {
-                corners.push_back(p);
-                radius2=std::max(radius2,simd_length_squared(p));
+            if(k==first+32){
+                if(patchTail.size()==tail)recent.fill(0);
+                auto& slot=recent[shaping::pointHash(p)>>24];
+                if(slot&&simd_all(corners[first+slot]==p)){
+                    patchTail.push_back(slot);
+                    continue;
+                }
+                slot=uint32_t(corners.size()-first);
+                patchTail.push_back(slot);
+            }else if(k!=corners.size()){
+                continue;
             }
+            corners.push_back(p);
+            radius2=std::max(radius2,simd_length_squared(p));
         }
         cache.push_back({center,12.f/simd_max(axis,V3{1.e-9f,1.e-9f,1.e-9f}),
-                         sqrtf(radius2),first,corners.size()});
+                         sqrtf(radius2),first,corners.size(),tail,uint32_t(patchTail.size())});
         if (chip.settled) shaping::rigid(landed,chip.shape,chip.pose);
         else flying.push_back(id);
     }
@@ -276,11 +302,14 @@ private:
         ++revision;++generation;
         landed.v.clear();
         flying.clear();
+        std::vector<size_t> resting;
+        resting.reserve(chips.size());
         for(size_t i=0;i<chips.size();i++){
             auto& chip=chips[i];
-            if(chip.settled)shaping::rigid(landed,chip.shape,chip.pose);
+            if(chip.settled)resting.push_back(i);
             else flying.push_back(i);
         }
+        appendPoses(landed,resting);
     }
     template<class W>
     void advance(const W& w,WoodChip& c,const Geometry& m,float dt) const {
@@ -324,9 +353,8 @@ private:
         rotate(f,c.omega,dt);
         f.origin=center-f.direction(m.center);
 
-        float floor=w.ground(center.x,center.z);
         bool stone=nearStone(w,center,m.radius+.001f);
-        if (!stone&&center.y-floor>1.8f*m.radius+.001f) return;
+        if (!stone&&center.y-w.ground(center.x,center.z)>1.8f*m.radius+.001f) return;
         float d=std::clamp(m.radius,.009f,.052f);
         float dx=w.ground(center.x-d,center.z)-w.ground(center.x+d,center.z);
         float dz=w.ground(center.x,center.z-d)-w.ground(center.x,center.z+d);
@@ -371,14 +399,15 @@ private:
         // long splinter with many coplanar samples at one end. Taking
         // the first eight in mesh order can sustain a false rocking mode.
         float spread=0;
-        for (size_t k=m.first;k<m.end;k++) {
-            auto q=corners[k];
-            if (simd_all(q==contact)||simd_dot(q,direction)>least+skin) continue;
+        auto addCorner=[&](V3 q){
+            if (simd_all(q==contact)||simd_dot(q,direction)>least+skin) return;
             float distance=simd_length_squared(q-contact);
             if(count<8)patch[count++]=f.direction(q);
             else if(distance>spread)patch[7]=f.direction(q);
             spread=std::max(spread,distance);
-        }
+        };
+        for(size_t k=m.first;k<std::min(m.end,m.first+32);k++)addCorner(corners[k]);
+        for(size_t k=m.tail;k<m.tailEnd;k++)addCorner(corners[m.first+patchTail[k]]);
         auto inv=[&](V3 t){return f.direction(local(f,t)*m.inverse);};
         auto effective=[&](V3 axis){
             auto lever=cross(arm,axis);

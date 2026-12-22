@@ -6,9 +6,30 @@ namespace sw::work {
 struct Bench {
     bool open=false,following=false,showResult=false;
     Book* book=nullptr;
-    std::string key,filter,status;
+    std::string key,filter,status,guideTitle;
     std::vector<std::string> visible;
     Design draft;
+    // Add step records the current operation immediately. Save should only
+    // append another step if the player changed it after the last addition.
+    bool recorded=false;
+    Step previous;
+    bool alreadyAdded()const{
+        if(!recorded||draft.steps.empty())return false;
+        auto same=[](const Role& a,const Role& b){
+            return a.kind==b.kind&&a.from==b.from&&a.length==b.length&&a.diameter==b.diameter&&
+                a.tolerance==b.tolerance&&a.sharp==b.sharp;
+        };
+        const auto& p=previous;
+        const auto& s=cursor;
+        return s.op==p.op&&same(s.target,p.target)&&same(s.tool,p.tool)&&s.effort==p.effort&&
+            s.goal==p.goal&&s.side==p.side&&s.strands==p.strands&&s.include==p.include&&
+            simd_all(s.at==p.at)&&simd_all(s.angles==p.angles)&&simd_all(s.grip==p.grip);
+    }
+    Design proposal()const{
+        Design d=draft;
+        if(!alreadyAdded())d.steps.push_back(cursor);
+        return d;
+    }
     Step cursor;
     uint64_t a=0,b=0;
     V3 orbit{};
@@ -17,10 +38,99 @@ struct Bench {
     Frame view;
     Extents frame;
     float scale=1;
-    std::string info,detail;
+    std::string detail;
     int motion=1;
     static constexpr const char* modes[]={"","Swing","Thrust","Scrape","Scoop","Draw"};
-    static constexpr float x=385,y=161,width=495,height=321;
+    static constexpr float x=489,y=257,width=384,height=225;
+    static constexpr int rows=8;
+    struct Ingredient {Item kind; uint64_t id;};
+    std::vector<Ingredient> inputs;
+    bool grouped()const{return cursor.op==Op::Guide||cursor.op==Op::Basket;}
+    bool multiPass()const{return following&&(cursor.op==Op::Scrape||cursor.op==Op::Grind);}
+    void gather(const Inventory& inv){
+        inputs.clear();
+        if(!grouped())return;
+        auto basket=cursor.op==Op::Basket;
+        auto& cost=basket?Storage::cost():recipeFor(cursor.target.kind)->inputs;
+        auto parts=basket?Stock{}:inv.ingredients(cursor.target.kind);
+        for(auto s:cost){
+            auto group=parts.empty()?inv.of(s.item):workshop::of(parts,s.item);
+            for(int i=0;i<s.count;++i)inputs.push_back({s.item,i<int(group.size())?group[i]->id:0});
+        }
+    }
+    Stock chosen(const Inventory& inv)const{
+        Stock stock;
+        for(auto& part:inputs)stock.push_back(inv.find(part.id));
+        return stock;
+    }
+    bool assign(World& w,int index,ArtifactRef object,Item standIn=Item::Count){
+        if(showResult){status="Choose the next action first";return false;}
+        if(grouped()){
+            if(!object||index<0||index>=int(inputs.size())||inputs[index].kind!=object->item){
+                status="Match the material shown in the slot";return false;
+            }
+            for(auto& part:inputs)if(part.id==object->id){std::swap(part.id,inputs[index].id);return true;}
+            inputs[index].id=object->id;status="Material replaced";return true;
+        }
+        if(index<0||index>int(cursor.needsTool()))return false;
+        auto& role=index?cursor.tool:cursor.target;
+        auto& id=index?b:a;
+        if(object){
+            if(cursor.needsTool()&&object->id==(index?a:b)){
+                status="Use two different pieces";return false;
+            }
+            if(following){
+                auto& job=w.notebook.job;
+                if(job.choose(w.survival.inv,role,object->id)!=object){
+                    status=role.from>=0?"This slot uses an earlier result":role.sharp?"Choose a matching sharp edge":
+                        std::string("Choose a fitting ")+itemName(role.kind);
+                    return false;
+                }
+                (index?job.tool:job.target)=object->id;
+            }else role={object->item};
+            id=object->id;
+        }else{
+            if(following||!validItem(standIn)){status="Use real materials when following a recipe";return false;}
+            role={standIn};placeholder(index,0);
+        }
+        status.clear();return true;
+    }
+    void operation(World& w,Op op){
+        auto& inv=w.survival.inv;
+        auto first=inv.find(a),second=inv.find(b);
+        if(following){following=false;w.notebook.job={};}
+        inputs.clear();showResult=false;status.clear();
+        Step s{op,cursor.target,cursor.tool};
+        if(first&&first->item!=s.target.kind)s.target={first->item};
+        if(second&&second->item!=s.tool.kind)s.tool={second->item};
+        if(s.target.from>=int(draft.steps.size()))s.target.from=-1;
+        if(s.tool.from>=int(draft.steps.size()))s.tool.from=-1;
+        if(op==Op::Strike){s.at.x=.19f;s.effort=24;}
+        if(op==Op::Scrape||op==Op::Grind){s.at=Y*.45f;s.angles.z=.29f;s.effort=18;}
+        if(op==Op::Bind){s.at=Y*(first?.37f*first->length:.24f);s.angles.z=-pi*.5f;}
+        if(op==Op::Weave)s.at=X*.32f;
+        if(op==Op::Place)s.side=1;
+        if(op==Op::Twist||op==Op::String||op==Op::Weave){
+            Item kind=op==Op::Twist?Item::Fibre:Item::Stick;
+            s.target=s.tool={kind};
+            if(!first||first->item!=kind)a=0;
+            if(!second||second->item!=kind)b=0;
+        }
+        if(!s.needsTool()){b=0;s.tool={};}
+        if(!a&&s.target.from<0&&!s.target.length)if(auto p=w.notebook.job.choose(inv,s.target,0,b))a=p->id;
+        if(s.needsTool()&&!b&&s.tool.from<0&&!s.tool.length){
+            if(auto p=w.notebook.job.choose(inv,s.tool,0,a))b=p->id;
+        }
+        cursor=s;
+    }
+    void fresh(World& w,ArtifactRef object={}){
+        draft={};recorded=false;following=false;w.notebook.job={};cursor={};
+        a=object?object->id:0;b=0;zoom=1;orbit={};open=true;
+        auto kind=object?object->item:Item::Stone;
+        operation(w,kind==Item::Fibre?Op::Twist:kind==Item::Stick?Op::Scrape:
+            kind==Item::Log?Op::Place:kind==Item::Assembly?Op::Unbind:Op::Strike);
+        refresh(w);
+    }
     void list(){
         visible.clear();
         auto lower=[](std::string s){for(char& c:s)c=char(tolower((unsigned char)c));return s;};
@@ -28,13 +138,20 @@ struct Bench {
         for(auto& [k,d]:book->entries)
             if(lower(d.name+" "+d.author+" "+d.collection+" "+d.description).find(lower(filter))!=std::string::npos)
                 visible.push_back(k);
+        // Keep the two-stone introduction and its follow-ups together.
+        constexpr const char* firstGuides[]={"field.Stone@1","field.stake@1","field.Cord@1","field.hatchet@1"};
+        auto next=visible.begin();
+        for(auto starter:firstGuides){
+            auto it=std::find(next,visible.end(),starter);
+            if(it!=visible.end()){std::rotate(next,it,it+1);++next;}
+        }
         if(std::find(visible.begin(),visible.end(),key)==visible.end())key=visible.empty()?"":visible.front();
     }
     int current()const{return int(std::find(visible.begin(),visible.end(),key)-visible.begin());}
-    int first()const{return std::max(0,std::min(current()-4,int(visible.size())-9));}
+    int first()const{return current()/rows*rows;}
     void browse(int delta){
         int count=int(visible.size());
-        if(count)key=visible[(current()+delta+count)%count];
+        if(count)key=visible[((current()+delta)%count+count)%count];
     }
     void stage(World& w){
         showResult=false;
@@ -43,6 +160,8 @@ struct Bench {
         following=true;
         cursor=j.steps[j.done.size()];
         auto& inv=w.survival.inv;
+        gather(inv);
+        if(grouped()){a=b=0;return;}
         auto p=j.choose(inv,cursor.target,j.target);
         auto q=cursor.needsTool()?j.choose(inv,cursor.tool,j.tool,p?p->id:0):ArtifactRef{};
         a=p?p->id:0;b=q?q->id:0;
@@ -50,7 +169,12 @@ struct Bench {
     void show(World& w,ArtifactRef selected={}){
         open=true;list();
         auto& inv=w.survival.inv;
-        if(w.notebook.job.active()&&(!following||!inv.find(a)||(cursor.needsTool()&&!inv.find(b))))stage(w);
+        if(w.notebook.job.active()){
+            if(!following)stage(w);
+            else if(grouped()){
+                for(auto& part:inputs)if(!inv.find(part.id)){gather(inv);break;}
+            }else if(!inv.find(a)||(cursor.needsTool()&&!inv.find(b)))stage(w);
+        }
         else if(!following&&(selected||!inv.find(a))){
             following=false;
             auto t=selected?selected:inv.find(Item::Stone);
@@ -63,9 +187,9 @@ struct Bench {
         refresh(w);
     }
     void select(World& w,bool second,int delta){
-        showResult=false;
+        if(showResult)fresh(w,w.survival.inv.find(a));
         if(cursor.op==Op::Guide||cursor.op==Op::Basket){
-            status="Choose materials in the inventory with P";return;
+            status="Drag a material into a matching slot";return;
         }
         auto& inv=w.survival.inv;
         auto& id=second?b:a;
@@ -75,14 +199,9 @@ struct Bench {
         auto it=std::find(options.begin(),options.end(),inv.find(id));
         int count=int(options.size());
         int i=it==options.end()?(delta>0?-1:0):int(it-options.begin());
-        auto obj=options[(i+delta+count)%count];
-        id=obj->id;
-        auto& role=second?cursor.tool:cursor.target;
-        role={obj->item};
-        if(following){
-            auto& j=w.notebook.job;
-            (second?j.tool:j.target)=id;
-            if(j.active())j.steps[j.done.size()]=cursor;
+        for(int step=1;step<=count;++step){
+            auto obj=options[(i+delta*step+count)%count];
+            if(assign(w,second,obj))break;
         }
     }
     void placeholder(bool second,int delta){
@@ -96,8 +215,11 @@ struct Bench {
     static ArtifactRef mock(Role r){
         auto m=std::make_shared<Artifact>();
         m->item=r.kind;m->length=r.length>0?r.length:r.kind==Item::Stone?.12f:.65f;
-        m->diameter=r.diameter>0?r.diameter:.04f;
-        m->shape.rod(-Y*m->length*.5f,Y*m->length*.5f,m->diameter*.5f,m->diameter*.4f,8,0x648f91,Handle);
+        m->diameter=r.diameter>0?r.diameter:r.kind==Item::Stone?.076f:.04f;
+        if(r.kind==Item::Stone){
+            RNG rock{817};
+            m->shape.stone(rock,{},V3{m->diameter,m->length,m->diameter}*.5f,0x799fae);
+        }else m->shape.rod(-Y*m->length*.5f,Y*m->length*.5f,m->diameter*.5f,m->diameter*.4f,8,0x648f91,Handle);
         return m;
     }
     void refresh(const World& w){
@@ -108,7 +230,11 @@ struct Bench {
         auto output=std::make_shared<Artifact>();
         output->id=++stamp;
         Mesh model;
-        if(showResult){rigid(model,input->shape,{});}
+        if(showResult){
+            rigid(model,input->shape,{});
+            if(simd_length_squared(cursor.grip)>0)
+                model.box(cursor.grip,X*.008f,Y*.008f,Z*.008f,0xa8ffcf,Handle);
+        }
         else if(cursor.placed()){
             auto& j=w.notebook.job;
             auto& rows=following?j.steps:draft.steps;
@@ -125,6 +251,10 @@ struct Bench {
             rigid(model,input->shape,rotation(cursor.angles,cursor.at));
         }else{
             rigid(model,input->shape,{});
+            if(cursor.op==Op::Twist){
+                auto strand=u?u:mock(cursor.tool);
+                rigid(model,strand->shape,rotation({},X*(input->diameter+strand->diameter)));
+            }
             if(cursor.op==Op::Bind)
                 rigid(model,(u?u:mock(cursor.tool))->shape,rotation(cursor.angles,cursor.at));
             if(cursor.op==Op::Weave){
@@ -144,7 +274,18 @@ struct Bench {
                 auto n=rotation(cursor.angles).x;
                 float d=cutOffset(*input,cursor,n);
                 auto cut=cleave(input->shape,n,d);
-                for(auto& seam:cut.seams)model.rod(seam.p,seam.q,.00085f,.00085f,4,0xffc578,Handle);
+                if(w.actions.estimates){
+                    float r=std::clamp(input->diameter*.007f,.00022f,.0016f);
+                    for(auto& seam:cut.seams)model.rod(seam.p,seam.q,r,r,5,0xffffff,ContactLine);
+                    auto offset=std::min(input->diameter*.16f,.002f*sqrtf(cursor.effort));
+                    auto shadow=cleave(input->shape,n,d+(cursor.side?offset:-offset));
+                    for(auto& seam:shadow.seams){
+                        auto a=seam.p,b=seam.q;
+                        int count=std::clamp(int(simd_distance(a,b)/(r*6)),1,16);
+                        for(int k=0;k<count;++k)
+                            model.rod(blend(a,b,float(k)/count),blend(a,b,(k+.53f)/count),r*.61f,r*.61f,4,0xd2dce1,DamageLine);
+                    }
+                }
             }
             if(cursor.op==Op::Bind||simd_length_squared(cursor.grip)>0){
                 auto p=cursor.grip;
@@ -158,17 +299,18 @@ struct Bench {
         auto size=simd_max(frame.size(),V3{.00001f,.00001f,.00001f});
         scale=std::min((width-3)/size.x,(height-3)/size.y)*zoom;
         preview=output;
-        info=t?std::to_string(t->milligrams())+" mg":"Adjustable stand-in";
-        detail="C   Set target dimensions and tolerances";
+        detail="Drag materials here or plan with models";
         if(!showResult&&cursor.op==Op::Guide){
             if(auto r=recipeFor(cursor.target.kind)){
                 detail=r->action;
-                auto stock=inv.ingredients(cursor.target.kind);
-                auto pieces=inv.canCraft(cursor.target.kind)&&cursor.target.kind!=Item::Stone?
+                auto stock=chosen(inv);
+                Inventory trial=inv;
+                for(auto i=stock.rbegin();i!=stock.rend();++i)if(*i)trial.prefer((*i)->id);
+                auto pieces=trial.reason(cursor.target.kind,true).empty()&&cursor.target.kind!=Item::Stone?
                     fabricate(cursor.target.kind,stock):Stock{};
                 if(!pieces.empty()){
-                    auto model=std::make_shared<Artifact>(*pieces.front());
-                    model->id=++stamp;preview=model;
+                    output->shape={};
+                    rigid(output->shape,pieces.front()->shape,combined(rotation(-X*.157f),view));
                 }
             }
         }else if(t){
@@ -187,14 +329,14 @@ struct Bench {
         }
     }
     void point(World& w,V2 pos,bool grip){
-        showResult=false;
+        if(showResult&&!grip)return;
         auto obj=w.survival.inv.find(a);
         if(!obj)obj=mock(cursor.target);
         auto box=bounds(obj->shape);
         auto mid=frame.mid();
         V2 pixel=(pos-V2{x+width*.5f,y+height*.5f})/scale;
         V3 q=mid+X*pixel.x-Y*pixel.y;
-        if(cursor.op==Op::Bind||cursor.op==Op::Weave||cursor.placed()){
+        if(!grip&&(cursor.op==Op::Bind||cursor.op==Op::Weave||cursor.placed())){
             V3 d=view.point(cursor.at);q.z=d.z;
         }else{
             // Select the frontmost triangle below the pointer.
@@ -210,6 +352,7 @@ struct Bench {
             q.z=z;
         }
         V3 at=inversePoint(view,q);
+        status.clear();
         if(grip)cursor.grip=nearest(*obj,at);
         else if(cursor.op==Op::Weave)cursor.at=X*at.x;
         else if(cursor.placed()||cursor.op==Op::Bind)cursor.at=at;
@@ -219,11 +362,13 @@ struct Bench {
         showResult=false;
         if(!book||key.empty())return;
         auto& d=book->entries.at(key);
+        guideTitle=d.name;orbit={};zoom=1;recorded=false;
         if(resume){
-            draft={};w.notebook.job.start(book->plan(key));stage(w);status="Check the fit before each step";
+            draft={};w.notebook.job.start(book->plan(key));stage(w);status.clear();
         }else{
+            w.notebook.job={};
             following=false;draft=d;cursor=draft.steps.back();draft.steps.pop_back();
-            a=b=0;status="Editing a copy / append or save the last step";
+            a=b=0;gather(w.survival.inv);status="Editing a copy. Save to keep your changes.";
         }
     }
     void guide(World& w,const std::string& id){
@@ -237,7 +382,7 @@ struct Bench {
         auto s=cursor;
         if(include){s={};s.op=Op::Include;s.include=key;}
         if(!s.valid(int(draft.steps.size()))){status="Choose an earlier output";return;}
-        draft.steps.push_back(s);status="Step added to draft";
+        draft.steps.push_back(s);recorded=true;previous=cursor;status="Step added. Set up the next step or save.";
     }
     void learn(World& w,Eye eye={}){
         auto steps=w.notebook.learn(a);
@@ -272,8 +417,9 @@ struct Bench {
         }
         if(steps.empty()){status="No recorded work on this object";return;}
         if(steps.size()>512){status="Capture a smaller section";return;}
-        draft={};draft.steps=steps;cursor=steps.back();draft.steps.pop_back();
-        following=false;status="History captured / save to library";
+        draft={};recorded=false;draft.steps=steps;cursor=steps.back();draft.steps.pop_back();
+        following=false;showResult=false;gather(w.survival.inv);
+        status="History captured. Save to keep these steps.";
     }
     void apply(World& w,Eye eye,bool repeat=false){
         auto& job=w.notebook.job;
@@ -285,7 +431,14 @@ struct Bench {
             }
             auto op=cursor.op;
             auto tool=b;
-            result=perform(w,eye,cursor,a,b,following);
+            if(grouped()){
+                for(auto& part:inputs)if(!w.survival.inv.find(part.id)){
+                    status=std::string("Missing ")+itemName(part.kind);return;
+                }
+            }else if(!w.survival.inv.find(a)||(cursor.needsTool()&&!w.survival.inv.find(b))){
+                status="Fill the slots with real materials first";return;
+            }
+            result=perform(w,eye,cursor,a,b,following,grouped()?chosen(w.survival.inv):Stock{});
             status=result.message;
             if(!result.changed)return;
             if(!following||!result.complete||!job.active())break;
@@ -300,10 +453,13 @@ struct Bench {
                op!=cursor.op||a!=result.id||b!=tool||!tool)return;
         }
         if(!w.notebook.job.active())following=false;
-        showResult=result.complete&&!cursor.placed();
+        if(result.complete&&cursor.op==Op::Basket){
+            gather(w.survival.inv);status="Basket placed. Open it to store items.";
+        }
+        showResult=result.complete&&!cursor.placed()&&result.id;
         if(auto p=w.survival.inv.find(result.id)){
             a=result.id;
-            if(result.complete)cursor.target={p->item};
+            if(result.complete)status=std::string(itemName(p->item))+" ready";
             else if(following){cursor.target.from=-1;job.steps[job.done.size()]=cursor;}
             if(!w.survival.inv.find(b))b=0;
         }

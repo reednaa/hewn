@@ -1,0 +1,6 @@
+0 wood 1032 limbs, 1975880654 sites, largest 48959125, 0 paged
+0 stone 1164 bodies, 57717277714 sites, largest 6897007899, 9 paged, 36900 covered faces and 0 unassigned
+1 wood 1322 limbs, 4200013311 sites, largest 133696350, 0 paged
+1 stone 1245 bodies, 7980124485 sites, largest 276523720, 0 paged, 40254 covered faces and 2 unassigned
+2 wood 6033 limbs, 2808048947 sites, largest 76193498, 0 paged
+2 stone 1203 bodies, 8589528686 sites, largest 4011046452, 1 paged, 37194 covered faces and 0 unassigned

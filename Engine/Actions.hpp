@@ -1,5 +1,6 @@
 #pragma once
 #include "Archery.hpp"
+#include "ForearmArt.hpp"
 #include "Flight.hpp"
 #include "Hauling.hpp"
 #include "Housing.hpp"
@@ -17,6 +18,8 @@ struct Actions {
     Item held=Item::Count;
     Motion motion=Motion::Standard;
     V3 grip{};
+    int quarter=0;
+    bool estimates=true;
     bool striking()const{
         if(motion!=Motion::Standard)return motion==Motion::Swing||motion==Motion::Thrust||motion==Motion::Scrape;
         return held==Item::Axe||held==Item::Pick;
@@ -74,7 +77,7 @@ struct Actions {
         w.tool.equipped=item==Item::Spade;
         w.tool.tipping=false;
         w.tool.fit(item==Item::Spade?w.survival.inv.find(item):ArtifactRef{});
-        held=item;motion=Motion::Standard;edge={};
+        held=item;motion=Motion::Standard;edge={};quarter=0;
         mount(w);
         return true;
     }
@@ -126,8 +129,10 @@ struct Actions {
         return true;
     }
     template<class W>
-    bool discard(W& w,Eye e,Stack amount){
-        if(w.survival.inv.hauled()&&amount.item==Item::Log){
+    bool discard(W& w,Eye e,Stack amount,uint64_t chosen=0){
+        auto& inv=w.survival.inv;
+        if(chosen&&(amount.count!=1||!inv.find(chosen)||inv.find(chosen)->item!=amount.item))return false;
+        if(inv.hauled()&&amount.item==Item::Log&&(!chosen||inv.hauled()->id==chosen)){
             if(!setDown(w,e))return false;
             if(--amount.count==0)return true;
         }
@@ -140,11 +145,12 @@ struct Actions {
         if(w.housing.trace(e.p,q+Y*.13f,hit)||w.rockIndex.trace(w.props,e.p,q+Y*.13f,hit)){
             flash("Choose open ground");return false;
         }
-        if(!w.survival.discard(q,amount)){
+        bool inHand=held==amount.item&&(!chosen||inv.find(held)->id==chosen);
+        if(!(chosen?w.survival.discardId(q,chosen):w.survival.discard(q,amount))){
             flash(amount.item==Item::Pack?"Reduce your load first":"Nothing to drop");
             return false;
         }
-        if(held==amount.item&&!w.survival.inv.has(held))equip(w,Item::Count);
+        if(inHand)equip(w,Item::Count);
         flash("Dropped "+std::to_string(amount.count)+" "+itemName(amount.item));
         sound(Cue::Drop);
         return true;
@@ -202,7 +208,7 @@ struct Actions {
     }
     template<class W>
     int embedded(const W& w,Eye e)const{
-        int id=bow.target(e);
+        int id=bow.target(e,w.arm.inspecting);
         if(id<0)return -1;
         const auto& s=bow.shafts[id];
         // Any exposed part of this shaft can be gripped, including the
@@ -247,9 +253,19 @@ struct Actions {
             auto tool=w.survival.inv.find(held);
             if(tool&&(tool->id!=edge.tool||edge.loss!=tool->edgeLoss())){
                 if(motion==Motion::Standard)edge.mount(*tool);
-                else edge.grasp(*tool,motion,grip);
+                else edge.grasp(*tool,motion,grip,quarter);
             }
         }
+    }
+    template<class W>bool turnFace(W& w,int delta=1){
+        if(!striking()||swing>0)return false;
+        auto tool=w.survival.inv.find(held);
+        if(!tool)return false;
+        if(motion==Motion::Standard){grip=edge.grip;motion=Motion::Swing;}
+        quarter=(quarter+delta+4)%4;
+        edge.grasp(*tool,motion,grip,quarter);
+        flash(edge.profile.edge>.45f?"Edge forward":edge.profile.point>.34f?"Point forward":"Face forward",.75f);
+        return true;
     }
     float displayPhase()const{
         float phase=swing/period;
@@ -280,6 +296,10 @@ struct Actions {
         }
         if(!validItem(held))return interact(w,e);
         if(!s.inv.has(held))return false;
+        if(w.arm.active&&w.arm.limit()<=0){
+            flash(drawingTool()?"Right hand cannot hold the string":"Right hand cannot hold the tool");
+            return false;
+        }
         if(drawingTool()){
             if(!bow.start(s.inv,held)){if(!s.inv.has(Item::Arrow))flash("Craft arrows first");return false;}
             return true;
@@ -333,6 +353,8 @@ struct Actions {
             if(!bow.recover(a,w.survival.inv)){flash("Make room for an arrow");return false;}
             flash("Arrow recovered");sound(Cue::Pickup);return true;
         }
+        if constexpr(requires{w.home;})
+            if(!validItem(held)&&w.home.aimed(w,e))return w.home.tend(w,e);
         if(w.housing.doorNear(e)){
             bool ok=w.housing.toggleDoor(e);
             flash(w.housing.feedback);if(ok)sound(Cue::Door);return ok;
@@ -363,6 +385,10 @@ struct Actions {
                 bool ok=use(w,e);repeating=false;return ok;
             }
             flash("Use a stone tool to cut this tree");return false;
+        }
+        if constexpr(requires{w.home;})if(w.home.marked()){
+            flash(w.home.near(w,e)?"N   Deliver supplies at the spindle":"N   Find your spindle");
+            return false;
         }
         flash(w.survival.guidance());
         return false;
@@ -481,7 +507,7 @@ struct Actions {
             if(old->jointLimit>0&&worn->jointLoad+energy*4.f>old->jointLimit&&bag.exchange({old},old->parts)){
                 equip(w,Item::Count);flash("Binding slipped / parts released");return;
             }
-            if(bag.updateTool(old,worn))edge.grasp(*worn,motion,grip);
+            if(bag.updateTool(old,worn))edge.grasp(*worn,motion,grip,quarter);
             impact.energy*=.95f;
         }
         EdgeContact load(edge,impact,held);
@@ -543,6 +569,14 @@ struct Actions {
         if(w.meadow.mower.equipped)return "Click   Rotor      [ ]   Cut height";
         if(w.tool.equipped&&w.tool.load.volume())return "Right hold   Pour      Shift   Throw";
         if(embedded(w,e)>=0)return "E   Recover arrow";
+        if(w.arm.active&&drawingTool()&&w.arm.limit()<=0)return "Right hand cannot hold the string";
+        if constexpr(requires{w.home;})if(!validItem(held)&&w.home.aimed(w,e)){
+            if(w.survival.inv.hauled())return "N   Deliver timber      X   Release";
+            std::string hint=stockCount(w.home.supplies,Item::Cord)?"E   Take cord":
+                w.home.feed.size()==8?"Spindle full":"E   Load flax";
+            if(!w.home.next(w.housing).finished())hint+="     N   Deliver";
+            return hint+"     X   Pack up spindle";
+        }
         if(w.housing.doorNear(e))return "E   Swing door";
         if(bow.drawing)return "Release   Shoot      Right click   Cancel";
         if(auto heavy=w.survival.inv.hauled()){
@@ -580,16 +614,18 @@ struct Actions {
         constexpr float tick=float(step);
         remainder+=dt;
         Eye startEye=previousEye;
+        Eye armStart=w.arm.view;
         const int steps=int((remainder+1.e-9)/step);
         int substep=0;
         while(remainder>=step-1.e-9){
             remainder-=step;
+            float fraction=float(++substep)/steps;
             if(swing>0){
                 float prev=swing/period;
                 swing+=tick;
                 // Sweep from the last simulated hand pose even on a frame
                 // where the player also stepped, crouched or turned.
-                Eye now=interpolate(startEye,eye,float(++substep)/steps);
+                Eye now=interpolate(startEye,eye,fraction);
                 if(!hit)strike(w,now,prev,swing/period);
                 previousEye=now;
                 if(swing>=period){
@@ -604,7 +640,8 @@ struct Actions {
             bow.recheck(w);
             int flying=0;
             for(auto& s:bow.shafts)flying+=s.impact==Impact::Flight;
-            bow.step(w,tick);
+            Eye view=w.arm.active?interpolate(armStart,eye,fraction):eye;
+            bow.step(w,tick,view);
             for(auto& s:bow.shafts)flying-=s.impact==Impact::Flight;
             if(flying>0)sound(Cue::Impact);
         }
@@ -635,13 +672,14 @@ struct Actions {
     void draw(W& w,Eye eye)const{
         auto& mesh=w.moving;
         bow.render(mesh);
+        if(w.arm.active&&!striking())gear::forearm(mesh,w.arm);
         airborne.draw(mesh);
         float time=w.meadow.clock;
         const auto& inv=w.survival.inv;
         haul.draw(mesh,inv);
         if(auto tool=inv.find(held)){
             if(drawingTool())gear::bow(mesh,eye,*tool,bow.draw,bow.recoil,time,
-                bow.recoil<.42f?Archery::projectile(inv):ArtifactRef{});
+                bow.recoil<.42f?Archery::projectile(inv):ArtifactRef{},w.arm.active);
             if(striking()){
                 Eye display=hit?interpolate(impactEye,eye,smooth(.54f,.84f,swing/period)):eye;
                 gear::stoneTool(mesh,display,*tool,edge,displayPhase(),time,retract(w,display,displayPhase(),time));

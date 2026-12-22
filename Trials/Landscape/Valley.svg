@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="912" viewBox="0 0 1000 760" role="img" aria-labelledby="title desc">
+  <title id="title">Two ways home through a coastal valley</title>
+  <desc id="desc">An illustrative plan. From the cove, one walk follows the river through a low meadow and a ford to a high lake. A second walk returns by the saddle and a dry terrace. Across the ford, a dark band of rock extends into the hills.</desc>
+  <defs>
+    <linearGradient id="land" x2="0.48" y2="1">
+      <stop stop-color="#c2cbbb"/><stop offset="0.5" stop-color="#d0dca7"/><stop offset="1" stop-color="#ebdaa1"/>
+    </linearGradient>
+    <linearGradient id="sea" x2="0.25" y2="1">
+      <stop stop-color="#9ed9cb"/><stop offset="1" stop-color="#6ebbc0"/>
+    </linearGradient>
+    <linearGradient id="lake" x2="1" y2="0.9">
+      <stop stop-color="#4a8e9e"/><stop offset="1" stop-color="#8bd6cd"/>
+    </linearGradient>
+    <linearGradient id="mouth" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#9fdbcd"/><stop offset="1" stop-color="#93d4cb" stop-opacity="0"/>
+    </linearGradient>
+    <path id="shore" d="M-30 552 Q53 512 95 541 T200 565 Q294 614 341 605 T425 649 Q477 714 539 665 L573 649 600 638 Q620 678 656 678 C724 680 777 582 806 557 Q842 526 879 558 L921 597 948 579 963 527 1015 512 V802 H-30Z"/>
+    <path id="river" d="M251 182 C241 223 330 226 300 269 S370 300 383 346 Q388 382 430 412 C479 442 414 475 466 498 S522 512 508 550 C497 584 557 592 572 620 Q589 659 606 669"/>
+    <path id="streamWalk" d="M690 640 C654 619 656 595 612 591 S598 546 565 532 C549 497 505 478 479 467 S497 410 449 398 Q411 377 414 336 T351 275 C321 240 363 221 319 202 Q279 181 304 137"/>
+    <path id="ridgeWalk" d="M304 137 C361 121 369 180 432 158 S506 147 520 189 S577 199 609 230 L648 242 C710 252 669 306 705 335 S679 397 709 447 Q747 506 686 542 C652 564 738 594 690 640"/>
+    <g id="tree">
+      <path d="M0 -12 -8 4 H-5 L-10 10 H10 L5 4 H8Z" fill="#326658"/>
+      <path d="M0 -12 -8 4 H-5 L-10 10 H0Z" fill="#568469"/>
+      <path d="M0 10v4" stroke="#345949" stroke-width="2.4"/>
+    </g>
+    <g id="pines">
+      <use xlink:href="#tree" transform="translate(5 6) scale(.75)"/>
+      <use xlink:href="#tree" transform="translate(24 0) scale(.96)"/>
+      <use xlink:href="#tree" transform="translate(45 5) scale(.7)"/>
+      <use xlink:href="#tree" transform="translate(13 23) scale(.9)"/>
+      <use xlink:href="#tree" transform="translate(34 21) scale(1.14)"/>
+      <use xlink:href="#tree" transform="translate(58 19) scale(.82)"/>
+    </g>
+    <g id="hill">
+      <path d="M-28 15 -8 -12 -3 -7 4 -20 29 15Z" fill="#f6f0d6" stroke="#788a80" stroke-width="1.6" stroke-linejoin="round"/>
+      <path d="M-20 14 -12 5 -9 8 4 -11 4 14Z" fill="#c1c4ac"/>
+      <path d="M4 -20 29 15 11 10 9 0 4 -4Z" fill="#8d9d90"/>
+    </g>
+    <g id="marker" fill="#fff9df" stroke="#233f3c" stroke-width="3">
+      <circle r="9"/><circle r="2" fill="#233f3c"/>
+    </g>
+    <style>
+      text { font-family: "Avenir Next", "Helvetica Neue", sans-serif; fill: #183c3a }
+      .label { font-size: 22px; font-weight: 700; paint-order: stroke; stroke: #fbf6dd; stroke-width: 5; stroke-linejoin: round }
+      .note { font-family: Georgia, serif; font-size: 19px; font-style: italic; paint-order: stroke; stroke: #f9f3db; stroke-width: 4; stroke-linejoin: round }
+      .key { font-size: 18px; font-weight: 600 }
+      .bank { fill: none; stroke-linecap: round; stroke-linejoin: round }
+    </style>
+  </defs>
+  <path fill="url(#land)" d="M0 0H1000V760H0Z"/>
+  <!-- Broad ridges enclose the drainage. The lines suggest relief only. -->
+  <path fill="#b6c395" d="M0 0H1000V500L901 521 849 475 771 457 735 312 629 248 448 210 325 128 222 218 190 320 305 451 309 527 199 563 0 540Z"/>
+  <path fill="#c2c5a8" d="M0 413L54 394 84 315 165 252 169 181 263 93 404 127 534 141 607 191 686 205 749 286 859 371 908 452 1000 467V0H0Z"/>
+  <path fill="#dad4ba" d="M0 310L58 223 141 153 170 88 245 62 422 96 533 84 622 148 699 152 826 250 914 313 1000 345V0H0Z"/>
+  <path fill="#e9e0c8" d="M0 187L56 176 145 52 259 38 351 67 532 42 698 103 772 109 853 200 1000 245V0H0Z"/>
+  <g class="bank" stroke="#858e71" stroke-width="1.35" opacity=".64">
+    <path d="M-10 350C32 342 47 265 71 250S143 208 147 176Q165 90 221 85T350 110C402 116 476 140 504 123S603 177 646 176 711 185 760 245 821 293 893 342 918 392 1017 403"/>
+    <path d="M-10 276C46 234 35 201 93 158S147 71 183 64 221 33 276 54 363 87 429 76 548 42 598 92 672 121 737 139 833 244 907 272L1014 294"/>
+    <path d="M-10 133Q47 144 74 86T153 22Q191 23 211 -8M336 -9Q339 49 419 35T603 39Q707 90 748 75T850 122Q904 209 1012 189"/>
+    <path d="M-10 431Q72 423 88 352T134 288Q184 241 181 210T190 172M780 358Q827 357 859 407T1008 477"/>
+    <path d="M-10 455Q101 462 130 353T207 247L197 198M394 212Q414 233 470 216T548 232 658 288 715 366"/>
+    <path d="M-10 497Q125 502 172 386T212 275M126 531Q185 505 199 471T255 444"/>
+  </g>
+  <g>
+    <use xlink:href="#hill" transform="translate(38 119) scale(1.1)"/>
+    <use xlink:href="#hill" transform="translate(73 80) scale(1.3)"/>
+    <use xlink:href="#hill" transform="translate(122 48) scale(.98)"/>
+    <use xlink:href="#hill" transform="translate(347 33) scale(.82)"/>
+    <use xlink:href="#hill" transform="translate(393 54) scale(1.18)"/>
+    <use xlink:href="#hill" transform="translate(443 39)"/>
+    <use xlink:href="#hill" transform="translate(670 76) scale(1.42)"/>
+    <use xlink:href="#hill" transform="translate(713 100) scale(.99)"/>
+    <use xlink:href="#hill" transform="translate(768 122) scale(1.24)"/>
+    <use xlink:href="#hill" transform="translate(854 192) scale(1.27)"/>
+    <use xlink:href="#hill" transform="translate(896 217) scale(.83)"/>
+  </g>
+  <!-- Meadow, tree cover and exposed strata -->
+  <path fill="#e4d890" d="M324 350Q395 364 421 422C438 461 351 494 404 538S463 559 475 595 514 661 593 653L664 665 767 597 641 584C543 463 534 520 486 429Q445 367 324 350Z"/>
+  <g fill="#91b78a">
+    <path d="M202 261L247 240 282 291 259 321 304 366 255 373 216 338Z"/>
+    <path d="M359 233Q429 256 490 233T638 277L669 340 615 399 592 481 525 462 479 366 421 329Z"/>
+    <path d="M755 294L827 355 847 427 802 470 738 490 728 445 767 415 726 353Z"/>
+    <path d="M79 522L172 483 215 396 306 407 386 470 346 510 405 595 306 576 223 552Z"/>
+    <path d="M803 485L873 436 968 475 902 584 858 538 790 553Z"/>
+  </g>
+  <g>
+    <use xlink:href="#pines" x="213" y="266"/>
+    <use xlink:href="#pines" x="423" y="271"/>
+    <use xlink:href="#pines" x="499" y="251"/>
+    <use xlink:href="#pines" x="492" y="306"/>
+    <use xlink:href="#pines" x="577" y="303"/>
+    <use xlink:href="#pines" x="543" y="362"/>
+    <use xlink:href="#pines" x="776" y="374"/>
+    <use xlink:href="#pines" x="246" y="442"/>
+    <use xlink:href="#pines" x="203" y="486"/>
+    <use xlink:href="#pines" x="312" y="512"/>
+    <use xlink:href="#pines" x="860" y="476"/>
+    <use xlink:href="#pines" x="746" y="503"/>
+    <use xlink:href="#tree" transform="translate(664 213) scale(1.4)"/>
+    <use xlink:href="#tree" x="650" y="561"/>
+    <use xlink:href="#tree" x="716" y="566"/>
+  </g>
+  <path d="M90 311L155 323 173 317 192 327 257 324 308 345 333 343 397 385 421 421 351 400 314 370 278 368 223 353 176 350Z" fill="#f5e6c5"/>
+  <path d="M106 319L184 339 245 335 293 355 324 351 381 387 416 416 362 390 313 361 280 363 232 342 177 345Z" fill="#63685e"/>
+  <!-- The lake feeds the stream, which opens into the sea. -->
+  <g class="bank">
+    <use xlink:href="#river" stroke="#f8ecc7" stroke-width="29"/>
+    <use xlink:href="#river" stroke="#58a6ac" stroke-width="16"/>
+    <use xlink:href="#river" stroke="#9fdbcd" stroke-width="8"/>
+  </g>
+  <path d="M234 185L199 172 175 135 193 123 198 109 244 94 266 108 286 112 278 141 287 165 257 188Z" fill="url(#lake)" stroke="#4d9195" stroke-width="2"/>
+  <path d="M245 178L256 174 257 193 243 193Z" fill="#8dd1c9"/>
+  <g class="bank">
+    <use xlink:href="#shore" stroke="#e6cb8b" stroke-width="33"/>
+    <use xlink:href="#shore" stroke="#fff1c8" stroke-width="21"/>
+    <use xlink:href="#shore" stroke="#c0e5d4" stroke-width="9" fill="url(#sea)"/>
+    <use xlink:href="#shore" transform="translate(0 23)" stroke="#d0efe3" stroke-width="2"/>
+    <use xlink:href="#shore" transform="translate(0 51)" stroke="#d0efe3" stroke-width="1.4"/>
+    <path d="M566 626Q580 646 578 667Q607 676 626 671Q605 660 581 619Z" fill="#91d3c8"/>
+    <path d="M568 622Q589 659 587 678L620 674Q601 663 576 618Z" fill="url(#mouth)"/>
+    <path d="M779 675q16 5 34 0m-77 32q18 6 36 0m-305 21q19 4 38 0m383 -20q17 6 35 0m-714 -571q11 3 23 0m5 17q11 3 23 0" stroke="#e1f2e3" stroke-width="2.5"/>
+  </g>
+  <path d="M817 638L831 610 849 608 860 618 873 616 890 634 884 644 869 642 860 627 847 628 840 644Z" fill="#fbebc3" stroke="#898970" stroke-width="2"/>
+  <path d="M826 637L837 622 840 644 817 638ZM865 627L887 636 884 644 869 642Z" fill="#9b9f86"/>
+  <!-- These marks describe possible walks, never built roads. -->
+  <g class="bank" stroke="#fff9de" stroke-width="10">
+    <use xlink:href="#streamWalk"/>
+    <use xlink:href="#ridgeWalk"/>
+    <use xlink:href="#streamWalk" stroke="#bc4729" stroke-width="5"/>
+    <use xlink:href="#ridgeWalk" stroke="#4e4577" stroke-width="5" stroke-dasharray="10 10"/>
+  </g>
+  <g>
+    <use xlink:href="#marker" x="304" y="137"/>
+    <use xlink:href="#marker" x="449" y="398"/>
+    <use xlink:href="#marker" x="565" y="532"/>
+    <use xlink:href="#marker" x="648" y="242"/>
+    <use xlink:href="#marker" x="709" y="447"/>
+    <use xlink:href="#marker" x="690" y="640"/>
+  </g>
+  <g class="label">
+    <text x="318" y="113">High tarn</text>
+    <text x="463" y="405">Ford</text>
+    <text x="561" y="512" font-size="20">Low meadow</text>
+    <text x="687" y="231">Saddle</text>
+    <text x="725" y="454">Upper terrace</text>
+    <text x="707" y="650">Cove</text>
+  </g>
+  <g class="note">
+    <text x="159" y="381">Flint outcrop</text>
+    <text x="813" y="672">Sea arch</text>
+  </g>
+  <g transform="translate(28 593)">
+    <rect width="350" height="139" rx="9" fill="#fff7df" stroke="#bdae8d" stroke-width="1.5"/>
+    <text x="20" y="38" font-size="26" font-weight="700">Two ways home</text>
+    <path d="M24 71H90" stroke="#bc4729" stroke-width="5" stroke-linecap="round"/>
+    <path d="M24 108H90" stroke="#4e4577" stroke-width="5" stroke-dasharray="10 10" stroke-linecap="round"/>
+    <text x="111" y="78" class="key">River · 1.2 km</text>
+    <text x="111" y="115" class="key">Ridge · 1.4 km</text>
+    <path d="M266 94V102H326V94" class="bank" stroke="#183c3a" stroke-width="2"/>
+    <text x="296" y="84" text-anchor="middle" font-size="15" font-weight="600">100 m</text>
+  </g>
+</svg>

@@ -1,0 +1,145 @@
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine -fobjc-arc Engine/*.mm -framework Cocoa -framework Metal -framework MetalKit -framework QuartzCore -framework CoreGraphics -framework CoreText -o build/hewn
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/StoneDamage.cpp -o build/test-StoneDamage
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/EdgeWear.cpp -o build/test-EdgeWear
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/BranchStrain.cpp -o build/test-BranchStrain
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Trample.cpp -o build/test-Trample
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Ruin.cpp -o build/test-Ruin
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Valley.cpp -o build/test-Valley
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Throw.cpp -o build/test-Throw
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/FoliageContact.cpp -o build/foliage-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Landing.cpp -o build/landing-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/TimberPath.cpp -o build/timberpath-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Kerf.cpp -o build/kerf-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/TimberDynamics.cpp -o build/dynamics-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/WoodDebris.cpp -o build/debris-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Windfall.cpp -o build/windfall-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Forest.cpp -o build/forest-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Assembly.cpp -o build/assembly-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/TreeParts.cpp -o build/treeparts-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Matter.cpp -o build/check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Meadow.cpp -o build/grass-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Survival.cpp -o build/survival-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Housing.cpp -o build/housing-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Storage.cpp -o build/storage-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Field.cpp -o build/field-check
+xcrun clang++ -std=c++20 -O3 -Wall -Wextra -Wno-missing-field-initializers -IEngine Tests/Archive.cpp -o build/archive-check
+cp build/hewn Output/Hewn.app/Contents/MacOS/hewn
+cp Engine/Info.plist Output/Hewn.app/Contents/Info.plist
+cp Shaders/*.metal Output/Hewn.app/Contents/Resources/Shaders/
+codesign --force --sign - Output/Hewn.app
+Output/Hewn.app: replacing existing signature
+codesign --verify --strict Output/Hewn.app
+./build/foliage-check
+  speed 0.02 neck 0.0018 load 0.0039
+  speed 0.02 neck 0.0230 load 0.0011
+  speed 10.00 neck 0.0018 load 2.7836
+  speed 10.00 neck 0.0230 load 0.7777
+./build/landing-check
+  drop diagnostics rock 1 hard 0 peak 0.410 damage 0 displaced 0 active 0
+  drop diagnostics rock 1 hard 1 peak 118.943 damage 995 displaced 0 active 0
+  drop diagnostics rock 0 hard 1 peak 174.671 damage 0 displaced 3338084 active 0
+  Lower on stone, 0.410 J peak, 0 atoms fractured, 0.00000 L moved, slept in 0.233 s
+  Drop on stone, 118.943 J peak, 995 atoms fractured, 0.00000 L moved, slept in 4.542 s
+  Drop on soil, 174.671 J peak, 0 atoms fractured, 3.33808 L moved, slept in 4.558 s
+  Two runs from the same moving crown agree. 26 pieces, 5 detached sprays, 4636 stone-damaged atoms, 1.9786 L soil moved.
+./build/timberpath-check
+Scene 0    tree 37, 32627 g with 1 limbs retained through two cuts, release, foundation, save and dismantling
+Scene 1    tree 11, 25983 g with 3 limbs retained through two cuts, release, foundation, save and dismantling
+Scene 2    tree 6, 23344 g with 80 limbs retained through two cuts, release, foundation, save and dismantling
+./build/kerf-check
+Kerf checks passed with 5256 atoms released by a crafted stone edge.
+./build/dynamics-check
+  timber transferred 22.79 J to stone, 25.09 J to soil, tethered strike 3.52 J
+  72 boulder drops, 72 direct impacts, 0.215 mm worst face penetration
+  36 gravity-driven falls, maximum gap 0.20 mm, longest free motion 3.79 s
+./build/debris-check
+  35528 actual cells, 1896 airborne chips, 967702 mg preserved through two landings and restore
+./build/windfall-check
+Scene 0 passed 32 empty-handed pickups and a full windfall save round trip.
+Scene 1 passed 32 empty-handed pickups and a full windfall save round trip.
+Scene 2 passed 32 empty-handed pickups and a full windfall save round trip.
+./build/forest-check
+  14 pines, 4 to 43 effective swings, 125832 persistent chips, pickup error 0.00000143 m
+./build/assembly-check
+96 assemblies and 288 split arrows, 16.68 to 34.89 m/s. Changing a limb altered speed by up to 5.04 m/s. Maximum cut surface error 0.00000258%.
+./build/treeparts-check
+Trees passed 814 individual cuts, branch pose and 114 successive sealed cuts.
+./build/check
+Style 0: footprint 2000.000000 m2, 0 irregular, 12.000 L, 19.748 kg, cut 6.7 cm, pile 15.5 cm, 0 active, balanced
+  0: peak neighbour jump 9.56 cm, residual 0.00000 L
+Style 1: footprint 2000.000000 m2, 0 irregular, 12.000 L, 19.742 kg, cut 5.9 cm, pile 15.7 cm, 0 active, balanced
+  1: peak neighbour jump 9.56 cm, residual 0.00000 L
+Style 2: footprint 1999.999999 m2, 493022 irregular, 12.000 L, 19.773 kg, cut 3.9 cm, pile 12.2 cm, 0 active, balanced
+  2: peak neighbour jump 11.99 cm, residual 0.00001 L
+Style 3: footprint 1999.999999 m2, 493022 irregular, 12.000 L, 19.773 kg, cut 4.6 cm, pile 12.1 cm, 0 active, balanced
+  3: peak neighbour jump 11.99 cm, residual 0.00000 L
+19 strokes including a boundary throw, 17.176 kg crossed edge, balanced
+./build/grass-check
+  12.5 cm, power 0: 0 more cuts, 860.3 g rooted, 0.0 g settled
+  12.5 cm, power 1: 3937 more cuts, 674.4 g rooted, 185.9 g settled
+  12.5 cm, power 1: 0 more cuts, 674.4 g rooted, 185.9 g settled
+  20.0 cm, power 1: 0 more cuts, 674.4 g rooted, 185.9 g settled
+  6.2 cm, power 1: 3937 more cuts, 528.1 g rooted, 332.2 g settled
+  6223 blades, 7873 landed clippings, mass conserved to the microgram
+./build/survival-check
+  scene 0, 92 natural sources, 36 harvests, all recipes and six house parts, 170725 g conserved
+  scene 1, 92 natural sources, 36 harvests, all recipes and six house parts, 168559 g conserved
+  scene 2, 90 natural sources, 37 harvests, all recipes and six house parts, 166881 g conserved
+./build/housing-check
+  scene 0, 54840 triangles, cover 22.7 -> 83.0 percent
+  scene 1, 52406 triangles, cover 27.7 -> 77.6 percent
+  scene 2, 52269 triangles, cover 23.8 -> 82.3 percent
+./build/storage-check
+  scene 0, 47 individual cherts weighing 39931 g, next 492 g refused
+  scene 1, 52 individual cherts weighing 39520 g, next 485 g refused
+  scene 2, 45 individual cherts weighing 39471 g, next 957 g refused
+./build/field-check
+Scene 0   66 gathering stops, 5.62 kg carried, 3 shots, laced shelter, gate and basket
+  37045 wood atoms released in 6615 fragments, 190.630 kg accounted for
+Scene 1   67 gathering stops, 6.83 kg carried, 3 shots, laced shelter, gate and basket
+  21379 wood atoms released in 3031 fragments, 244.022 kg accounted for
+Scene 2   67 gathering stops, 6.23 kg carried, 3 shots, laced shelter, gate and basket
+  12679 wood atoms released in 2176 fragments, 86.774 kg accounted for
+./build/archive-check
+  furnished home   9674794 bytes, exact round trip, damaged and truncated records rejected
+  furnished home   9673603 bytes, exact round trip, damaged and truncated records rejected
+  furnished home   9504365 bytes, exact round trip, damaged and truncated records rejected
+  notch & chips    8692270 bytes, exact round trip, damaged and truncated records rejected
+  falling tree     31162359 bytes, exact round trip, damaged and truncated records rejected
+  settled timber   31653055 bytes, exact round trip, damaged and truncated records rejected
+  launched arrow   31663137 bytes, exact round trip, damaged and truncated records rejected
+  mown meadow      32049317 bytes, exact round trip, damaged and truncated records rejected
+  cut in progress  32042020 bytes, exact round trip, damaged and truncated records rejected
+  airborne soil    32030416 bytes, exact round trip, damaged and truncated records rejected
+build/test-StoneDamage
+Stone passed 3222 retained atom addresses in 890 mineral fragments, including an anchored and a fixed boulder.
+build/test-EdgeWear
+Axe struck a natural boulder at 27.48 J, releasing 7266 mg of rock and 1226 mg of edge. Reach changed by 3.00 mm.
+All tool and rock cell IDs and 4519 mg of detached flint accounted for after save, unlash and rebind.
+A pick missed from a distance, freed exactly the touched nodule up close, then cut 1609 cells from a standing pine.
+build/test-BranchStrain
+  20 mm branch, 1.350 m onto soil, peak 0.2006 rad, 25 bonds, 1 breaks in 1.075 s
+  60 mm branch, 1.350 m onto soil, peak 0.0351 rad, 0 bonds, 0 breaks in 1.142 s
+  20 mm branch, 0.001 m onto soil, peak 0.0700 rad, 0 bonds, 0 breaks in 0.833 s
+  20 mm branch, 1.350 m onto stone, peak 0.2006 rad, 25 bonds, 1 breaks in 2.325 s
+  60 mm branch, 1.350 m onto stone, peak 0.0327 rad, 0 bonds, 0 breaks in 2.258 s
+  20 mm branch, 0.001 m onto stone, peak 0.0700 rad, 0 bonds, 0 breaks in 1.433 s
+  Crossed logs, 309.21 J peak, 2.144 m/s transfer, 0.2398 m spacing, 0 active
+  Swept roof contact, 69.80 J peak, 23.98 mm centre height above roof
+build/test-Trample
+  Footprints recover after a light step, hard landing leaves 31.4 mm of set
+  Trunk, air gap and leaf contacts persist across reload and release on lifting
+  Physical mower clears a flattened blade, detachment retains the original three spans
+  Jump and alternating footfall load 127 actual blades
+  Edge sample stops against an obstruction and leaves the farther shoot intact
+build/test-Ruin
+  scene 0, Axe, 1 swings, 2 timber sections, 1674 atoms, 2581000 mg accounted for
+  scene 1, Pick, 1 swings, 5 timber sections, 5829 atoms, 3183000 mg accounted for
+  scene 2, Axe, 1 swings, 2 timber sections, 1814 atoms, 2956000 mg accounted for
+build/test-Valley
+Scene 0, 512000 soil columns. Moved 3.428 L across eight sites including the valley corners. Exact roundtrip.
+Scene 1, 512000 soil columns. Moved 2.903 L across eight sites including the valley corners. Exact roundtrip.
+Scene 2, 512000 soil columns. Moved 3.312 L across eight sites including the valley corners. Exact roundtrip.
+build/test-Throw
+Thrown mineral strike. Boulder released 7539 mg and projectile released 2726 mg.
+The second stone knocked out 658 wood cells.

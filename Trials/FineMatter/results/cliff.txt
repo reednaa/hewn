@@ -1,0 +1,6 @@
+Cove rock has 6897007899 addressable sites.
+Face 3 released 248 sites and 34666 mg in 75 chips.
+Face 9 released 241 sites and 34677 mg in 72 chips.
+Face 22 released 220 sites and 30749 mg in 54 chips.
+Face 28 released 229 sites and 33110 mg in 75 chips.
+Verified 1161 excised sites across 29 tiles, matching geometry and next strike after save.

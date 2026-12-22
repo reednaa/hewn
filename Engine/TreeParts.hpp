@@ -257,12 +257,17 @@ struct Plane {
 // along that limb, even when their tips or leaves reach back across the plane.
 // Build both results first so an invalid cut never consumes either mesh.
 template<class Sever>
-inline bool splitWith(Mesh& source,Cut request,Mesh& distal,Sever sever){
+inline bool splitWith(Mesh& source,Cut request,Mesh& distal,Sever sever,const WoodSplit* split=nullptr){
     if(&source==&distal||!distal.v.empty()||!distal.limbs.empty()||!distal.grids.empty()||!valid(source))return false;
     Cut cut=cutAt(source,request.limb,request.along);
     if(!request.valid()||!cut.valid()||!finite(request.p)||simd_length_squared(request.p-cut.p)>1.e-8f)return false;
     const int picked=cut.limb;
     const float t=cut.along;
+    const WoodGrid* grain=nullptr;
+    if(split){
+        for(auto& g:source.grids)if(g.uid==source.limbs[picked].uid)grain=&g;
+        if(!grain||int(split->height.size())!=grain->layer()||!t)return false;
+    }
     std::vector<uint8_t> moves(source.limbs.size());
     std::vector<int> remap(source.limbs.size(),-1);
     Mesh low,high;
@@ -271,6 +276,12 @@ inline bool splitWith(Mesh& source,Cut request,Mesh& distal,Sever sever){
     for(int i=0;i<int(source.limbs.size());i++){
         auto& l=source.limbs[i];
         moves[i]=l.parent==picked?(t==0||l.attach>t):(l.parent>=0&&moves[l.parent]);
+        // A shoot rooted in a protruding fibre follows that fibre even
+        // when the reference section would put it on the other piece.
+        if(grain&&l.parent==picked){
+            int id=grain->at(l.a);
+            if(grain->solid(id))moves[i]=grain->iy(id)>=split->height[id%grain->layer()];
+        }
         if(moves[i])count+=l.count;
     }
     low.v.reserve(source.v.size()-count+256);
@@ -326,8 +337,14 @@ inline bool splitWith(Mesh& source,Cut request,Mesh& distal,Sever sever){
         if(k<0||size_t(k)>g.state.size()||g.bonds.size()!=g.state.size())return false;
         auto& bottom=low.grids.emplace_back(g);
         auto& top=high.grids.emplace_back(g);
-        bottom.mask(0,row);
-        top.mask(row,g.ny);
+        if(split){
+            if(split->row!=row)return false;
+            split->retain(bottom,false);
+            split->retain(top,true);
+        }else{
+            bottom.mask(0,row);
+            top.mask(row,g.ny);
+        }
     }
     if(!valid(low)||!valid(high))return false;
     source=std::move(low);

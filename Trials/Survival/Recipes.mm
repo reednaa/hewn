@@ -16,9 +16,9 @@ int main(){@autoreleasepool{
     post.at=Y*.295f;
     Step arm{Op::Hinge,{Item::Stick,.68f}};
     arm.at=post.at+X*.22f;arm.angles.z=sw::pi*.5f;
-    Design gate{"examples.latch","Pivoting crossbar","A low swinging bar on a single post","Subw","Camp","",1,{include,post,arm}};
+    Design gate{"examples.latch","Pivoting crossbar","A low swinging bar on a single post","Hewn","Camp","",1,{include,post,arm}};
     local.entries.emplace(gate.key(),gate);
-    auto file="Output/Field/Camp.subwrecipes";
+    auto file="Output/Field/Camp.hewnrecipes";
     auto package=local.subset({gate.key()});
     files::write(file,package);
     auto fresh=files::read(file);
