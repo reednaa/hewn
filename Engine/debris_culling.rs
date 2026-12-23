@@ -5,9 +5,9 @@ use crate::metal::{Buffer, CommandsRef, Compute, DeviceRef, Draw, EncoderRef, Ke
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct View { eye: V3, x: V4, y: V4, z: V4, offset: f32, pad: [f32; 3] }
+struct View { eye: V3, x: V4, y: V4, z: V4, offset: f32, meadow: f32, pad: [f32; 2] }
 impl From<&Frustum> for View {
-    fn from(f: &Frustum) -> View { View { eye: f.eye, x: f.x, y: f.y, z: f.z, offset: f.offset, pad: [0.; 3] } }
+    fn from(f: &Frustum) -> View { View { eye: f.eye, x: f.x, y: f.y, z: f.z, offset: f.offset, meadow: f.meadow, pad: [0.; 2] } }
 }
 const ARGUMENTS: usize = size_of::<MTLDrawIndexedPrimitivesIndirectArguments>();
 const _: () = assert!(ARGUMENTS == 20 && size_of::<View>() == 80 && DebrisCulling::SPAN < 65536);

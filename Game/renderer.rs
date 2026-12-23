@@ -114,6 +114,12 @@ impl TreeBuffers {
     }
 }
 
+/// `cutout` in World.metal.
+fn cutout(v: &Vertex) -> bool {
+    let m = v.attrs & 255;
+    m == WOUND || ((m == LEAF || m == FALLEN) && v.normal >> 24 & 127 != 0)
+}
+
 /// Every tree one pass draws, and in which form.
 struct Stand {
     /// Spans in the order of the forest, then from the eye outwards.
@@ -175,11 +181,14 @@ struct Pipelines {
     ms_ground: Option<Pipeline>, ms_marker: Option<Pipeline>, ms_meadow: Option<Pipeline>, ms_grove: Option<Trees>,
 }
 /// Reduced wood, wood that shares its pixels with another form, and leaves.
-struct Trees { solid: Pipeline, veiled: Pipeline, leaves: Pipeline }
+struct Trees { solid: Pipeline, veiled: Pipeline, leaves: Pipeline, scattered: Pipeline, scattered_leaves: Pipeline }
 impl Trees {
     fn new(device: &DeviceRef, shaders: &Library, samples: usize) -> Res<Trees> {
-        let make = |fragment| pipeline(device, shaders, "grove", Some(fragment), PipelineOptions { samples, ..LIT });
-        Ok(Trees { solid: make("surface")?, veiled: make("veiledSurface")?, leaves: make("veiledLeaves")? })
+        let make = |vertex, fragment| pipeline(device, shaders, vertex, Some(fragment), PipelineOptions { samples, ..LIT });
+        Ok(Trees {
+            solid: make("grove", "surface")?, veiled: make("grove", "veiledSurface")?, leaves: make("grove", "veiledLeaves")?,
+            scattered: make("scattered", "veiledSurface")?, scattered_leaves: make("scattered", "veiledLeaves")?,
+        })
     }
 }
 
@@ -238,6 +247,11 @@ pub struct Renderer {
     /// The form of every tree for the eye of this frame, its distance, and
     /// whether the moving stream draws it instead.
     forms: Vec<(Detail, f32, bool)>,
+    /// How far this view resolves compared with 60 degrees over 1440 lines,
+    /// and the eye it is for.
+    reach: f32, eye: V3,
+    /// Which clusters of `pickups` have leaves to cut out.
+    leafy: Vec<bool>,
     last_structure: i32,
     last_stone: i32,
     grass_batches: Batches,
@@ -437,7 +451,7 @@ impl Renderer {
             shadow_dirty: true, fixed_dirty: true, culling: true, last_sun: V3::ZERO,
             flowers:None, marker_count: 0, space: false, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
             litter: Geometry::default(), fragments: Geometry::default(), pickups: Geometry::default(), structures: Geometry::default(),
-            baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), downwood: TreeBuffers::default(), grove: Grove::default(), reduced: true, waits: false, forms: Vec::new(),
+            baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), downwood: TreeBuffers::default(), grove: Grove::default(), reduced: true, waits: false, forms: Vec::new(), reach: 1., eye: V3::ZERO, leafy: Vec::new(),
             last_structure: -1, last_stone: -1, grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
             debris, active, stem_slot: Vec::new(), water: ReflectionWindow::default(), look: 1, inspect: 0,
             stems: None, retained: None, last_grass: -1, stem_count: 0,
@@ -717,7 +731,12 @@ impl Renderer {
             fixed = true;
             Ok(())
         };
-        refresh(&mut self.pickups, &w.survival.mesh, w.survival.revision, w.terrain.is_some())?;
+        if self.pickups.revision != w.survival.revision {
+            refresh(&mut self.pickups, &w.survival.mesh, w.survival.revision, w.terrain.is_some())?;
+            // SAFETY: the stream was written above and is only read from here on.
+            let v = self.pickups.vertices.as_ref().map_or(&[][..], |b| unsafe { b.slice::<Vertex>(self.pickups.count as usize) });
+            self.leafy = self.pickups.batches.groups.iter().map(|g| v[g.start as usize..(g.start + g.count) as usize].iter().any(cutout)).collect();
+        }
         refresh(&mut self.baskets, &w.storage.mesh, w.storage.revision, false)?;
         refresh(&mut self.wounds, &w.forest.wounds, w.forest.revision, false)?;
         refresh(&mut self.structures, &w.housing.solids, w.housing.revision, false)?;
@@ -769,7 +788,7 @@ impl Renderer {
             self.terrain.draw(e, view);
             self.objects.draw(e, view);
             self.draw_trees(e, trees, if opaque { Tissue::Wood } else { Tissue::All }, ms);
-            self.pickups.draw(e, view);
+            if opaque { self.draw_pickups(e, view, ms, false); } else { self.pickups.draw(e, view); }
             self.structures.draw(e, None);
             self.baskets.draw(e, None);
         }
@@ -828,9 +847,9 @@ impl Renderer {
     }
     /// Choose the form of every tree for this eye.
     fn choose(&mut self, w: &World, u: &Uniforms) {
-        // The bands are set for 60 degrees over 1440 lines.
         let reach = clamp(u.top.w * u.screen.y / (1.732 * 1440.), 0.75, 1.6);
         let eye = u.eye.xyz();
+        (self.reach, self.eye) = (reach, eye);
         self.forms.clear();
         self.forms.extend(w.forest.spans.iter().enumerate().map(|(i, s)| {
             let d = self.grove.extent(i).map_or(0., |b| distance(eye, vclamp(eye, b.lo, b.hi)));
@@ -885,6 +904,29 @@ impl Renderer {
             e.setRenderPipelineState(&ps.solid);
             pieces(0);
         }
+        self.bind(e, ms, leaves);
+    }
+    /// What lies loose on the ground, up to where it is too small to see.
+    fn draw_pickups(&self, e: &EncoderRef, view: Option<&Frustum>, ms: bool, leaves: bool) {
+        let groups = &self.pickups.batches.groups;
+        if groups.is_empty() || !self.reduced { self.pickups.draw(e, view); return; }
+        e.vertex_buffer(self.pickups.vertices.as_ref(), 0, 0);
+        let range = FORAGE * self.reach;
+        let mut fading = Vec::new();
+        for (g, _) in groups.iter().zip(&self.leafy).filter(|(g, leafy)| (**leafy || !leaves) && view.is_none_or(|v| v.sees(&g.bounds))) {
+            let (lo, hi) = (g.bounds.lo - self.eye, g.bounds.hi - self.eye);
+            if length(vmax(vabs(lo), vabs(hi))) < range.x { e.triangles(g.start as usize, g.count as usize); }
+            else if length(vmax(vmax(lo, -hi), V3::ZERO)) < range.y { fading.push(g); }
+        }
+        if fading.is_empty() { return; }
+        let ps = if ms { self.ps.ms_grove.as_ref().expect("multisampled trees") } else { &self.ps.grove };
+        e.setRenderPipelineState(if leaves { &ps.scattered_leaves } else { &ps.scattered });
+        e.vertex_bytes(&range, 4);
+        for g in fading { e.triangles(g.start as usize, g.count as usize); }
+        self.bind(e, ms, leaves);
+    }
+    /// The ordinary pipeline of the opaque pass or of its cut-out leaves.
+    fn bind(&self, e: &EncoderRef, ms: bool, leaves: bool) {
         e.setRenderPipelineState(match (ms, leaves) {
             (true, true) => self.ps.ms_pierced.as_ref().expect("multisampled leaves"), (false, true) => &self.ps.pierced,
             (true, false) => self.ps.ms_surface.as_ref().expect("multisampled surface"), (false, false) => &self.ps.surface,
@@ -1134,7 +1176,7 @@ impl Renderer {
         if !self.space {
             self.draw_trees(e, trees, Tissue::Leaves, ms);
             self.wounds.draw(e, None);
-            self.pickups.draw(e, view);
+            self.draw_pickups(e, view, ms, true);
             self.structures.draw(e, None);
             self.baskets.draw(e, None);
             self.litter.draw(e, None);
@@ -1217,8 +1259,9 @@ impl Renderer {
         if self.culling && max(self.fragments.count, self.moving.count) >= 4 * DebrisCulling::SPAN as i32 {
             let (right, top) = (u.right.xyz() * u.right.w, u.top.xyz() * u.top.w);
             let flip = v3(1., -1., 1.);
-            let camera = Frustum::new(u.eye.xyz(), u.axis.xyz(), right, top);
-            let mirror = self.water.view(u.eye.xyz() * flip + Y * (2. * u.hydro.y), u.axis.xyz() * flip, right, top * flip);
+            let meadow = if valley { 32. } else { f32::INFINITY };
+            let camera = Frustum { meadow, ..Frustum::new(u.eye.xyz(), u.axis.xyz(), right, top) };
+            let mirror = Frustum { meadow, ..self.water.view(u.eye.xyz() * flip + Y * (2. * u.hydro.y), u.axis.xyz() * flip, right, top * flip) };
             let near = Frustum::sunlight(u.observer.xyz(), u.light_x.xyz() * 11., u.light_y.xyz() * 11.);
             if let Some(v) = &self.fragments.vertices {
                 self.debris.prepare(cmd, v, self.fragments.count as u32, self.fragments.revision, &camera, &mirror, None);

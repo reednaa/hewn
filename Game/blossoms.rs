@@ -15,6 +15,9 @@ pub struct BlossomPoint { pub p: V3, pub n: V3, pub tint: C }
 pub struct Blossoms { pub points: Vec<BlossomPoint>, pub heads: Vec<Head>, pub stems_by_anchor: Vec<i32>, pub first: i32 }
 impl Default for Blossoms { fn default() -> Self { Self::NONE } }
 impl Blossoms {
+    /// In the top byte of a petal's colour, which holds none. Such a petal is
+    /// drawn only as far as the grass around it, see `placed` in World.metal.
+    pub const ROOTED: u32 = 1 << 24;
     pub const NONE: Blossoms = Blossoms { points: Vec::new(), heads: Vec::new(), stems_by_anchor: Vec::new(), first: -1 };
     #[inline] pub fn find(&self, id: i32) -> Option<&Head> {
         if self.first < 0 || id < self.first { None } else { self.heads.get((id - self.first) as usize) }
@@ -62,7 +65,7 @@ impl Blossoms {
                 let q = [0, 1, 2].map(|k| shaping::inverse_point(&local, t[k].pos()));
                 for (v, d) in t.iter().zip(q) {
                     let n = shaping::normal(v);
-                    m.flowers.points.push(BlossomPoint { p: d, n: v3(dot(local.x, n), dot(local.y, n), dot(local.z, n)), tint: v.albedo });
+                    m.flowers.points.push(BlossomPoint { p: d, n: v3(dot(local.x, n), dot(local.y, n), dot(local.z, n)), tint: v.albedo & 0xffffff | Self::ROOTED });
                     r = max(r, length(d));
                 }
                 area += 0.5 * length(cross(q[1] - q[2], q[0] - q[2]));

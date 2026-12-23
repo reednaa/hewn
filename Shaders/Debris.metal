@@ -3,7 +3,7 @@
 constant uint debrisBlock=96;
 constant uint debrisThreads=512;
 struct ChipBounds { float3 center,radius; };
-struct ChipView { float3 eye; float4 x,y,z; float offset; };
+struct ChipView { float3 eye; float4 x,y,z; float offset,meadow; };
 struct ChipDraw { uint count,instances,first; int base; uint instance; };
 kernel void boundChips(device const Vertex* vertices [[buffer(0)]],
                        device ChipBounds* boxes [[buffer(1)]],
@@ -14,11 +14,12 @@ kernel void boundChips(device const Vertex* vertices [[buffer(0)]],
     uint first=block*debrisBlock;
     if(first>=range.y)return;
     float3 low=float3(INFINITY),high=-low;
-    bool displaced=false;
+    bool displaced=false,rooted=true;
     for(uint k=0;k<3;k++){
         uint index=min(first+lane+k*32,range.y-1);
         float3 p=vertices[index].p;
         uint attrs=vertices[index].attrs;
+        rooted&=(attrs&255)==Petal&&vertices[index].albedo>>24;
         displaced|=(!(vertices[index].normal>>31)&&(attrs>>16)!=0)||(attrs&255)==Wheel;
         low=min(low,p);
         high=max(high,p);
@@ -28,7 +29,9 @@ kernel void boundChips(device const Vertex* vertices [[buffer(0)]],
     if(simd_any(displaced)){low=float3(-1.e6);high=-low;}
     low=simd_min(low);
     high=simd_max(high);
-    if(lane==0)boxes[block]={(low+high)*.5f,(high-low)*.5f+.082f};
+    // A negative width marks a block of nothing but standing flowers.
+    rooted=simd_all(rooted);
+    if(lane==0)boxes[block]={(low+high)*.5f,((high-low)*.5f+.082f)*float3(rooted?-1.f:1.f,1.f,1.f)};
 }
 
 kernel void compactChips(device const ChipBounds* boxes [[buffer(0)]],
@@ -46,10 +49,11 @@ kernel void compactChips(device const ChipBounds* boxes [[buffer(0)]],
     if(start<count){
         constant auto& view=views[block.y];
         auto box=boxes[block.x];
-        float3 center=box.center-view.eye,r=box.radius;
+        float3 center=box.center-view.eye,r=abs(box.radius);
         float4 distance=view.x*center.x+view.y*center.y+view.z*center.z;
         float4 radius=abs(view.x)*r.x+abs(view.y)*r.y+abs(view.z)*r.z;
         visible=all(distance+radius>=-view.offset);
+        if(box.radius.x<0.f&&length(max(abs(center.xz)-r.xz,0.f))>view.meadow)visible=0;
     }
     uint offset=simd_prefix_exclusive_sum(visible);
     uint n=simd_sum(visible);

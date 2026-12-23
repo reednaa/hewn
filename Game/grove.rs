@@ -25,6 +25,9 @@ pub struct DistantTree<'a> { pub id: u64, pub stamp: i32, pub limbs: &'a [TreeLi
 /// lines. Finer or narrower views push them out.
 pub const MIDDLE: V2 = v2(19., 26.);
 pub const FAR: V2 = v2(46., 58.);
+/// Where what lies on the ground fades out. The longest stick is then about
+/// ten lines long.
+pub const FORAGE: V2 = v2(44., 56.);
 /// A reduced tree is drawn in pieces of this many vertices, so that one
 /// instanced call can draw any number of trees.
 pub const PIECE: usize = 96;

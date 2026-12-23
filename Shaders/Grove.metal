@@ -10,6 +10,16 @@ vertex Hit grove(uint vid [[vertex_id]],uint k [[instance_id]],device const Vert
     if(p.share<1.)h.attrs|=(p.share<0.?1u<<31:0u)|clamp(uint(round(abs(p.share)*127.)),1u,127u)<<24;
     return h;
 }
+// Small things on the ground, while they fade out between two distances.
+// Each triangle takes its share from its first corner.
+vertex Hit scattered(uint vid [[vertex_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],
+                     device const float2* support [[buffer(2)]],constant float2& range [[buffer(4)]]){
+    Hit h=placed(vid,v[vid],u,support);
+    float share=1.-smoothstep(range.x,range.y,length(v[vid-vid%3].p-u.eye.xyz));
+    if(share<=.004)h.position=float4(0,0,-1,1);
+    else if(share<1.)h.attrs|=clamp(uint(round(share*127.)),1u,127u)<<24;
+    return h;
+}
 vertex float4 groveLight(uint vid [[vertex_id]],uint k [[instance_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],
                          device const Piece* pieces [[buffer(4)]]){
     return float4(lightPos(v[pieces[k].first+vid].p,u),1);

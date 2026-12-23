@@ -151,6 +151,9 @@ Hit placed(uint vid,Vertex a,constant U& u,device const float2* support){
         float w=sin(p.x*.84+p.z*.37+t*1.51)+.48*sin(p.z*1.6+t*2.39+p.y);
         p.xz+=float2(.037,.019)*flex*w;
     }
+    // A flower goes down into the grass where that ends, about 32 m away.
+    // Butterflies have petals too, but those carry no mark.
+    if((a.attrs&255)==Petal&&a.albedo>>24&&u.hydro.x>0.)p.y-=1.3*smoothstep(25.,32.,length(p.xz-u.eye.xz));
     Hit h;
     h.rest=a.p;h.bary=float2(vid%3==0,vid%3==1);
     if(((a.attrs&255)==Leaf||(a.attrs&255)==Fallen)&&u.paint.y!=1.){
