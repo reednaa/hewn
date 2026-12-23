@@ -14,9 +14,31 @@ struct Barrier { face: usize, gates: Vec<Gate> }
 /// The obstructed faces. `slot` holds one more than the index of a barrier.
 #[derive(Clone, Default, Debug)]
 pub struct Barriers { n: i32, slot: Vec<u32>, faces: Vec<Barrier> }
+impl Barrier {
+    /// Whether the middle of a face lies between two corners.
+    #[inline] fn place(n: i32, face: usize, lo: V2, hi: V2) -> bool {
+        let (i, across) = ((face / 2) as i32, face % 2 == 1);
+        let half = if across { v2(0.5, 1.) } else { v2(1., 0.5) };
+        let p = (v2((i % n) as f32, (i / n) as f32) + half - n as f32 * 0.5) * WaterSystem::PITCH;
+        p.ge(lo).all() && p.le(hi).all()
+    }
+}
 impl Barriers {
     /// Nothing obstructed, on a grid of `n` by `n` cells.
     fn open(n: i32) -> Barriers { Barriers { n, slot: vec![0; 2 * (n * n) as usize], faces: Vec::new() } }
+    /// Forget what stands between two corners. The faces keep their places.
+    fn clear_near(&mut self, lo: V2, hi: V2) {
+        for b in &mut self.faces { if Barrier::place(self.n, b.face, lo, hi) { b.gates.clear(); } }
+    }
+    /// Forget every obstruction, at the cost of only the faces that had one.
+    fn clear(&mut self) {
+        for b in self.faces.drain(..) { self.slot[b.face] = 0; }
+    }
+    fn copy(&mut self, from: &Barriers) {
+        self.clear();
+        self.faces.extend_from_slice(&from.faces);
+        for (k, b) in self.faces.iter().enumerate() { self.slot[b.face] = k as u32 + 1; }
+    }
     /// A face sees a union of intervals. Separate sticks leave separate
     /// openings below and above them, even when they occupy one water cell.
     fn insert(&mut self, face: usize, mut g: Gate) {
@@ -36,7 +58,9 @@ impl Barriers {
     }
     /// Slice a solid triangle along each sub-face centreline. The projection
     /// spans only the actual cross-section, including diagonal members.
-    pub fn slice(&mut self, tri: [V3; 3], member: i32) {
+    pub fn slice(&mut self, tri: [V3; 3], member: i32) { self.slice_near(tri, member, V2::splat(f32::NEG_INFINITY), V2::splat(f32::INFINITY)); }
+    /// `slice` for the faces between two corners only.
+    fn slice_near(&mut self, tri: [V3; 3], member: i32, near: V2, far: V2) {
         let n = self.n;
         let half = n as f32 * WaterSystem::PITCH * 0.5;
         const LANES: i32 = WaterSystem::LANES;
@@ -66,10 +90,17 @@ impl Barriers {
                     }
                     if (h - l).abs() <= 0.00001 { continue; }
                     let id = if axis == 1 { j / LANES + n * k } else { k + n * (j / LANES) };
+                    if !Barrier::place(n, (2 * id + axis) as usize, near, far) { continue; }
                     self.insert((2 * id + axis) as usize, Gate { lane: (j % LANES) as u32, bottom: min(h, l), top: max(h, l), member });
                 }
             }
         }
+    }
+    /// Every face with something in it, for a comparison.
+    pub fn listing(&self) -> Vec<(usize, Vec<[f32; 2]>)> {
+        let mut out: Vec<_> = self.faces.iter().filter(|b| !b.gates.is_empty()).map(|b| (b.face, b.gates.iter().map(|g| [g.bottom, g.top]).collect())).collect();
+        out.sort_by_key(|b: &(usize, Vec<[f32; 2]>)| b.0);
+        out
     }
     /// Unobstructed share of a face between two levels.
     #[inline] pub fn opening(&self, face: usize, bottom: f32, top: f32) -> f32 {
@@ -169,13 +200,12 @@ impl Flow {
     const TILE: usize = 16;
     /// Tiles along one side. Their masks hold 128.
     #[inline] fn side(&self) -> usize { self.n.div_ceil(Self::TILE) }
-    fn tiles(&self, cells: &[WaterCell], rows: Range<usize>, spring: i32, steps: i32) -> Vec<u128> {
+    fn tiles(&self, cells: &[WaterCell], rows: Range<usize>, springs: impl Iterator<Item = i32>, steps: i32) -> Vec<u128> {
         let side = self.side();
         assert!(side <= 128);
         if crate::scheduler::config().reference || steps > 2 { return vec![u128::MAX; side]; }
         let mut active = vec![0u128; side];
-        if spring >= 0 {
-            let id = spring as usize;
+        for id in springs.map(|i| i as usize) {
             active[id / self.n / Self::TILE] |= 1u128 << (id % self.n / Self::TILE);
         }
         for z in rows.start.max(1)..rows.end {
@@ -309,6 +339,10 @@ pub struct WaterSystem {
     pub remainder: f64, pub initial: f64, pub incoming: f64, pub outgoing: f64,
     pub supply: f32,
     pub spring: i32, pub revision: i32,
+    /// Where a wide land gives water to its rivers, in cubic metres a second.
+    pub heads: Vec<(i32, f32)>,
+    /// Depth of each cell of a wide land before anything flowed.
+    pub(crate) still: Vec<f32>,
     /// Level and depth of each cell for the renderer.
     pub surface: Vec<V2>,
 }
@@ -316,7 +350,7 @@ impl Default for WaterSystem {
     fn default() -> Self {
         WaterSystem { extent: Extent::default(), cells: Vec::new(), flow: Flow::default(), route: Vec::new(), boundary: Vec::new(), wet: Vec::new(),
             rock: Barriers::default(), all: Barriers::default(), inspected: Vec::new(), projected: Vec::new(), mapped: 0,
-            structure: None, stone: None, remainder: 0., initial: 0., incoming: 0., outgoing: 0., supply: 0., spring: -1, revision: 0,
+            structure: None, stone: None, remainder: 0., initial: 0., incoming: 0., outgoing: 0., supply: 0., spring: -1, revision: 0, heads: Vec::new(), still: Vec::new(),
             surface: Vec::new() }
     }
 }
@@ -381,6 +415,16 @@ impl WaterSystem {
             if g.flow > 0. && h > 0. && depth > 0.25 && score > high { self.spring = i; high = score; }
         }
         if self.spring < 0 { self.spring = source; }
+        if let Some(shed) = &g.shed {
+            // Every river rises at its head and gains what seeps in on its way.
+            self.spring = -1;
+            self.still = self.cells.iter().map(|c| c.depth as f32).collect();
+            for (p, flow) in shed.sources() {
+                let i = self.id(p);
+                if i < 0 { continue; }
+                match self.heads.iter_mut().find(|h| h.0 == i) { Some(h) => h.1 += flow, None => self.heads.push((i, flow)) }
+            }
+        }
         self.initial = self.volume();
         self.supply = g.flow;
         self.refresh();
@@ -402,10 +446,53 @@ impl WaterSystem {
             if c.depth > 0. || c.qx != 0. || c.qz != 0. || self.boundary[i as usize] || self.spring == i { self.activate(i); }
             self.show(i);
         }
+        for k in 0..self.heads.len() { self.activate(self.heads[k].0); }
         self.revision += 1;
     }
     pub fn barriers(w: &mut World) {
-        let World { water, rock_index: grid, props, housing, rock_revision, .. } = w;
+        let World { water, rock_index: grid, props, housing, rock_revision, rock_changes, .. } = w;
+        let mut changes = std::mem::take(rock_changes);
+        let project = |water: &mut WaterSystem, slot: usize| for &k in &grid.bins[slot] {
+            let k = k as usize;
+            if props.v[k].attrs & 255 != STONE || std::mem::replace(&mut water.projected[k / 3], true) { continue; }
+            water.structure = None;
+            let shift = Y * grid.offset(&props.v[k]);
+            water.rock.slice([0, 1, 2].map(|j| props.v[k + j].pos() + shift), -1);
+        };
+        if !water.still.is_empty() && water.stone.is_some_and(|s| s != *rock_revision) {
+            // A wide land has far more wet cells than rocks. Look again only
+            // where the water has been.
+            water.stone = Some(*rock_revision);
+            water.structure = None;
+            // The same pebble may shift many times before anyone looks.
+            changes.sort_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)));
+            changes.dedup();
+            let known = !changes.is_empty() && changes.len() < 24 && changes.iter().all(|c| c.0.x.is_finite());
+            if known {
+                water.projected.clear();
+                water.projected.resize(props.v.len() / 3, false);
+                for slot in 0..grid.bins.len() { if water.inspected[slot] { for &k in &grid.bins[slot] { water.projected[k as usize / 3] = true; } } }
+                for &(lo, hi) in &changes {
+                    // A little more than was touched, so that whole faces are redone.
+                    let (lo, hi) = (lo - 2. * Self::PITCH, hi + 2. * Self::PITCH);
+                    water.rock.clear_near(lo, hi);
+                    let mut faces = Vec::new();
+                    grid.nearby(up(lo - Self::PITCH, 0.), up(hi + Self::PITCH, 0.), |k| faces.push(k as usize));
+                    faces.sort_unstable();
+                    faces.dedup();
+                    for k in faces {
+                        if props.v[k].attrs & 255 != STONE || !water.projected[k / 3] { continue; }
+                        let shift = Y * grid.offset(&props.v[k]);
+                        water.rock.slice_near([0, 1, 2].map(|j| props.v[k + j].pos() + shift), -1, lo, hi);
+                    }
+                }
+            } else {
+            water.rock.clear();
+            water.projected.clear();
+            water.projected.resize(props.v.len() / 3, false);
+            for slot in 0..grid.bins.len() { if water.inspected[slot] { project(water, slot); } }
+            }
+        }
         if water.stone != Some(*rock_revision) {
             water.stone = Some(*rock_revision);
             water.structure = None;
@@ -418,24 +505,19 @@ impl WaterSystem {
         }
         // A face reaches half a metre ahead. Project each rock triangle
         // once when the advancing front first comes within that distance.
-        for &i in &water.route[water.mapped..] {
+        for k in water.mapped..water.route.len() {
+            let i = water.route[k];
             let (lo, hi) = (water.position(i) - Self::PITCH, water.position(i) + Self::PITCH);
             for z in grid.cells(lo.y, hi.y) { for x in grid.cells(lo.x, hi.x) {
                 let slot = ContactIndex::slot(x, z);
                 if std::mem::replace(&mut water.inspected[slot], true) { continue; }
-                for &k in &grid.bins[slot] {
-                    let k = k as usize;
-                    if props.v[k].attrs & 255 != STONE || std::mem::replace(&mut water.projected[k / 3], true) { continue; }
-                    water.structure = None;
-                    let shift = Y * grid.offset(&props.v[k]);
-                    water.rock.slice([0, 1, 2].map(|j| props.v[k + j].pos() + shift), -1);
-                }
+                project(water, slot);
             } }
         }
         water.mapped = water.route.len();
         if water.structure == Some(housing.revision) { return; }
         water.structure = Some(housing.revision);
-        water.all.clone_from(&water.rock);
+        water.all.copy(&water.rock);
         for m in &housing.members {
             let member = if m.house < 0 { m.slot } else { -1 };
             for t in housing.solids.v[m.first as usize..m.end as usize].chunks_exact(3).filter(|t| t[0].attrs & 255 != LEAF) {
@@ -479,9 +561,9 @@ impl WaterSystem {
     fn run(&mut self, dt: f32, steps: i32) {
         let n = self.n() as usize;
         let _water = crate::profile::Phase::Water.begin();
-        let rows = if self.spring < 0 { self.flow.moving_rows(&self.cells, steps as usize) } else { 0..n + 1 };
+        let rows = if self.spring < 0 && self.heads.is_empty() { self.flow.moving_rows(&self.cells, steps as usize) } else { 0..n + 1 };
         if rows.is_empty() { return; }
-        let tiles = self.flow.tiles(&self.cells, rows.clone(), self.spring, steps);
+        let tiles = self.flow.tiles(&self.cells, rows.clone(), (self.spring >= 0).then_some(self.spring).into_iter().chain(self.heads.iter().map(|h| h.0)), steps);
         let area = Self::AREA as f64;
         let WaterSystem { cells, flow, route, boundary, wet, all, surface, .. } = self;
         // Include the incoming discharge on the north face of the first row.
@@ -494,6 +576,11 @@ impl WaterSystem {
                 let add = self.supply as f64 * dt as f64;
                 self.incoming += add;
                 flow.depth[Flow::place(n, self.spring as usize)] += add / area;
+            }
+            for &(i, supply) in &self.heads {
+                let add = supply as f64 * dt as f64;
+                self.incoming += add;
+                flow.depth[Flow::place(n, i as usize)] += add / area;
             }
             for i in (0..n).chain(n * (n - 1)..n * n).chain((1..n - 1).flat_map(|z| [z * n, z * n + n - 1])) {
                 if !boundary[i] { continue; }

@@ -165,6 +165,18 @@ impl StoneDamage {
         }
         self.revision += 1;
     }
+    /// Take the exposed surfaces off the end of the mesh, so that more rock
+    /// can be added after the original faces. Returns where it begins.
+    pub(crate) fn open_end(&mut self, m: &mut Mesh) -> usize {
+        if !self.rocks.is_empty() { m.v.truncate(self.base_size); }
+        m.v.len()
+    }
+    /// Put them back after the added rock.
+    pub(crate) fn close_end(&mut self, m: &mut Mesh) {
+        if self.rocks.is_empty() { self.base_size = 0; return; }
+        self.base_size = m.v.len();
+        self.publish(m);
+    }
     /// Reconstruct everything from the persistent state of the rocks.
     pub fn restore<W: StoneWorld + ?Sized>(w: &mut W) -> bool {
         let scene = w.scene();

@@ -12,7 +12,7 @@ impl WorldSpec {
     /// The first world with biomes. Ask for it with `--world-revision 3`.
     pub const WOODS: i32 = 3;
     /// The newest generator this build can grow or reopen.
-    pub const NEWEST: i32 = Self::WOODS;
+    pub const NEWEST: i32 = Self::WIDE;
     /// A kilometre of land with rivers that have carved their own valleys.
     pub const WIDE: i32 = 4;
     /// Metres along one side of a square of terrain.

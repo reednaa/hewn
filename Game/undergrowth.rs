@@ -7,7 +7,7 @@ use crate::error::Res;
 use crate::growth::{plant, roots};
 use crate::hauling::Surroundings;
 use crate::understory::{tuft_stems, wildflower};
-use crate::valley::{clear, fall, gather, scatter, Site};
+use crate::valley::{fall, gather, scatter, Area, Site};
 use crate::woodland;
 use crate::work_ranges::work_each;
 use crate::world::*;
@@ -57,11 +57,15 @@ fn grow(m: &mut Mesh, species: Species, r: &mut RNG, base: V3, height: f32, tint
     }
 }
 
+/// Height for a new root. A wide land grows while it is lived in, so it goes
+/// by the untouched ground.
+fn soil(w: &World, g: &WorldGenerator, p: V2) -> f32 { if g.shed.is_some() { g.height(p) } else { w.ground(p.x, p.y) } }
+
 /// Plant the standing trees, the stumps and the bushes.
-pub fn plants(w: &mut World, g: &WorldGenerator, e: &Ecology, stems: &[Sprout]) {
+pub fn plants(w: &mut World, g: &WorldGenerator, stems: &[Sprout], bushes: &[Sprout]) {
     let first = w.forest.trees.len();
     let stands: Vec<_> = stems.iter().map(|t| {
-        let base = up(t.p, w.ground(t.p.x, t.p.y) - 0.034);
+        let base = up(t.p, soil(w, g, t.p) - 0.034);
         w.forest.trees.push(Tree { base, height: if fallen(t) { 0.4 } else { t.height }, ..Default::default() });
         g.field(t.p * 0.038, 83)
     }).collect();
@@ -84,10 +88,9 @@ pub fn plants(w: &mut World, g: &WorldGenerator, e: &Ecology, stems: &[Sprout]) 
         }
         tree.radius = m.limbs[0].r0;
     });
-    let bushes = e.bushes(stems);
     let begin = w.forest.trees.len();
-    for b in &bushes {
-        let base = up(b.p, w.ground(b.p.x, b.p.y) - 0.02);
+    for b in bushes {
+        let base = up(b.p, soil(w, g, b.p) - 0.02);
         w.forest.trees.push(Tree { base, height: b.height, ..Default::default() });
     }
     work_each(&mut w.forest.trees[begin..], |i, tree| {
@@ -106,7 +109,8 @@ pub fn plants(w: &mut World, g: &WorldGenerator, e: &Ecology, stems: &[Sprout]) 
 }
 /// Lay the trunks that came down beside their stumps. One that finds no
 /// ground to rest on has long since rolled away or rotted.
-pub fn trunks(w: &mut World, g: &WorldGenerator, stems: &[Sprout]) {
+pub(crate) fn trunks(w: &mut World, area: &Area, stems: &[Sprout]) {
+    let g = area.g;
     for t in stems.iter().filter(|t| fallen(t)) {
         let mut r = RNG::new(hash32(t.seed ^ 0xfa11));
         let id = specimen_id(g.seed ^ TRUNKS, t.key as u32);
@@ -118,7 +122,7 @@ pub fn trunks(w: &mut World, g: &WorldGenerator, stems: &[Sprout]) {
             // The whole length needs room, not only the middle.
             let free = (0..=6).all(|i| {
                 let q = p + direction.xz() * (height * (i as f32 / 6. - 0.5));
-                w.bed.extent.inside(q, 0.) && w.trunks.iter().all(|s| distance_squared(s.p, t.p) < 0.0001 || distance(s.p, q) > s.radius + 0.3)
+                w.bed.extent.inside(q, 0.) && area.free(q) && area.plot.as_ref().map_or(&w.trunks, |n| &n.trunks).iter().all(|s| distance_squared(s.p, t.p) < 0.0001 || distance(s.p, q) > s.radius + 0.3)
             });
             if !free { continue; }
             let mut shape = Mesh { decay: rot(t), ..Default::default() };
@@ -155,10 +159,11 @@ fn shed(id: u64, slot: i32, species: Species, decay: u8) -> ArtifactRef {
 }
 
 /// Everything a hand can pick up: shed wood, stone, flax, reeds and brambles.
-pub fn finds(w: &mut World, g: &WorldGenerator, e: &Ecology) {
+pub(crate) fn finds(w: &mut World, area: &Area, e: &Ecology) {
+    let g = area.g;
     let surroundings = Surroundings::new(w);
-    let nodes = gather(g, 82, 4, |Site { mut r, p, h, dry, key }, row| {
-        if dry < 0.045 || !clear(&w.trunks, p, 0.30) || w.stone_contact.height(&surroundings, p, h) > h + 0.01 { return; }
+    let nodes = gather(area, 82, 4, |Site { mut r, p, h, dry, key }, row| {
+        if dry < 0.045 || !area.clear(&w.trunks, p, 0.30) || area.stony(&w.stone_contact, &surroundings, p, h) { return; }
         let s = e.site(p);
         let biome = e.biome(p, &s);
         let stratum = g.stratum(p, h);
@@ -213,9 +218,10 @@ pub fn finds(w: &mut World, g: &WorldGenerator, e: &Ecology) {
 
 /// Grass, sedge, heather and ferns. They share the roots, bends and cuts of
 /// the meadow, so all of them can be trodden on and mown.
-pub fn carpet(w: &mut World, g: &WorldGenerator, e: &Ecology) {
+pub(crate) fn carpet(w: &mut World, area: &Area, e: &Ecology) {
+    let g = area.g;
     let surroundings = Surroundings::new(w);
-    let field = gather(g, 415, 6, |Site { mut r, p, h, dry, .. }, row| {
+    let field = gather(area, 415, 6, |Site { mut r, p, h, dry, .. }, row| {
         if dry < 0.06 || h > 30. { return; }
         let (patch, green) = (g.field(p * 0.32, 42), g.field(p * 0.052, 7));
         let s = e.quick(p);
@@ -232,7 +238,7 @@ pub fn carpet(w: &mut World, g: &WorldGenerator, e: &Ecology) {
             Biome::Crag => (0.13, r.range(0.07, 0.17), 0x748145, 0xb8ae62),
             Biome::Shore => (0.09, r.range(0.14, 0.36), 0x8f9a55, 0xd6cc86),
         };
-        if !r.chance(share * (0.38 + 0.8 * patch)) || w.stone_contact.height(&surroundings, p, h) > h + 0.01 { return; }
+        if !r.chance(share * (0.38 + 0.8 * patch)) || area.stony(&w.stone_contact, &surroundings, p, h) { return; }
         // Ferns fill the shade in drifts.
         let fern = matches!(s, Biome::Oakwood | Biome::Firwood | Biome::Carr | Biome::Birchwood) && g.field(p * 0.11, 57) > 0.60 && r.chance(0.5);
         if fern {
@@ -253,9 +259,11 @@ pub fn carpet(w: &mut World, g: &WorldGenerator, e: &Ecology) {
     });
     w.meadow.plant_field(&mut w.bed, field);
 }
-pub fn flowers(w: &mut World, g: &WorldGenerator, e: &Ecology) -> Res {
-    scatter(g, 102, 7, |Site { mut r, p, h, dry, .. }| {
-        if dry < 0.22 || w.stone_contact.height(w, p, h) > h { return Ok(()); }
+pub(crate) fn flowers(w: &mut World, area: &Area, e: &Ecology) -> Res {
+    let g = area.g;
+    scatter(area, 102, 7, |Site { mut r, p, h, dry, .. }| {
+        let stony = match &area.plot { Some(_) => area.stony(&w.stone_contact, &Surroundings::new(w), p, h), None => w.stone_contact.height(w, p, h) > h };
+        if dry < 0.22 || stony { return Ok(()); }
         let share = match e.quick(p) { Biome::Meadow => 0.62, Biome::Birchwood => 0.24, Biome::Oakwood => 0.10, Biome::Heath => 0.12, Biome::Carr => 0.12, Biome::Crag => 0.03, _ => 0. };
         if !r.chance(share * (0.25 + 1.5 * g.field(p * 0.14, 19))) { return Ok(()); }
         let kind = r.pick(4);

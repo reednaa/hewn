@@ -85,12 +85,16 @@ pub struct World {
     pub anchor_cells: Vec<i32>,
     pub anchor_stone: Vec<bool>,
     pub trunks: Vec<Support>,
+    /// The parts of a wide land that have grown so far.
+    pub plots: crate::plots::Plots,
     /// Rendering mask is kept apart from the physics supports. Covering
     /// plants with a floor cannot create loose fibre or destroy soil.
     pub support_revision: i32,
     pub covered: Vec<i32>,
     pub aim: AimCache,
     pub rock_revision: i32,
+    /// Where rock changed since the water last looked at it.
+    pub(crate) rock_changes: Vec<(V2, V2)>,
     pub moving: Mesh,
     pub(crate) deferred_heads: Option<usize>,
     pub style: BedStyle,
@@ -164,8 +168,8 @@ impl World {
             survival: Survival::default(), housing: Housing::default(), home: Home::default(), industry: Industry::default(), storage: Storage::default(),
             arm: Forearm::default(), sitter: None, body: anatomy::Human::default(), figures: Vec::new(), actions: Actions::default(), ordnance: Default::default(), room: None, drill: None, notebook: work::Notebook::default(), book_clock: 0., limbing: None, breaking: None, carving: Default::default(),
             structure_revision: 0, built: RefCell::default(), built_stamp: Cell::new(None), frame_hit: WoodImpact::default(), support_mask: Vec::new(),
-            anchor_cells: Vec::new(), anchor_stone: Vec::new(), trunks: Vec::new(), support_revision: -1, covered: Vec::new(), aim: AimCache::default(),
-            rock_revision: 0, deferred_heads:None, moving: Mesh::default(), style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),
+            anchor_cells: Vec::new(), anchor_stone: Vec::new(), trunks: Vec::new(), plots: Default::default(), support_revision: -1, covered: Vec::new(), aim: AimCache::default(),
+            rock_revision: 0, rock_changes: Vec::new(), deferred_heads:None, moving: Mesh::default(), style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),
         }
     }
     /// The eye of the picture. The view around a body stays inside its room.
@@ -250,14 +254,23 @@ impl World {
         for k in 0..self.anchor_cells.len() {
             if !self.anchor_stone[k] { continue; }
             let shift = self.bed.cells[self.anchor_cells[k] as usize].offset();
-            if self.base.terrain.is_some() && shift != self.rock_index.shifts[k] { self.rock_revision += 1; }
+            if self.base.terrain.is_some() && shift != self.rock_index.shifts[k] {
+                self.rock_revision += 1;
+                let site = self.bed.cells[self.anchor_cells[k] as usize].site;
+                if self.plots.used() { self.rock_changes.push((site - Self::BOULDER, site + Self::BOULDER)); }
+            }
             self.rock_index.shifts[k] = shift;
             lift = max(lift, shift);
         }
         self.stone_contact.max_lift(lift);
     }
-    pub fn index_rocks(&mut self) {
+    /// No rock reaches further than this from where it is anchored.
+    const BOULDER: f32 = 5.;
+    pub fn index_rocks(&mut self) { self.index_rocks_near(V2::splat(f32::NEG_INFINITY), V2::splat(f32::INFINITY)); }
+    /// Index all rock again after a change between two corners.
+    pub fn index_rocks_near(&mut self, low: V2, high: V2) {
         self.rock_revision += 1;
+        if self.plots.used() { self.rock_changes.push((low, high)); }
         self.rock_index.build(&self.props, 0, true);
         self.stone_contact.build(&self.props);
         self.sync_anchors();
@@ -273,7 +286,7 @@ impl World {
                 "released_mg":effect.milligrams,"cells":effect.atoms,"fragments":effect.fragments}));
         }
         if effect.changed() {
-            self.index_rocks();
+            self.index_rocks_near(effect.low - 0.1, effect.high + 0.1);
             let mut debris = std::mem::take(&mut self.forest.debris);
             debris.rock_changed(self, effect.low, effect.high);
             self.forest.debris = debris;
@@ -562,6 +575,7 @@ impl World {
     fn advance_frame(&mut self, eye: Eye, dt: f64, defer:bool, publish:bool) {
         let _simulation = crate::profile::Phase::Simulation.begin();
         self.guest_steps(dt,publish);
+        crate::plots::Plots::advance(self, eye);
         crate::aid::advance(self,eye,dt as f32);
         crate::logbook::weather(self, eye, dt as f32);
         crate::handcraft::Carving::advance(self, eye, dt as f32);

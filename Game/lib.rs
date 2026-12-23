@@ -34,6 +34,7 @@ pub mod cue;
 pub mod display;
 pub mod distant_ground;
 pub mod ecology;
+pub mod plots;
 pub mod undergrowth;
 pub mod nature;
 pub mod weathering;

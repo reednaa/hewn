@@ -56,10 +56,11 @@ impl SpawnResolver {
     }
     /// The tests are read-only. Spawn choice cannot create a clearing or
     /// change any plant, deposit or neighbouring specimen.
-    pub fn find(w: &World) -> Res<Eye> {
-        for ring in 0..115 {
+    pub fn find(w: &World) -> Res<Eye> { Self::near(w, V2::ZERO, 115) }
+    pub fn near(w: &World, centre: V2, reach: i32) -> Res<Eye> {
+        for ring in 0..reach {
             let mut best: Option<(f32, Eye)> = None;
-            let mut offer = |x: i32, z: i32| if let Some(c) = Self::consider(w, v2(x as f32, z as f32)) {
+            let mut offer = |x: i32, z: i32| if let Some(c) = Self::consider(w, centre + v2(x as f32, z as f32)) {
                 if best.is_none_or(|b| c.0 > b.0) { best = Some(c); }
             };
             for i in -ring..=ring {
@@ -73,6 +74,27 @@ impl SpawnResolver {
     }
 }
 
+/// The land that is being grown: a whole small world, or one plot of a wide
+/// one together with what its neighbours will hold. A plot therefore grows
+/// the same whichever of them exist already.
+pub(crate) struct Area<'a> { pub g: &'a WorldGenerator, pub plot: Option<crate::plots::Near> }
+impl std::ops::Deref for Area<'_> { type Target = WorldGenerator; fn deref(&self) -> &WorldGenerator { self.g } }
+impl<'a> Area<'a> {
+    pub fn whole(g: &'a WorldGenerator) -> Self { Area { g, plot: None } }
+    /// Whether a place is this far from every trunk.
+    pub fn clear(&self, trunks: &[Support], p: V2, margin: f32) -> bool {
+        clear(self.plot.as_ref().map_or(trunks, |n| &n.trunks), p, margin)
+    }
+    /// Whether a fallen trunk can lie over a place.
+    pub fn free(&self, p: V2) -> bool { self.plot.as_ref().is_none_or(|n| n.rocks.iter().all(|&(q, size)| distance(p, q) > size + 0.2)) }
+    /// Whether rock lies over the ground at a place.
+    pub fn stony(&self, stone: &StoneContact, surroundings: &Surroundings, p: V2, h: f32) -> bool {
+        match &self.plot {
+            Some(n) => n.rocks.iter().any(|&(q, size)| distance_squared(p, q) < sq(size)),
+            None => stone.height(surroundings, p, h) > h + 0.01,
+        }
+    }
+}
 /// One candidate of a jittered grid over the valley. `dry` is its height
 /// above the water level.
 pub(crate) struct Site { pub r: RNG, pub p: V2, pub h: f32, pub dry: f32, pub key: i32 }
@@ -85,22 +107,40 @@ fn site(g: &WorldGenerator, n: i32, stream: u32, key: i32) -> Site {
     let h = g.height(p);
     Site { r, p, h, dry: h - g.level(p), key }
 }
-pub(crate) fn scatter(g: &WorldGenerator, n: i32, kind: u32, mut visit: impl FnMut(Site) -> Res) -> Res {
-    let stream = g.stream(kind);
-    for key in 0..n * n { visit(site(g, n, stream, key))?; }
+/// Rows of a grid and the places in each. `n` is the count along 240 m.
+fn rows(area: &Area, n: i32) -> (i32, std::ops::Range<i32>, std::ops::Range<i32>) {
+    let Some(near) = &area.plot else { return (n, 0..n, 0..n) };
+    let across = area.extent().metres - 2;
+    let n = (n as f32 * across as f32 / 238.).round() as i32;
+    let at = |v: f32| ((v + across as f32 * 0.5) * n as f32 / across as f32).floor() as i32;
+    let range = |lo: f32| (at(lo) - 1).max(0)..(at(lo + crate::plots::SIDE as f32) + 2).min(n);
+    (n, range(near.low.y), range(near.low.x))
+}
+fn within(area: &Area, p: V2) -> bool { area.plot.as_ref().is_none_or(|n| n.holds(p)) }
+pub(crate) fn scatter(area: &Area, n: i32, kind: u32, mut visit: impl FnMut(Site) -> Res) -> Res {
+    let stream = area.stream(kind);
+    let (n, down, across) = rows(area, n);
+    for z in down { for x in across.clone() {
+        let s = site(area, n, stream, z * n + x);
+        if within(area, s.p) { visit(s)?; }
+    } }
     Ok(())
 }
 /// Rows can grow independently once rocks have been placed. Merge them in
 /// scatter order so resource and blade IDs are stable across worker counts.
-pub(crate) fn gather<T: Send>(g: &WorldGenerator, n: i32, kind: u32, visit: impl Fn(Site, &mut Vec<T>) + Sync) -> Vec<T> {
-    let stream = g.stream(kind);
-    let mut rows: Vec<_> = (0..n).map(|_| Vec::new()).collect();
-    work_each(&mut rows, |i, row| {
-        for j in 0..n { visit(site(g, n, stream, i as i32 * n + j), row); }
+pub(crate) fn gather<T: Send>(area: &Area, n: i32, kind: u32, visit: impl Fn(Site, &mut Vec<T>) + Sync) -> Vec<T> {
+    let stream = area.stream(kind);
+    let (n, down, across) = rows(area, n);
+    let mut out: Vec<_> = down.clone().map(|_| Vec::new()).collect();
+    work_each(&mut out, |i, row| {
+        for x in across.clone() {
+            let s = site(area, n, stream, (down.start + i as i32) * n + x);
+            if within(area, s.p) { visit(s, row); }
+        }
     });
-    let mut out = Vec::with_capacity(rows.iter().map(Vec::len).sum());
-    for mut row in rows { out.append(&mut row); }
-    out
+    let mut all = Vec::with_capacity(out.iter().map(Vec::len).sum());
+    for mut row in out { all.append(&mut row); }
+    all
 }
 pub(crate) fn clear(trunks: &[Support], p: V2, margin: f32) -> bool { trunks.iter().all(|t| distance_squared(p, t.p) >= sq(margin + t.radius)) }
 
@@ -118,26 +158,31 @@ pub fn valley(w: &mut World) -> Res {
     w.sun = unit(v3(-0.61, 0.49 + 0.41 * g.rain, 0.42 - 0.26 * g.warmth));
     // Extend the same field beyond the study area, so a ridge has the same
     // profile from both directions. This outer band is visual scenery.
+    let (half, step) = (g.extent().metres / 2, if g.shed.is_some() { 10 } else { 4 });
+    let reach = half + 240;
     let row = |z: i32| -> Vec<V3> {
-        (-90..=90).map(|i| { let p = v2((i * 4) as f32, z as f32); up(p, g.height(p)) }).collect()
+        (-reach / step..=reach / step).map(|i| { let p = v2((i * step) as f32, z as f32); up(p, g.height(p)) }).collect()
     };
-    let mut near = row(-360);
-    for z in (-360..360).step_by(4) {
-        let far = row(z + 4);
-        for (i, x) in (-360..360).step_by(4).enumerate() {
-            if (-120..120).contains(&x) && (-120..120).contains(&z) { continue; }
+    let reach = reach / step * step;
+    let mut near = row(-reach);
+    for z in (-reach..reach).step_by(step as usize) {
+        let far = row(z + step);
+        for (i, x) in (-reach..reach).step_by(step as usize).enumerate() {
+            if (-half..half).contains(&x) && (-half..half).contains(&z) { continue; }
             let a = near[i];
             w.land.quad(a, far[i], far[i + 1], near[i + 1], g.tint(a.xz(), a.y), HIGHLAND);
         }
         near = far;
     }
+    if g.shed.is_some() { return crate::plots::Plots::open(w, g); }
+    let area = &Area::whole(g);
     let woods = (revision >= WorldSpec::WOODS).then(|| Ecology::new(g));
     let stems = woods.as_ref().map_or(Vec::new(), Ecology::trees);
-    if let Some(e) = &woods { undergrowth::plants(w, g, e, &stems); }
+    if let Some(e) = &woods { undergrowth::plants(w, g, &stems, &e.bushes(&stems)); }
     // Assign tree IDs in scatter order, then grow the independent crowns.
     let first_tree = w.forest.trees.len();
     let mut crowns = Vec::new();
-    if woods.is_none() { scatter(g, 48, 2, |Site { mut r, p, h, dry, key }| {
+    if woods.is_none() { scatter(area, 48, 2, |Site { mut r, p, h, dry, key }| {
         let f = g.forest(p);
         if dry < 0.31 || h > 32. || !r.chance(0.013 + smooth(0.51, 0.87, f) * 0.47) { return Ok(()); }
         let tall = r.range(3.1, 8.6);
@@ -166,48 +211,13 @@ pub fn valley(w: &mut World) -> Res {
         plant(&mut tree.shape, revision, species, &mut r, tree.base, tree.height, tint, detail);
     }); }
     let stones = w.props.v.len();
-    scatter(g, 65, 3, |Site { mut r, p, h, dry, .. }| {
-        let strata = smooth(0.53, 1., g.stratum(p, h));
-        // Outcrops follow their bed of rock. Deep soil hides it.
-        let (share, scale) = match woods.as_ref().map(|e| e.quick(p)) {
-            None => (0.12 + 0.5 * strata, if h > 10. { 2.9 } else { 1. }),
-            Some(Biome::Crag) => (0.34 + 0.5 * strata, 2.6),
-            Some(Biome::Firwood) => (0.14 + 0.34 * strata, 1.8),
-            Some(Biome::Heath | Biome::Pinewood) => (0.06 + 0.34 * strata, 1.5),
-            Some(Biome::Shore) => (0.16, 0.9),
-            Some(Biome::Marsh | Biome::Meadow) => (0.012, 0.8),
-            Some(_) => (0.04 + 0.22 * strata, 1.1),
-        };
-        if !r.chance(share) { return Ok(()); }
-        let size = r.range(0.18, 0.8) * scale;
-        if !clear(&w.trunks, p, size) { return Ok(()); }
-        let base = up(p, h - 0.28 * size);
-        let c = mix_color(0x6d7173, 0xf2d8ad, r.f());
-        // The bedrock changes over hundreds of metres. Beds high in the
-        // section are harder than those by the river.
-        let kind = match (g.region, g.field(p * 0.011, 131) + 0.012 * h) {
-            (Region::Highlands | Region::Overlook, f) if f > 0.42 => Rock::Slate,
-            (Region::Estuary | Region::Islands, f) if f > 0.47 => Rock::Chalk,
-            (_, f) if f > 0.5 => Rock::Sandstone,
-            _ => Rock::Granite,
-        };
-        for _ in 0..1 + r.pick(4) {
-            let a = size * r.range(0.54, 1.09);
-            let q = base + up(r.disk() * size * 0.68, 0.);
-            let first = w.props.v.len();
-            let radius = v3(a, a * r.range(0.55, 1.59), a * 0.84);
-            let tint = shade(c, r.range(0.83, 1.08));
-            rock(&mut w.props, revision, kind, if dry < 1.5 { RIVER } else { WEATHERED }, &mut r, q, radius, tint);
-            w.place_anchor(first, q.xz())?;
-        }
-        Ok(())
-    })?;
+    rocks(w, area, woods.as_ref())?;
     let mut rocks: Vec<_> = w.props.v[stones..].chunks_mut(2048).collect();
     if revision == WorldSpec::FACETED { work_each(&mut rocks, |_, block| World::tint_stones(block, |p| w.bed.ground(p))); }
     w.forest.rebuild(false);
     w.index_rocks();
     let surroundings = Surroundings::new(w);
-    let nodes = if woods.is_some() { Vec::new() } else { gather(g, 59, 4, |Site { mut r, p, h, dry, key }, row| {
+    let nodes = if woods.is_some() { Vec::new() } else { gather(area, 59, 4, |Site { mut r, p, h, dry, key }, row| {
         if dry < 0.045 || !clear(&w.trunks, p, 0.41) || w.stone_contact.height(&surroundings, p, h) > h + 0.01 { return; }
         let (wet, f) = (g.moisture_at(p, h, dry), g.forest(p));
         let stratum = g.stratum(p, h);
@@ -237,11 +247,11 @@ pub fn valley(w: &mut World) -> Res {
     }) };
     w.survival.nodes.extend(nodes);
     if let Some(e) = &woods {
-        undergrowth::finds(w, g, e);
-        undergrowth::trunks(w, g, &stems);
+        undergrowth::finds(w, area, e);
+        undergrowth::trunks(w, area, &stems);
     }
     // Stormfall keeps its crown. A bare building pole should come from a cut.
-    if woods.is_none() { scatter(g, 23, 8, |Site { mut r, p, h, dry, key }| {
+    if woods.is_none() { scatter(area, 23, 8, |Site { mut r, p, h, dry, key }| {
         if dry < 0.15 || h > 22. || g.forest(p) < 0.58 || !r.chance(0.23) || !clear(&w.trunks, p, 1.85) { return Ok(()); }
         let id = specimen_id(g.seed ^ 0xda2a6721d857, key as u32);
         let direction = radial(r.f() * TAU);
@@ -257,12 +267,12 @@ pub fn valley(w: &mut World) -> Res {
     w.survival.remember();
     Survival::restore_world(w);
     if let Some(e) = &woods {
-        undergrowth::carpet(w, g, e);
-        undergrowth::flowers(w, g, e)?;
+        undergrowth::carpet(w, area, e);
+        undergrowth::flowers(w, area, e)?;
         return finish(w, g, revision);
     }
     let surroundings = Surroundings::new(w);
-    let field = gather(g, 415, 6, |Site { mut r, p, h, dry, .. }, row| {
+    let field = gather(area, 415, 6, |Site { mut r, p, h, dry, .. }, row| {
         if dry < 0.125 || h > 23. { return; }
         let (patch, green) = (g.field(p * 0.32, 42), g.field(p * 0.052, 7));
         if !r.chance(0.24 + 0.74 * patch) || w.stone_contact.height(&surroundings, p, h) > h + 0.01 { return; }
@@ -272,7 +282,7 @@ pub fn valley(w: &mut World) -> Res {
         row.extend(tuft_stems(&mut r, up(p, h), size, c, count));
     });
     w.meadow.plant_field(&mut w.bed, field);
-    scatter(g, 102, 7, |Site { mut r, p, h, dry, .. }| {
+    scatter(area, 102, 7, |Site { mut r, p, h, dry, .. }| {
         if dry < 0.22 || h > 17. || g.field(p * 0.14, 19) < 0.70 || w.stone_contact.height(w, p, h) > h { return Ok(()); }
         let kind = r.pick(4);
         let petals = [0xffa02b, 0xfff8ca, 0xd88ce7, 0xe55334][kind as usize];
@@ -287,6 +297,60 @@ pub fn valley(w: &mut World) -> Res {
     })?;
     finish(w, g, revision)
 }
+/// The size of the rocks at a place, if there are any.
+fn quarry(g: &WorldGenerator, woods: Option<&Ecology>, r: &mut RNG, p: V2, h: f32) -> Option<f32> {
+    let strata = smooth(0.53, 1., g.stratum(p, h));
+    // Outcrops follow their bed of rock. Deep soil hides it.
+    let (share, scale) = match woods.map(|e| e.quick(p)) {
+        None => (0.12 + 0.5 * strata, if h > 10. { 2.9 } else { 1. }),
+        Some(Biome::Crag) => (0.34 + 0.5 * strata, 2.6),
+        Some(Biome::Firwood) => (0.14 + 0.34 * strata, 1.8),
+        Some(Biome::Heath | Biome::Pinewood) => (0.06 + 0.34 * strata, 1.5),
+        Some(Biome::Shore) => (0.16, 0.9),
+        Some(Biome::Marsh | Biome::Meadow) => (0.012, 0.8),
+        Some(_) => (0.04 + 0.22 * strata, 1.1),
+    };
+    if !r.chance(share) { return None; }
+    let size = r.range(0.18, 0.8) * scale;
+    Some(size)
+}
+/// Where rock covers the ground near a plot, for things that need soil.
+pub(crate) fn boulders(area: &Area, e: &Ecology, w: &World) -> Vec<(V2, f32)> {
+    let mut out = Vec::new();
+    let _ = scatter(area, 65, 3, |Site { mut r, p, h, .. }| {
+        if let Some(size) = quarry(area, Some(e), &mut r, p, h) && area.clear(&w.trunks, p, size) { out.push((p, size * 1.25)); }
+        Ok(())
+    });
+    out
+}
+pub(crate) fn rocks(w: &mut World, area: &Area, woods: Option<&Ecology>) -> Res {
+    let g = area.g;
+    let revision = w.base.revision;
+    scatter(area, 65, 3, |Site { mut r, p, h, dry, .. }| {
+        let Some(size) = quarry(g, woods, &mut r, p, h) else { return Ok(()) };
+        if !area.clear(&w.trunks, p, size) { return Ok(()); }
+        let base = up(p, h - 0.28 * size);
+        let c = mix_color(0x6d7173, 0xf2d8ad, r.f());
+        // The bedrock changes over hundreds of metres. Beds high in the
+        // section are harder than those by the river.
+        let kind = match (g.region, g.field(p * 0.011, 131) + 0.012 * h) {
+            (Region::Highlands | Region::Overlook, f) if f > 0.42 => Rock::Slate,
+            (Region::Estuary | Region::Islands, f) if f > 0.47 => Rock::Chalk,
+            (_, f) if f > 0.5 => Rock::Sandstone,
+            _ => Rock::Granite,
+        };
+        for _ in 0..1 + r.pick(4) {
+            let a = size * r.range(0.54, 1.09);
+            let q = base + up(r.disk() * size * 0.68, 0.);
+            let first = w.props.v.len();
+            let radius = v3(a, a * r.range(0.55, 1.59), a * 0.84);
+            let tint = shade(c, r.range(0.83, 1.08));
+            rock(&mut w.props, revision, kind, if dry < 1.5 { RIVER } else { WEATHERED }, &mut r, q, radius, tint);
+            w.place_anchor(first, q.xz())?;
+        }
+        Ok(())
+    })
+}
 fn finish(w: &mut World, g: &WorldGenerator, revision: i32) -> Res {
     Blossoms::grow(w);
     if revision > WorldSpec::FACETED { bury_stones(w, g); }
@@ -299,10 +363,12 @@ fn finish(w: &mut World, g: &WorldGenerator, revision: i32) -> Res {
 /// Stones set in the soil: many in a gravel bed by the water, fewer in the
 /// gravel of the hills and a stray one in earth. They come after every other
 /// find, so the finds of an earlier save keep their places in the list.
-fn bury_stones(w: &mut World, g: &WorldGenerator) {
+pub(crate) fn buried(w: &World, area: &Area) -> Vec<Resource> {
+    let g = area.g;
     let surroundings = Surroundings::new(w);
+    let (trunks, stone, extent) = (&w.trunks, &w.stone_contact, w.bed.extent);
     let origin = specimen_id(g.seed ^ 0x51ab5c0e7f21, 91);
-    let mut nodes = gather(g, 300, 91, |Site { mut r, p, h, dry, key }, row| {
+    gather(area, 300, 91, |Site { mut r, p, h, dry, key }, row| {
         if dry < -0.35 || h > 26. { return; }
         let shore = 1. - smooth(0.4, 1.6, dry);
         let bed = g.skin(p, h, h - dry) == crate::matter::GRAVEL;
@@ -315,11 +381,14 @@ fn bury_stones(w: &mut World, g: &WorldGenerator) {
             let h = g.height(q);
             let size = 0.04 + 0.11 * sq(r.f()) * if bed { 1. } else { 0.7 };
             let (seed, rock) = (hash32(r.seed ^ i as u32), r.pick(2) as u32);
-            if !w.bed.extent.inside(q, 0.5) || !clear(&w.trunks, q, 0.12) || w.stone_contact.height(&surroundings, q, h) > h + 0.01 { continue; }
+            if !extent.inside(q, 0.5) || !area.clear(trunks, q, 0.12) || area.stony(stone, &surroundings, q, h) { continue; }
             let id = specimen_id(specimen_id(origin, key as u32), i as u32);
             row.push(Resource { p: up(q, h), seed, objects: vec![forage::field_stone(id, size, rock)], ..Default::default() });
         }
-    });
+    })
+}
+fn bury_stones(w: &mut World, g: &WorldGenerator) {
+    let mut nodes = buried(w, &Area::whole(g));
     // A valley of gravel keeps an even share of them, so that a save has room
     // for everything a player may add.
     const MOST: usize = 4500;

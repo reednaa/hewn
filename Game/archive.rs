@@ -111,6 +111,8 @@ pub struct Archive<'a> {
     pub generated: bool,
     /// Size of the world that the archive describes.
     pub land: Extent,
+    /// Whether that world grows in plots.
+    plots: bool,
     /// Version of the file being read, when older than this build.
     import: Option<i32>,
     library: FastMap<u64, Option<ArtifactRef>>,
@@ -961,18 +963,36 @@ impl<'a> Archive<'a> {
         let reach = if self.generated { REACH } else { 200. };
         const MOST: usize = 32768;
         let stones = if self.reading && self.generated && s.finds > 0 { nodes[s.finds..].to_vec() } else { Vec::new() };
-        let result = self.list(&mut nodes, MOST, |ar, r| {
+        let mut fresh = Vec::new();
+        if self.plots {
+            s.origin.resize(nodes.len(), -1);
+            if self.reading { fresh = std::mem::take(&mut nodes); s.origin.clear(); }
+        }
+        let mut native = 0;
+        let result = self.list(&mut nodes, if self.plots { 8 * MOST } else { MOST }, |ar, r| {
+            let mut at = Some(k);
+            if ar.plots {
+                let mut origin = s.origin.get(k).copied().unwrap_or(-1);
+                fields!(ar; origin);
+                if ar.reading {
+                    check(origin == -1 || origin == native && (native as usize) < fresh.len())?;
+                    if origin >= 0 { *r = std::mem::take(&mut fresh[origin as usize]); native += 1; }
+                    s.origin.push(origin);
+                }
+                // A fresh land holds nothing else, so its numbers are places.
+                at = if origin < 0 { None } else if ar.reading { Some(origin as usize) } else { at };
+            }
             fields!(ar; r.p, r.tool, r.seed, r.dropped, r.axis);
             let mut implicit = false;
             if ar.generated {
-                implicit = !ar.reading && s.untouched_node(k, r);
+                implicit = !ar.reading && at.is_some_and(|k| s.untouched_node(k, r));
                 fields!(ar; implicit, r.posed);
                 if r.posed {
                     check(r.dropped && !implicit)?;
                     fields!(ar; r.settled);
                 }
                 if implicit {
-                    check(s.untouched_node(k, r))?;
+                    check(at.is_some_and(|k| s.untouched_node(k, r)))?;
                     for obj in &r.objects { check(ar.held.insert(obj.id))?; }
                 }
             }
@@ -981,6 +1001,11 @@ impl<'a> Archive<'a> {
             check(r.objects.iter().all(|obj| obj.item == r.item()) && matches!(r.tool, Item::Count | Item::Pick))?;
             check(length(r.p) < reach && length(r.axis) < 1.01)
         });
+        if self.plots && self.reading && result.is_ok() {
+            // All of the land's own finds are named, even the empty places.
+            check(native as usize == fresh.len())?;
+            s.realign();
+        }
         // Entries are never removed, so a stone in the soil or its empty place
         // comes first after the finds. A save without one is from before they
         // existed. It gets them where a new world has them.
@@ -1148,7 +1173,25 @@ impl<'a> Archive<'a> {
         self.expect(0x464c4f57)?;
         fields!(self; f.remainder, f.initial, f.incoming, f.outgoing);
         check(f.initial >= 0. && f.incoming >= 0. && f.outgoing >= 0. && f.remainder.abs() < WaterSystem::TICK + 0.000001)?;
+        // Squares of a wide land where the water still stands as it was grown
+        // take one bit each.
+        const TILE: usize = 16;
+        let side = n.div_ceil(TILE);
+        let mut moved = Vec::new();
+        if !f.still.is_empty() {
+            moved = vec![0u8; (side * side).div_ceil(8)];
+            if !self.reading {
+                for (i, (c, &d)) in f.cells.iter().zip(&f.still).enumerate() {
+                    if c.depth == d as f64 && c.qx == 0. && c.qz == 0. { continue; }
+                    let t = i / n / TILE * side + i % n / TILE;
+                    moved[t / 8] |= 1 << (t % 8);
+                }
+            }
+            for m in &mut moved { fields!(self; *m); }
+        }
         for (i, c) in f.cells.iter_mut().enumerate() {
+            let t = i / n / TILE * side + i % n / TILE;
+            if !moved.is_empty() && moved[t / 8] >> (t % 8) & 1 == 0 { continue; }
             fields!(self; c.depth, c.qx, c.qz);
             check(c.depth >= 0. && c.depth < 1000. && max(c.qx.abs(), c.qz.abs()) < 5000.)?;
             check((i % n != n - 1 || c.qx == 0.) && (i < n * (n - 1) || c.qz == 0.))?;
@@ -1175,6 +1218,13 @@ impl<'a> Archive<'a> {
         if self.unrevised() { check(w.revision == WorldSpec::FACETED)?; } else { self.expect(w.revision)?; }
         for reference in [(WOOD_PITCH * 1.0e6).round() as i32, (mineral::PITCH * 1.0e6).round() as i32, w.scene, w.island, w.style as i32, w.study as i32] {
             self.expect(reference)?;
+        }
+        // A wide land first grows the same plots in the same order.
+        self.plots = w.plots.used();
+        if self.plots {
+            let mut grown = w.plots.grown.clone();
+            self.list(&mut grown, w.plots.count(), |ar, k| { fields!(ar; *k); Ok(()) })?;
+            if self.reading { crate::plots::Plots::replay(w, &grown)?; }
         }
         fields!(self; *eye, *clock);
         check(length(eye.p) < REACH && eye.pitch.abs() <= 1.58 && lens(eye) && *clock >= 0.)?;

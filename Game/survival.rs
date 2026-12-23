@@ -15,6 +15,10 @@ pub struct Survival {
     /// Unaltered specimens already have a lossless description in the world
     /// seed. A replacement with the same ID (e.g. a chip taken) must be saved.
     original: Vec<Vec<Weak<Artifact>>>,
+    /// In a land of plots: the number of each node among those that the land
+    /// itself holds, or -1 for what somebody put down.
+    pub(crate) origin: Vec<i32>,
+    native: i32,
     pub mesh: Mesh,
     pub revision: i32,
     geometry: ResourceGeometry,
@@ -33,6 +37,24 @@ impl Default for SourceContact {
 impl Survival {
     pub const REACH: f32 = 2.76;
     pub fn remember(&mut self) { self.original = self.nodes.iter().map(|n| n.objects.iter().map(Arc::downgrade).collect()).collect(); }
+    /// Take in the finds of new land, from the node `first` on.
+    pub(crate) fn adopt(&mut self, first: usize) {
+        self.original.resize_with(first, Vec::new);
+        self.origin.resize(first, -1);
+        for i in first..self.nodes.len() {
+            self.original.push(self.nodes[i].objects.iter().map(Arc::downgrade).collect());
+            self.origin.push(self.native);
+            self.native += 1;
+            self.ground.push(V2::ZERO);
+            self.append(i);
+        }
+        self.revision += 1;
+    }
+    /// Follow the finds to the places that a save gave them.
+    pub(crate) fn realign(&mut self) {
+        let mut old = std::mem::take(&mut self.original);
+        self.original = self.origin.iter().map(|&o| if o < 0 { Vec::new() } else { std::mem::take(&mut old[o as usize]) }).collect();
+    }
     pub fn untouched(&self, k: usize) -> bool { self.untouched_node(k, &self.nodes[k]) }
     /// `untouched(k)` with the node passed in, for a caller that has the list borrowed.
     pub fn untouched_node(&self, k: usize, node: &Resource) -> bool {
@@ -316,7 +338,8 @@ impl Survival {
                     h = max(h, 0.5 * (a + b));
                 }
             }
-            if full || (n.p.y - h).abs() > 0.001 || distance(grad, self.ground[i]) > 0.003 {
+            // A new find takes its exact place, as it does after a load.
+            if full || i >= self.pending || (n.p.y - h).abs() > 0.001 || distance(grad, self.ground[i]) > 0.003 {
                 self.nodes[i].p.y = h;
                 self.ground[i] = grad;
                 if !full { self.redraw(i); }

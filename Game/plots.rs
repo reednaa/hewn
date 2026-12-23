@@ -1,0 +1,201 @@
+//! A wide land is known everywhere and grown only around the people in it.
+//! What stands where is settled for the whole map at once. A plot of twenty
+//! metres gets its limbs, rocks, finds and grass when somebody comes near.
+//! Everything is appended, so every index that is held elsewhere stays valid,
+//! and a save only names the plots in the order in which they grew.
+use crate::ecology::{Biome, Ecology, Stem};
+use crate::error::{fail, Res};
+use crate::undergrowth;
+use crate::valley::{boulders, buried, rocks, Area};
+use crate::world::*;
+
+/// Side of a plot in metres.
+pub const SIDE: i32 = 20;
+/// Land is grown this far around a person.
+pub const REACH: f32 = 60.;
+/// Stones that one plot keeps in its soil.
+const STONES: usize = 31;
+
+/// A plot and what its neighbours will hold near its edge.
+pub(crate) struct Near { pub low: V2, pub margin: f32, pub trunks: Vec<Support>, pub rocks: Vec<(V2, f32)> }
+impl Near {
+    pub fn holds(&self, p: V2) -> bool {
+        let q = p - self.low;
+        q.ge(-self.margin).all() && q.lt(SIDE as f32 + self.margin).all()
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Plots {
+    stems: Vec<Stem>,
+    bushes: Vec<Stem>,
+    /// Trees and bushes of every plot, as positions in the lists above.
+    held: Vec<(Vec<u32>, Vec<u32>)>,
+    /// Plots in the order in which they grew.
+    pub grown: Vec<i32>,
+    done: Vec<bool>,
+    across: i32,
+    half: f32,
+}
+impl Plots {
+    /// Whether the land is grown in plots at all.
+    pub fn used(&self) -> bool { self.across > 0 }
+    pub fn count(&self) -> usize { self.done.len() }
+    pub fn known(&self) -> (usize, usize) { (self.stems.len(), self.bushes.len()) }
+    fn low(&self, k: i32) -> V2 { v2((k % self.across * SIDE) as f32, (k / self.across * SIDE) as f32) - self.half }
+    fn at(&self, p: V2) -> usize {
+        let q = (p + self.half) / SIDE as f32;
+        let i = |v: f32| clamp(v.floor() as i32, 0, self.across - 1);
+        (i(q.y) * self.across + i(q.x)) as usize
+    }
+    pub fn is_grown(&self, p: V2) -> bool { !self.used() || self.done[self.at(p)] }
+    /// Bare plots that a circle touches, the nearest first.
+    fn missing(&self, p: V2, reach: f32) -> Vec<i32> {
+        let mut out: Vec<(f32, i32)> = (0..self.done.len() as i32).filter(|&k| !self.done[k as usize]).filter_map(|k| {
+            let lo = self.low(k);
+            let d = distance(p, vclamp(p, lo, lo + SIDE as f32));
+            (d < reach).then_some((d, k))
+        }).collect();
+        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        out.into_iter().map(|x| x.1).collect()
+    }
+
+    /// Settle what stands where, fill the rivers and grow the first land.
+    pub fn open(w: &mut World, g: &WorldGenerator) -> Res {
+        let e = Ecology::new(g);
+        let extent = g.extent();
+        let across = (extent.metres + SIDE - 1) / SIDE;
+        let count = (across * across) as usize;
+        let mut plots = Plots { across, half: extent.half(), done: vec![false; count], held: vec![Default::default(); count], ..Default::default() };
+        plots.stems = e.trees();
+        plots.bushes = e.bushes(&plots.stems);
+        for (i, t) in plots.stems.iter().enumerate() { let k = plots.at(t.p); plots.held[k].0.push(i as u32); }
+        for (i, t) in plots.bushes.iter().enumerate() { let k = plots.at(t.p); plots.held[k].1.push(i as u32); }
+        w.plots = plots;
+        w.rock_index.reach = extent.half();
+        w.forest.index.reach = extent.half();
+        w.stone_contact.wide = true;
+        w.forest.rebuild(true);
+        w.index_rocks();
+        Survival::restore_world(w);
+        w.water.create(g);
+        for p in Self::starts(g) {
+            let first = w.plots.missing(p, REACH);
+            Self::grow(w, &first)?;
+            if let Ok(eye) = SpawnResolver::near(w, p, 24) { w.spawn = eye; return Ok(()); }
+        }
+        fail!("The land has no place to start")
+    }
+    /// Good places to wake up, the best first: dry open ground close to
+    /// water, with several kinds of land within a short walk.
+    fn starts(g: &WorldGenerator) -> Vec<V2> {
+        let half = g.extent().metres / 2 - 80;
+        let mut out = Vec::new();
+        for z in (-half..=half).step_by(20) { for x in (-half..=half).step_by(20) {
+            let p = v2(x as f32, z as f32);
+            let dry = g.height(p) - g.level(p);
+            if !(0.6..6.).contains(&dry) { continue; }
+            let open = match g.sampled(p) { Some(Biome::Meadow | Biome::Birchwood) => 1., Some(Biome::Oakwood | Biome::Heath | Biome::Pinewood) => 0.5, _ => continue };
+            let mut kinds = [false; Biome::COUNT];
+            let mut wet = 0.;
+            for (ring, r) in [30f32, 70., 130.].into_iter().enumerate() { for k in 0..12 {
+                let q = p + radial(k as f32 * TAU / 12.).xz() * r;
+                if let Some(b) = g.sampled(q) { kinds[b as usize] = true; }
+                // Fresh water, not the sea.
+                if ring < 2 && g.level(q) > 0.3 && g.height(q) < g.level(q) { wet = 1.; }
+            } }
+            out.push((open + 1.5 * wet + 0.5 * kinds.iter().filter(|&&k| k).count() as f32 - 0.001 * length(p), p));
+        } }
+        out.sort_by(|a, b| b.0.total_cmp(&a.0));
+        out.truncate(12);
+        out.into_iter().map(|x| x.1).collect()
+    }
+
+    /// Grow the nearest bare plot around the people, one in a tick.
+    pub fn advance(w: &mut World, eye: Eye) {
+        if !w.plots.used() || w.age % 12 != 0 { return; }
+        let mut people = vec![eye.p.xz()];
+        people.extend(w.party.players.iter().map(|p| p.eye.p.xz()));
+        // Several people far apart share the work of a frame.
+        let next = people.iter().filter_map(|&p| w.plots.missing(p, REACH).first().map(|&k| {
+            let lo = w.plots.low(k);
+            (distance(p, vclamp(p, lo, lo + SIDE as f32)), k)
+        })).min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, k)) = next && let Err(e) = Self::grow(w, &[k]) { eprintln!("A plot stayed bare: {}", e.0); }
+    }
+    /// Append everything that belongs to some plots.
+    pub fn grow(w: &mut World, list: &[i32]) -> Res {
+        let list: Vec<i32> = list.iter().copied().filter(|&k| w.plots.done.get(k as usize) == Some(&false)).collect();
+        if list.is_empty() { return Ok(()); }
+        let Some(terrain) = w.base.terrain.clone() else { fail!("The land has no terrain") };
+        let g = &*terrain;
+        let e = Ecology::new(g);
+        let begin = w.stone_damage.open_end(&mut w.props);
+        let mut grown = Ok(());
+        for &k in &list {
+            w.plots.done[k as usize] = true;
+            w.plots.grown.push(k);
+            grown = Self::one(w, g, &e, k);
+            if grown.is_err() { break; }
+        }
+        Blossoms::grow_from(w, begin);
+        w.stone_damage.close_end(&mut w.props);
+        w.forest.rebuild(true);
+        let (mut lo, mut hi) = (V2::splat(f32::INFINITY), V2::splat(f32::NEG_INFINITY));
+        for &k in &list { lo = vmin(lo, w.plots.low(k)); hi = vmax(hi, w.plots.low(k) + SIDE as f32); }
+        // A rock may lean over the edge of its plot.
+        w.index_rocks_near(lo - 5., hi + 5.);
+        w.update_cover();
+        WaterSystem::barriers(w);
+        grown
+    }
+    fn one(w: &mut World, g: &WorldGenerator, e: &Ecology, k: i32) -> Res {
+        let low = w.plots.low(k);
+        let (mut stems, mut bushes, mut trunks) = (Vec::new(), Vec::new(), Vec::new());
+        for z in -1..=1 { for x in -1..=1 {
+            let (i, j) = (k % w.plots.across + x, k / w.plots.across + z);
+            if i < 0 || j < 0 || i >= w.plots.across || j >= w.plots.across { continue; }
+            let (a, b) = &w.plots.held[(j * w.plots.across + i) as usize];
+            let own = x == 0 && z == 0;
+            for t in a.iter().map(|&i| w.plots.stems[i as usize]) {
+                trunks.push(Support { p: t.p, radius: 0.04 * t.height, tree: 0 });
+                if own { stems.push(t); }
+            }
+            for t in b.iter().map(|&i| w.plots.bushes[i as usize]) {
+                trunks.push(Support { p: t.p, radius: 0.05 + 0.045 * t.height, tree: 0 });
+                if own { bushes.push(t); }
+            }
+        } }
+        let mut area = Area { g, plot: Some(Near { low, margin: 4., trunks, rocks: Vec::new() }) };
+        let covered = boulders(&area, e, w);
+        let near = area.plot.as_mut().unwrap();
+        near.margin = 0.;
+        near.rocks = covered;
+        undergrowth::plants(w, g, &stems, &bushes);
+        rocks(w, &area, Some(e))?;
+        let first = w.survival.nodes.len();
+        undergrowth::finds(w, &area, e);
+        let mut stones = buried(w, &area);
+        if stones.len() > STONES {
+            let mut ranks: Vec<u64> = stones.iter().map(|n| n.objects[0].id).collect();
+            let last = *ranks.select_nth_unstable(STONES - 1).1;
+            stones.retain(|n| n.objects[0].id <= last);
+        }
+        w.survival.nodes.append(&mut stones);
+        w.survival.adopt(first);
+        undergrowth::trunks(w, &area, &stems);
+        undergrowth::carpet(w, &area, e);
+        undergrowth::flowers(w, &area, e)
+    }
+    /// Grow the same plots in the same order as a saved world did.
+    pub fn replay(w: &mut World, saved: &[i32]) -> Res {
+        let have = w.plots.grown.len();
+        if saved.len() < have || saved[..have] != w.plots.grown[..] { fail!("The save names other land than this seed grows"); }
+        let rest = &saved[have..];
+        let mut seen = w.plots.done.clone();
+        for &k in rest {
+            if usize::try_from(k).ok().and_then(|k| seen.get_mut(k)).is_none_or(|s| std::mem::replace(s, true)) { fail!("The save names a plot that is not there"); }
+        }
+        Self::grow(w, rest)
+    }
+}

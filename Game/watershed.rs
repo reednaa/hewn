@@ -258,7 +258,7 @@ impl Watershed {
             if owner[head as usize].is_some() { continue; }
             let id = courses.len();
             let mut course = Vec::new();
-            let mut join = None;
+            let mut join;
             let mut i = head;
             loop {
                 let k = i as usize;
@@ -331,6 +331,21 @@ impl Watershed {
                 } }
             }
         }
+    }
+    /// Places where water comes out of the ground, and how much. A side stream
+    /// brings its own, so a jump where it joins is not counted twice.
+    pub fn sources(&self) -> Vec<(V2, f32)> {
+        const STEP: usize = 10;
+        let mut out = Vec::new();
+        for r in &self.rivers {
+            let Some(first) = r.course.first() else { continue };
+            out.push((first.p, first.flow));
+            for part in r.course.chunks(STEP) {
+                let seep: f32 = part.windows(2).map(|w| w[1].flow - w[0].flow).filter(|&d| d > 0. && d < 0.05 * part[0].flow).sum();
+                if seep > 0. { out.push((part[part.len() / 2].p, seep)); }
+            }
+        }
+        out
     }
     /// Smooth land before any river bed is cut into it.
     pub fn land(&self, p: V2) -> f32 {

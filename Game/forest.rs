@@ -262,6 +262,8 @@ impl Forest {
         let (standing, spans) = (&mut self.standing, &mut self.spans);
         let revision = self.revision + 1;
         // The resting bodies before this change. Most of them stay as they are.
+        // Where the first changed vertex is. The index stays valid before it.
+        let mut same_until = 0;
         let rooted = spans.partition_point(|s| s.tree >= 0);
         let tail = spans.get(rooted).map_or(standing.v.len(), |s| s.first as usize);
         let same = |a: &[Vertex], b: &[Vertex]| vertex_bytes(a) == vertex_bytes(b);
@@ -283,7 +285,8 @@ impl Forest {
                 kept
             };
             let steady = kept.iter().position(|k| !k).unwrap_or(kept.len());
-            standing.v.truncate(steady.checked_sub(1).map_or(0, |i| spans[i].end as usize));
+            same_until = steady.checked_sub(1).map_or(0, |i| spans[i].end);
+            standing.v.truncate(same_until as usize);
             let moved = spans.split_off(steady);
             for (i, t) in self.trees.iter().enumerate().skip(steady) {
                 let first = standing.v.len();
@@ -302,7 +305,7 @@ impl Forest {
             let base = spans.get(keep).map_or(standing.v.len(), |s| s.first as usize);
             old = (spans.split_off(keep), standing.v.split_off(base), base);
         }
-        let prefix = if roots { 0 } else { standing.v.len() as i32 };
+        let prefix = if roots { same_until } else { standing.v.len() as i32 };
         // Bodies keep their order, so the next one is nearly always next.
         let mut at = 0;
         self.active = self.wood[..first_body].iter().filter(|p|p.moving()).count() as i32;
