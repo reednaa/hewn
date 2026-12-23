@@ -18,7 +18,9 @@ const PATIENCE: f32 = 2.2;
 const REACH: f32 = 1.75;
 
 #[derive(Clone)]
-enum Wood { Tree(usize), Body(u64), Loose(SourceContact) }
+enum Wood { Tree(usize), Body(u64), Loose(SourceContact),
+    /// Shaped at the bench, so it has a section but no limbs.
+    Worked(SourceContact) }
 
 pub struct Breaking {
     held: f32,
@@ -64,6 +66,36 @@ fn hands(p: &Piece, i: usize, at: V3) -> Option<(f32, f32)> {
     let hold = max(root, push - LEVER);
     (push - hold > 0.09).then_some((hold, push))
 }
+/// How a worked piece is held to break it at the height `y` of its length: the
+/// height that both hands can reach around, the lever, and the resistance of the
+/// weakest way through the actual section, in cubic metres.
+fn brace(a: &Artifact, y: f32) -> Option<(f32, f32, f32)> {
+    let ext = shaping::bounds(&a.shape);
+    let size = ext.size();
+    if size.y < 0.2 || size.y < 3. * max(size.x, size.z) { return None; }
+    let y = clamp(y, ext.lo.y + 0.09, ext.hi.y - 0.09);
+    let seams = shaping::cleave(&a.shape, Y, y, None).seams;
+    let around: f32 = seams.iter().map(|s| distance(s.p, s.q)).sum();
+    if around <= 0. { return None; }
+    let middle = seams.iter().fold(V2::ZERO, |m, s| m + (s.p + s.q).xz() * (0.5 * distance(s.p, s.q) / around));
+    let least = (0..12).map(|k| {
+        let d = radial(k as f32 * PI / 12.).xz();
+        let (mut second, mut far) = (0., 0f32);
+        for s in &seams {
+            let (p, q) = (s.p.xz() - middle, s.q.xz() - middle);
+            let (u, v) = (dot(p, d), dot(q, d));
+            second += (p.x * q.y - p.y * q.x).abs() * (u * u + v * v + (u + v) * (u + v)) / 24.;
+            far = far.max(u.abs()).max(v.abs());
+        }
+        second / far.max(1.0e-6)
+    }).fold(f32::INFINITY, f32::min);
+    Some((y, min(min(y - ext.lo.y, ext.hi.y - y), LEVER), least))
+}
+/// Share of a full pull that parts a worked piece.
+fn yields(a: &Artifact, y: f32, vigour: f32) -> Option<f32> {
+    let (_, lever, section) = brace(a, y)?;
+    Some(bending::COMPRESSION * treeparts::timber(&a.shape).strength * section / (PULL * vigour * lever).max(1.0e-6))
+}
 fn length_of_cross(a: V3, b: V3) -> f32 { length(cross(a, b)) }
 
 /// The strength of both hands, from zero to one.
@@ -84,6 +116,7 @@ impl Breaking {
                 let i = limb.and_then(|uid| b.shape.limbs.iter().position(|l| l.uid == uid)).unwrap_or(0);
                 Some(Piece { shape: &b.shape, frame: b.motion.branches.frame(&b.pose, i as i32), ground: None })
             }
+            Wood::Worked(_) => None,
             Wood::Loose(at) => at.object.as_ref().map(|a| Piece { shape: &a.shape, frame: at.pose, ground: None }),
         }
     }
@@ -100,8 +133,12 @@ impl Breaking {
             if id < 0 || !matches!(w.survival.nodes[id as usize].item(), Item::Log | Item::Stick) { return None; }
             let (at, face, p) = w.survival.aimed_part(eye, id)?;
             let a = at.object.as_ref()?;
-            if at.id != id || a.shape.tree_id == 0 || !crate::handcraft::wood(a) || distance(p, eye.p) > REACH
+            if at.id != id || !crate::handcraft::wood(a) || distance(p, eye.p) > REACH
                 || !Actions::visible(w, eye, p) || w.storage.trace(eye.p, p).is_some() { return None; }
+            if a.shape.tree_id == 0 {
+                let p = shaping::inverse_point(&at.pose, p);
+                return Some((Wood::Worked(at), 0, p));
+            }
             (Wood::Loose(at), face, p)
         };
         let shape = Self::piece(w, &wood, None)?.shape;
@@ -113,6 +150,7 @@ impl Breaking {
     /// The prompt for this limb, if two hands stand a chance.
     pub(crate) fn offer(w: &World, eye: Eye, sight: &ForestHit) -> Option<&'static str> {
         let (wood, uid, at) = Self::aim(w, eye, sight)?;
+        if let Wood::Worked(c) = &wood { return (yields(c.object.as_ref()?, at.y, vigour(w))? <= 1.).then_some("Break"); }
         let p = Self::piece(w, &wood, Some(uid))?;
         let i = p.shape.limbs.iter().position(|l| l.uid == uid)?;
         let (hold, push) = hands(&p, i, at)?;
@@ -157,6 +195,7 @@ impl Breaking {
         Self::load(&p, p.shape.limbs.iter().position(|l| l.uid == self.limb)?, self.at, eye, vigour(w))
     }
     fn position(w: &World, wood: &Wood, limb: u32, at: V3) -> Option<(V3, (V3, V3))> {
+        if let Wood::Worked(c) = wood { return Some((c.pose.point(at), (V3::ZERO, V3::ZERO))); }
         let p = Self::piece(w, wood, Some(limb))?;
         let l = p.shape.limbs.iter().find(|l| l.uid == limb)?;
         Some((p.frame.point(at), (l.a, l.b)))
@@ -164,7 +203,7 @@ impl Breaking {
     /// The same limb must still be where the hands took hold of it. Someone
     /// else may have cut it shorter, taken it or dug the ground away.
     fn holding(&mut self, w: &World) -> bool {
-        if let Wood::Loose(at) = &mut self.wood {
+        if let Wood::Loose(at) | Wood::Worked(at) = &mut self.wood {
             let Some(now) = w.survival.current(at) else { return false };
             *at = now;
         }
@@ -184,6 +223,7 @@ impl Breaking {
     }
     /// Ask a copy of the held limb how much of the pull it can bear.
     fn measure(&self, w: &World, eye: Eye) -> Option<f32> {
+        if let Wood::Worked(c) = &self.wood { return yields(c.object.as_ref()?, self.at.y, vigour(w)); }
         let grip = self.grip(w, eye)?;
         Self::bears(&Self::piece(w, &self.wood, Some(self.limb))?, grip.limb as usize, &grip)
     }
@@ -220,6 +260,19 @@ impl Breaking {
     }
     /// The wood gives way at this pull. Returns whether the hands keep going.
     fn part(&mut self, w: &mut World, eye: Eye, pull: f32) -> bool {
+        if let Wood::Worked(at) = &self.wood {
+            let Some(a) = at.object.clone() else { return false };
+            let Some((y, ..)) = brace(&a, self.at.y) else { return false };
+            let halves = work::divide(&a, shaping::fracture(&a, &a.shape, Y, y, shaping::Method::Strike));
+            if halves.len() != 2 || !w.survival.replace(at, None) { w.actions.flash_for("The wood holds", 1.); return false; }
+            for half in halves {
+                let pose = Frame { origin: at.pose.point(half.cell_origin - a.cell_origin), ..at.pose };
+                w.housing.toss(half, pose, V3::ZERO, V3::ZERO, Mesh::default());
+            }
+            w.actions.sound(Cue::Chop);
+            w.actions.flash_for("Snapped in two", 1.3);
+            return false;
+        }
         // A stick on the ground joins the loose timber once it is really bent.
         if let Wood::Loose(at) = &self.wood {
             let Some(obj) = at.object.clone() else { return false };
@@ -233,7 +286,7 @@ impl Breaking {
         let (tree, body) = match &self.wood {
             Wood::Tree(i) => (Some(*i), None),
             Wood::Body(id) => (None, w.forest.wood.iter().position(|b| b.id == *id)),
-            Wood::Loose(_) => unreachable!(),
+            Wood::Loose(_) | Wood::Worked(_) => unreachable!(),
         };
         let snap = w.forest.snap(tree, body, &grip);
         self.need = None;

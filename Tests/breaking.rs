@@ -157,6 +157,40 @@ fn crack() {
     assert!(kept.id == record.id && kept.seed == record.seed && kept.grams == record.grams && !kept.shape.grids.is_empty());
     assert!(strain(&b.shape, 20.) > sound * 1.02, "a crack did not weaken the pole");
 }
+/// A slat that was split and scraped at the bench has no limbs left. It breaks
+/// by its own section, and a post of the same wood does not.
+fn dressed_stick() {
+    for (half, parts) in [(0.008, true), (0.024, false)] {
+        let (mut w, base) = plot(|m, r, p| woodland::bush(m, Species::Juniper, r, p + X * 5., 1.2, 0x4d6b55));
+        let mut m = Mesh::default();
+        treeparts::record(&mut m, 0x9b1d);
+        treeparts::rod(&mut m, -1, TreeRole::Trunk, -Y * 0.4, Y * 0.4, half, half, 8, 0x8a6446, Species::Birch);
+        let mut a = (*treeparts::to_artifact(&m, 0x9b1d).unwrap()).clone();
+        a.shape.tree_id = 0;
+        a.shape.limbs.clear();
+        let a = std::sync::Arc::new(a);
+        assert!(w.survival.inv.put(a.clone()) && w.survival.discard_id(base, a.id, v2(1., 0.)));
+        w.step(Eye::at(base + Y * 1.5), 1. / 60.);
+        let k = w.survival.nodes.iter().position(|n| n.objects.iter().any(|b| b.id == a.id)).unwrap() as i32;
+        let p = w.survival.focus(k);
+        if !parts {
+            for j in 0..16 {
+                let from = p + radial(j as f32 * TAU / 16.) * 0.9;
+                let mut eye = Eye::at(v3(from.x, w.ground(from.x, from.z) + 1.5, from.z));
+                eye.look_at(p);
+                assert!(!Breaking::offered(&w, eye), "a post was offered to bare hands");
+            }
+            continue;
+        }
+        let eye = facing(&w, p);
+        assert_eq!(pull(&mut w, eye), "Snapped in two");
+        assert!(w.survival.nodes[k as usize].objects.is_empty());
+        for _ in 0..240 { w.step(eye, 1. / 60.); }
+        let made = |b: &ArtifactRef| b.id != a.id && b.ancestors.contains(&a.id);
+        let halves: Vec<i64> = w.survival.nodes.iter().flat_map(|n| &n.objects).filter(|b| made(b)).map(|b| b.milligrams()).collect();
+        assert!(halves.len() == 2 && halves.iter().sum::<i64>() == a.milligrams(), "{halves:?} of {}", a.milligrams());
+    }
+}
 /// Species and rot still count once a branch has become a bow limb.
 fn worked_wood() {
     let piece = |species, decay| {
@@ -191,6 +225,7 @@ fn main() {
     oak_holds();
     loose_wood();
     dropped_stick();
+    dressed_stick();
     crack();
     worked_wood();
 }
