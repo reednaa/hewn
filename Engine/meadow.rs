@@ -4,6 +4,15 @@ use crate::archive::{check, Archive};
 use crate::error::Res;
 use crate::stroke::StoneEdge;
 use crate::world::World;
+use crate::work_ranges::work_each;
+
+impl Stem {
+    /// The root height and cell handle are assigned when planted.
+    pub(crate) fn shoot(p: V2, tip: V2, normal: V2, height: f32, color: C) -> Stem {
+        Stem { base: v4(p.x, 0., p.y, height), shape: v4(tip.x, tip.y, normal.x, normal.y), color, cell: -1,
+            bend: height * 0.169, phase: p.x * 1.53 + p.y * 0.841 }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MowerPose { pub center: V3, pub right: V3, pub front: V3, pub angle: f32 }
@@ -71,6 +80,7 @@ pub struct Meadow {
     checked: Vec<i32>,
     pub landing_revision: i32,
     pub max_lean: f32,
+    max_width: f32,
     pub bins: Vec<Vec<Root>>,
     pub airborne: Vec<Cutting>, pub settled: Vec<Cutting>, pub outside: Vec<Cutting>,
     pub cuts: i32, pub revision: i32, pub bed_revision: i32,
@@ -90,7 +100,7 @@ impl Meadow {
     fn vacant() -> Meadow {
         Meadow { stems: Vec::new(), retained: Vec::new(), flex: GrassBends::default(), contact: GrassContact::default(), flowers: Blossoms::NONE,
             candidates: Vec::new(), uprooted: Vec::new(), expanded: false, stride: Layout::ACROSS, lines: Layout::DOWN,
-            start_grid: v2(Layout::X0, Layout::Z0), checked: Vec::new(), landing_revision: 0, max_lean: 0., bins: Vec::new(),
+            start_grid: v2(Layout::X0, Layout::Z0), checked: Vec::new(), landing_revision: 0, max_lean: 0., max_width: 0., bins: Vec::new(),
             airborne: Vec::new(), settled: Vec::new(), outside: Vec::new(), cuts: 0, revision: 0, bed_revision: 0, clock: 0., remainder: 0.,
             mower: Mower::PARKED, random: RNG::new(31973) }
     }
@@ -143,21 +153,41 @@ impl Meadow {
     }
     /// `tip` is the horizontal lean, `normal` the half width of the base.
     pub fn plant(&mut self, bed: &Bed, p: V2, tip: V2, normal: V2, height: f32, color: C) -> bool {
-        let k = bed.at(p);
-        if k < 0 { return false; }
-        let y = bed.sample(k, p) - 0.008;
-        let stem = Stem { base: v4(p.x, y, p.y, height), shape: v4(tip.x, tip.y, normal.x, normal.y), color, cell: k,
-            bend: height * 0.169, phase: p.x * 1.53 + p.y * 0.841 };
+        self.plant_stem(bed, Stem::shoot(p, tip, normal, height, color))
+    }
+    pub(crate) fn plant_stem(&mut self, bed: &Bed, mut stem: Stem) -> bool {
+        stem.cell = bed.at(stem.base.xyz().xz());
+        if stem.cell < 0 { return false; }
+        stem.base.y = bed.sample(stem.cell, stem.base.xyz().xz()) - 0.008;
+        self.register(bed, &stem);
+        self.stems.push(stem);
+        true
+    }
+    /// Grow the generated valley's grass before flowers or cuts refer to
+    /// any of the stems. Keep the original order within every root bin.
+    pub(crate) fn plant_field(&mut self, bed: &mut Bed, mut field: Vec<Stem>) {
+        debug_assert!(self.expanded && self.stems.is_empty());
+        field.retain(|s| bed.contains(s.base.xyz().xz()));
+        bed.plant_sites(field.iter_mut().map(|s| (s.base.xyz().xz(), &mut s.cell)));
+        let mut blocks: Vec<_> = field.chunks_mut(512).collect();
+        work_each(&mut blocks, |_, block| {
+            for s in block.iter_mut() { s.base.y = bed.sample(s.cell, s.base.xyz().xz()) - 0.008; }
+        });
+        self.retained.reserve(field.len());
+        self.flex.slot.reserve(field.len());
+        for s in &field { self.register(bed, s); }
+        self.stems = field;
+    }
+    fn register(&mut self, bed: &Bed, stem: &Stem) {
         // The two wind waves sum to at most 1.44. The lean and sway
         // curves and their linear segments are bounded by t on [0,1].
-        let bound = max(stem.arc(), length(tip) + 1.58 * stem.bend);
-        let bin = self.bin(bed, k);
-        self.bins[bin].push(Root { p, bound, id: self.stems.len() as i32 });
+        let bound = max(stem.arc(), length(stem.shape.xy()) + 1.58 * stem.bend);
+        let bin = self.bin(bed, stem.cell);
+        self.bins[bin].push(Root { p: stem.base.xyz().xz(), bound, id: self.retained.len() as i32 });
         self.max_lean = max(self.max_lean, bound);
-        self.stems.push(stem);
+        self.max_width = max(self.max_width, length(stem.shape.zw()));
         self.retained.push(1.);
         self.flex.slot.push(-1);
-        true
     }
     /// Drop the stems which cannot grow, before anything else refers to them.
     pub fn germinate(&mut self, mut keep: impl FnMut(&Stem) -> bool) {
@@ -183,21 +213,40 @@ impl Meadow {
         let s = &self.stems[id as usize];
         GrassRibbon::new(s, self.pose(id), self.clock, bed.supports[s.cell as usize].x)
     }
-    /// Visit the rooted blades which can reach a rectangle, in bin order.
-    pub fn visit(&self, lo: V2, hi: V2, mut test: impl FnMut(Root)) {
+    fn bins_near(&self, lo: V2, hi: V2) -> impl Iterator<Item = usize> + '_ {
         const SCALE: f32 = Layout::PER_METRE as f32 / Layout::TILE as f32;
         let a = (lo - self.start_grid - self.max_lean) * SCALE;
         let b = (hi - self.start_grid + self.max_lean) * SCALE;
         let (x0, x1) = ((a.x.floor() as i32).max(0), (b.x.floor() as i32).min(self.stride - 1));
         let (z0, z1) = ((a.y.floor() as i32).max(0), (b.y.floor() as i32).min(self.lines - 1));
-        for z in z0..=z1 { for x in x0..=x1 {
-            for root in &self.bins[(x + self.stride * z) as usize] {
+        (z0..=z1).flat_map(move |z| (x0..=x1).map(move |x| (x + self.stride * z) as usize))
+    }
+    /// Visit the rooted blades which can reach a rectangle, in bin order.
+    pub fn visit(&self, lo: V2, hi: V2, test: impl FnMut(Root)) {
+        self.visit_bins(self.bins_near(lo, hi), lo, hi, test);
+    }
+    /// Several falling trees can span the valley. Skip the empty space
+    /// between their crowns, keeping each overlapping bin exactly once.
+    pub(crate) fn visit_trees(&self, lo: V2, hi: V2, trees: &[(V2, V2)], bins: &mut Vec<usize>, test: impl FnMut(Root)) {
+        if trees.len() < 2 || length_squared(hi - lo) < sq(12.) { return self.visit(lo, hi, test); }
+        bins.clear();
+        // bins_near covers the longest blade. Include its half width and
+        // the stagger between a planted root and its supporting cell.
+        let margin = self.max_width + 2. * Layout::PITCH;
+        for &(a, b) in trees { bins.extend(self.bins_near(vmax(lo, a - margin), vmin(hi, b + margin))); }
+        bins.sort_unstable();
+        bins.dedup();
+        self.visit_bins(bins.iter().copied(), lo, hi, test);
+    }
+    fn visit_bins(&self, bins: impl Iterator<Item = usize>, lo: V2, hi: V2, mut test: impl FnMut(Root)) {
+        for bin in bins {
+            for root in &self.bins[bin] {
                 let cut = self.retained[root.id as usize];
                 if cut <= 0. { continue; }
                 let r = root.bound * cut + length(self.stems[root.id as usize].shape.zw());
                 if !(root.p + r).lt(lo).any() && !(root.p - r).gt(hi).any() { test(*root); }
             }
-        } }
+        }
     }
     /// `visit` for a visitor that cuts or bends the blade it is given.
     fn visit_mut(&mut self, lo: V2, hi: V2, mut test: impl FnMut(&mut Meadow, Root)) {

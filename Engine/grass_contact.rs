@@ -8,9 +8,22 @@ use crate::tree_parts::TreeRole;
 use crate::work_ranges::work_each;
 use crate::world::World;
 
-/// One visible triangle with its barycentric basis.
+/// A visible triangle. The dense fracture mesh contains far more faces
+/// than blades nearby. Build the basis only for actual candidates.
 #[derive(Clone, Copy, Debug)]
-struct Face { low: V3, high: V3, p: V3, normal: V3, u: V3, v: V3, velocity: V3, mass: f32, leaf: bool }
+struct Triangle { a: V3, b: V3, c: V3, velocity: V3, mass: f32, leaf: bool }
+impl Triangle {
+    #[inline] fn bounds(&self) -> (V3, V3) { (vmin(self.a, vmin(self.b, self.c)), vmax(self.a, vmax(self.b, self.c))) }
+    #[inline] fn basis(&self) -> Face {
+        let (u, v) = (self.b - self.a, self.c - self.a);
+        let n = cross(u, v);
+        let area2 = length_squared(n);
+        Face { p: self.a, normal: unit(n), u: cross(v, n) / area2, v: cross(n, u) / area2 }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Face { p: V3, normal: V3, u: V3, v: V3 }
 impl Face {
     /// Test the two tapered edges and midrib together. All three share
     /// the same plane and barycentric basis. Returns the fraction of the
@@ -40,35 +53,49 @@ impl Face {
 }
 #[derive(Clone, Copy, Debug)]
 struct Cell { first: u32, low: f32, high: f32 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Region { x0: i32, x1: i32, z0: i32, z1: i32 }
+impl Region {
+    fn bins(self, width: i32) -> impl Iterator<Item = usize> {
+        (self.z0..=self.z1).flat_map(move |j| (self.x0..=self.x1).map(move |i| (i + j * width) as usize))
+    }
+}
+#[derive(Clone, Copy, Debug)]
+struct Run { low: V3, high: V3, first: u32, end: u32, region: Region }
 #[derive(Clone, Copy, Debug)]
 struct Touch { point: V3, normal: V3, velocity: V3, leaf: bool, mass: f32 }
 
 /// Keep a small grid around the current body. The grid only rejects misses.
 /// Each contact is an intersection with material from a visible face.
 #[derive(Clone, Default, Debug)]
-struct Surface { faces: Vec<Face>, cells: Vec<Cell>, slots: Vec<u32>, low: V3, high: V3, width: i32, height: i32, scale: f32, mass: f32 }
+struct Surface {
+    faces: Vec<Triangle>, runs: Vec<Run>, cells: Vec<Cell>, slots: Vec<u32>, trees: Vec<(V2, V2)>,
+    low: V3, high: V3, width: i32, height: i32, scale: f32, mass: f32,
+}
 impl Surface {
     fn clear(&mut self, mass: f32) {
         self.faces.clear();
+        self.trees.clear();
         self.low = V3::splat(f32::INFINITY);
         self.high = -self.low;
         self.mass = mass;
     }
     fn add(&mut self, a: V3, b: V3, c: V3, velocity: V3, leaf: bool) {
-        let (low, high) = (vmin(a, vmin(b, c)), vmax(a, vmax(b, c)));
+        let tri = Triangle { a, b, c, velocity, mass: self.mass, leaf };
+        let (low, high) = tri.bounds();
         self.low = vmin(self.low, low);
         self.high = vmax(self.high, high);
-        let (u, v) = (b - a, c - a);
-        let n = cross(u, v);
-        let area2 = length_squared(n);
-        if area2 < 1.0e-22 { return; }
-        self.faces.push(Face { low, high, p: a, normal: unit(n), u: cross(v, n) / area2, v: cross(n, u) / area2, velocity, mass: self.mass, leaf });
+        if length_squared(cross(b - a, c - a)) < 1.0e-22 { return; }
+        self.faces.push(tri);
     }
     fn skin(&mut self, vertices: &[Vertex], velocity: V3, place: impl Fn(V3) -> V3) {
         for t in vertices.chunks_exact(3) { self.add(place(t[0].pos()), place(t[1].pos()), place(t[2].pos()), velocity, t[0].attrs & 255 == LEAF); }
     }
     /// Parts of a fallen tree which are near enough to the soil to reach a blade.
     fn timber(&mut self, body: &Downwood, bed: &Bed, reach: f32) {
+        let (low, high, first) = (self.low, self.high, self.faces.len());
+        self.low = V3::splat(f32::INFINITY);
+        self.high = -self.low;
         self.mass = body.grams as f32 * 0.001;
         let shape = &body.shape;
         let clearance = |p: V3| bed.probe(p.xz()).map(|soil| p.y - soil);
@@ -90,22 +117,58 @@ impl Surface {
                 if moving.0 != limb { moving = (limb, body.velocity_at(limb, shape.limbs[limb as usize].a)); }
                 self.add(a, b, c, moving.1, true);
             });
+        if self.faces.len() != first { self.trees.push((self.low.xz(), self.high.xz())); }
+        self.low = vmin(low, self.low);
+        self.high = vmax(high, self.high);
     }
     fn x(&self, at: f32) -> i32 { clamp(((at - self.low.x) * self.scale) as i32, 0, self.width - 1) }
     fn z(&self, at: f32) -> i32 { clamp(((at - self.low.z) * self.scale) as i32, 0, self.height - 1) }
-    fn bins(&self, low: V3, high: V3) -> impl Iterator<Item = usize> + use<> {
-        let (x0, x1, width) = (self.x(low.x), self.x(high.x), self.width);
-        (self.z(low.z)..=self.z(high.z)).flat_map(move |j| (x0..=x1).map(move |i| (i + j * width) as usize))
+    fn region(&self, low: V3, high: V3) -> Region {
+        Region { x0: self.x(low.x), x1: self.x(high.x), z0: self.z(low.z), z1: self.z(high.z) }
+    }
+    /// Thousands of tiny fracture faces can share a single bin. A run
+    /// has exactly the same bin membership as each of its faces, so a
+    /// blade can reject the entire span without changing contact order.
+    fn group(&mut self) {
+        self.runs.clear();
+        const BLOCK: usize = 24;
+        for (index, chunk) in self.faces.chunks(BLOCK).enumerate() {
+            let first = (index * BLOCK) as u32;
+            let (mut low, mut high) = chunk[0].bounds();
+            for f in &chunk[1..] {
+                let (lo, hi) = f.bounds();
+                low = vmin(low, lo);
+                high = vmax(high, hi);
+            }
+            let region = self.region(low, high);
+            if region.x0 == region.x1 && region.z0 == region.z1 {
+                self.runs.push(Run { low, high, first, end: first + chunk.len() as u32, region });
+                continue;
+            }
+            for (k, f) in chunk.iter().enumerate() {
+                let (low, high) = f.bounds();
+                let region = self.region(low, high);
+                if let Some(r) = self.runs.last_mut().filter(|r| r.region == region && r.end - r.first < BLOCK as u32) {
+                    r.low = vmin(r.low, low);
+                    r.high = vmax(r.high, high);
+                    r.end += 1;
+                } else {
+                    let first = first + k as u32;
+                    self.runs.push(Run { low, high, first, end: first + 1, region });
+                }
+            }
+        }
     }
     fn grid(&mut self) {
         let span = self.high - self.low;
         self.scale = min(5., 100. / (0.1 + max(span.x, span.z)));
         self.width = 1 + (span.x * self.scale) as i32;
         self.height = 1 + (span.z * self.scale) as i32;
+        self.group();
         let mut cells = std::mem::take(&mut self.cells);
         cells.clear();
         cells.resize((self.width * self.height) as usize + 1, Cell { first: 0, low: f32::INFINITY, high: f32::NEG_INFINITY });
-        for f in &self.faces { for i in self.bins(f.low, f.high) {
+        for f in &self.runs { for i in f.region.bins(self.width) {
             let c = &mut cells[i];
             c.first += 1;
             c.low = min(c.low, f.low.y);
@@ -115,13 +178,13 @@ impl Surface {
         for c in &mut cells { end += c.first; c.first = end; }
         self.slots.clear();
         self.slots.resize(end as usize, 0);
-        for (k, f) in self.faces.iter().enumerate() { for i in self.bins(f.low, f.high) {
+        for (k, f) in self.runs.iter().enumerate() { for i in f.region.bins(self.width) {
             cells[i].first -= 1;
             self.slots[cells[i].first as usize] = k as u32;
         } }
         self.cells = cells;
     }
-    /// The contact nearest to the root. `seen` holds the last query per face.
+    /// The contact nearest to the root. `seen` holds the last query per run.
     fn scan(&self, r: &GrassRibbon, retained: f32, query: i32, seen: &mut [i32]) -> Option<Touch> {
         let n = ((retained * 3.).ceil() as usize).min(3);
         let (mut p, mut w) = (r.p, r.edge);
@@ -137,26 +200,33 @@ impl Surface {
         if lo.gt(self.high).any() || hi.lt(self.low).any() { return None; }
         let mut found: Option<Touch> = None;
         let mut first = 2f32;
-        for i in self.bins(lo, hi) {
+        for i in self.region(lo, hi).bins(self.width) {
             let (bin, end) = (&self.cells[i], self.cells[i + 1].first);
             if lo.y > bin.high || hi.y < bin.low { continue; }
             for &index in &self.slots[bin.first as usize..end as usize] {
                 if std::mem::replace(&mut seen[index as usize], query) == query { continue; }
-                let face = &self.faces[index as usize];
-                if lo.gt(face.high).any() || hi.lt(face.low).any() { continue; }
-                for k in 0..n {
-                    if k as f32 > first * 3. { break; }
-                    if spans[k].0.gt(face.high).any() || spans[k].1.lt(face.low).any() { continue; }
-                    // A narrow twig may cross an edge without touching the
-                    // centre of the ribbon. All samples retain their original
-                    // height on this same tapered material interval.
-                    let Some((t, side)) = face.hit(p[k], p[k + 1], w[k], w[k + 1]) else { continue };
-                    let material = (k as f32 + t * min(1., retained * 3. - k as f32)) / 3.;
-                    if material < first {
-                        first = material;
-                        found = Some(Touch { point: blend(p[k] + w[k] * side, p[k + 1] + w[k + 1] * side, t),
-                            normal: if face.normal.y > 0. { -face.normal } else { face.normal },
-                            velocity: face.velocity, leaf: face.leaf, mass: face.mass });
+                let run = &self.runs[index as usize];
+                if lo.gt(run.high).any() || hi.lt(run.low).any() { continue; }
+                // Slots are filled back to front. Keep that same order
+                // within a run when two faces touch at the same height.
+                for tri in self.faces[run.first as usize..run.end as usize].iter().rev() {
+                    let (low, high) = tri.bounds();
+                    if lo.gt(high).any() || hi.lt(low).any() { continue; }
+                    let face = tri.basis();
+                    for k in 0..n {
+                        if k as f32 > first * 3. { break; }
+                        if spans[k].0.gt(high).any() || spans[k].1.lt(low).any() { continue; }
+                        // A narrow twig may cross an edge without touching the
+                        // centre of the ribbon. All samples retain their original
+                        // height on this same tapered material interval.
+                        let Some((t, side)) = face.hit(p[k], p[k + 1], w[k], w[k + 1]) else { continue };
+                        let material = (k as f32 + t * min(1., retained * 3. - k as f32)) / 3.;
+                        if material < first {
+                            first = material;
+                            found = Some(Touch { point: blend(p[k] + w[k] * side, p[k + 1] + w[k + 1] * side, t),
+                                normal: if face.normal.y > 0. { -face.normal } else { face.normal },
+                                velocity: tri.velocity, leaf: tri.leaf, mass: tri.mass });
+                        }
                     }
                 }
             }
@@ -188,6 +258,7 @@ struct Drag { id: u64, origin: V3, axis: V3, across: V3 }
 #[derive(Clone, Default, Debug)]
 pub struct GrassContact {
     surface: Surface,
+    bins: Vec<usize>,
     work: Vec<i32>,
     lanes: Vec<Lane>,
     pub fixed: Vec<GrassLoad>,
@@ -217,7 +288,7 @@ impl GrassContact {
             load.hi = high.xz() + m.max_lean;
         }
         work.clear();
-        m.visit(low.xz(), high.xz(), |root| {
+        m.visit_trees(low.xz(), high.xz(), &surface.trees, &mut self.bins, |root| {
             let s = &m.stems[root.id as usize];
             if s.base.y + bed.supports[s.cell as usize].x + root.bound * m.retained[root.id as usize] >= low.y { work.push(root.id); }
         });
@@ -230,7 +301,7 @@ impl GrassContact {
         let (surface, work, field) = (&*surface, &*work, &*m);
         work_each(&mut lanes[..jobs], |lane, out| {
             out.seen.clear();
-            out.seen.resize(surface.faces.len(), -1);
+            out.seen.resize(surface.runs.len(), -1);
             out.bends.clear();
             out.changed = 0;
             for &id in &work[work.len() * lane / jobs..work.len() * (lane + 1) / jobs] {

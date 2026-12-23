@@ -7,6 +7,18 @@ fn area(q: &[V3]) -> f32 {
     for t in q[1..].windows(2) { vector += cross(t[0] - q[0], t[1] - q[0]); }
     length(vector) * 0.5
 }
+/// Visit every candidate row in increasing order, including exact ties.
+fn reference(p: V3) -> V3 {
+    let k = p.z.floor() as i32;
+    let (mut best, mut at) = (f32::INFINITY, v3(0., p.y.floor(), 0.));
+    for j in k - 1..=k + 1 {
+        let x = p.x - stagger(j);
+        let i = x.floor() as i32;
+        let d = sq(p.z - (j as f32 + 0.5)) + sq(x - (i as f32 + 0.5));
+        if d < best { best = d; at = v3(i as f32, p.y.floor(), j as f32); }
+    }
+    at
+}
 fn main() {
     let mut r = RNG { seed: 97344 };
     let mut checked = 0;
@@ -16,6 +28,14 @@ fn main() {
         let mut cap = Polygon::default();
         footprint.panel(&mut cap, a, 1, 1);
         assert!(cap.points().len() == 6 && area(cap.points()) == 1.);
+        for &q in cap.points() {
+            for x in [q.x.next_down(), q.x, q.x.next_up()] {
+                for z in [q.z.next_down(), q.z, q.z.next_up()] {
+                    let p = v3(x, q.y, z);
+                    assert_eq!(address(p), reference(p));
+                }
+            }
+        }
         for axis in 0..4 { for sign in [1, -1] {
             let b = adjacent(a, axis, sign);
             assert!(adjacent(b, axis, -sign) == a);
@@ -35,6 +55,7 @@ fn main() {
     for _ in 0..20000 {
         let q = v3(r.range(-46., 46.), r.range(-9., 3.), r.range(-54., 33.));
         let base = address(q);
+        assert_eq!(base, reference(q));
         assert!(outside(base, q) < 0.00001);
         assert!(address(site(base)) == base);
         let d = distance_squared(q, site(base));

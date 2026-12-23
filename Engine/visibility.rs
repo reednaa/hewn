@@ -144,9 +144,13 @@ impl Batches {
         if let Some(a) = anchors { a.bound(out[1], true); }
     }
     /// Merge neighbouring visible clusters into `submit(first, count)` runs.
-    pub fn visit(&self, view: &Frustum, mut submit: impl FnMut(i32, i32)) {
+    pub fn visit(&self, view: &Frustum, submit: impl FnMut(i32, i32)) {
+        Self::visit_groups(&self.groups, view, submit);
+    }
+    /// A contiguous subset, for example the intact panels between two edits.
+    pub(crate) fn visit_groups(groups: &[Cluster], view: &Frustum, mut submit: impl FnMut(i32, i32)) {
         let (mut first, mut n) = (0, 0);
-        for range in &self.groups {
+        for range in groups {
             if !view.sees(&range.bounds) {
                 if n != 0 { submit(first, n); }
                 n = 0;

@@ -1,6 +1,51 @@
 # Apple silicon physics measurements
 
-## Cutaway
+The [generated valley trials](Valley.md) cover simultaneous tree contacts,
+walking and terrain streaming. The cutaway below isolates fracture and
+debris in the fixed cove.
+
+## Rust cutaway, 23 December 2026
+
+The physics pass groups neighbouring fracture faces in the grass contact
+grid and reuses unchanged branch geometry and mass integrals. Shorter work
+ranges spread the thick end of a taper across workers. Settled chips skip
+distant terrain edits unless a supporting rock could have moved.
+
+We alternated two Rust 1.100.1 release builds on an Apple M1 Pro for
+[seven pairs](PhysicsRustRuns.csv). Both used the same inputs and save
+format. The optimized copy included only the physics changes and the
+terrain edit query. Timings cover simulation and CPU mesh generation for
+frames 1–429. Frame 0 stages the fall. Metal drawing and presentation
+are separate.
+
+| Median of seven runs | Before | After |
+| --- | ---: | ---: |
+| Mean CPU frame, ms | 2.914 | 2.282 |
+| Median CPU frame, ms | 1.170 | 1.142 |
+| 95th percentile, ms | 8.897 | 5.903 |
+| 99th percentile, ms | 12.894 | 8.932 |
+| Maximum, ms | 20.219 | 12.315 |
+| Mean of the 13 frames with branch breaks, ms | 12.115 | 7.091 |
+| Frames over 16.67 ms, out of 429 | 2 | 0 |
+
+System load varied. The ratio of mean times within each pair ranged from
+1.26× to 1.49×, with a median of 1.29×. Mean time and the 95th percentile
+fell in all seven pairs. Median frame time fell in three. The branch
+break row includes frames where the cumulative branch count increased.
+
+All six simulation counters matched on every frame. In a separate
+[replay](physics_replay.rs), the saved world, moving mesh and landed mesh
+also matched in length and Rust `DefaultHasher` digest on all 430 frames.
+Use the [timing script](Physics.py) with a matching reference checkout.
+Run the same replay source and toolchain in both trees and compare CSV
+output. Omit `--every-frame` for the six standard checkpoints.
+
+```sh
+python3 Trials/Performance/Physics.py /path/to/reference --runs 7
+cargo run --release --example physics_replay -- --every-frame
+```
+
+## Earlier C++ cutaway
 
 The headless cutaway runs the same 430 inputs at 60 Hz with a joined soil
 bed. Frame zero stages 22 earlier axe strokes. The remaining 429 frames

@@ -27,14 +27,12 @@ impl<T> Arena<T> {
     }
     #[inline] pub fn len(&self) -> usize { self.size.load(Ordering::Acquire) }
     #[inline] pub fn is_empty(&self) -> bool { self.len() == 0 }
-    /// The bed grows one column at a time, under its `growth` lock.
-    fn push(&self, value: T) -> usize {
-        let id = self.size.load(Ordering::Relaxed);
+    /// Rows can be filled out of order. The bed publishes the new length
+    /// only when the same range is ready in all three stores.
+    fn fill(&self, id: usize, value: T) {
         let k = id - self.dense.len();
         let sheet = self.sheets[k / Self::RUN].get_or_init(|| (0..Self::RUN).map(|_| OnceLock::new()).collect());
         if sheet[k % Self::RUN].set(value).is_err() { unreachable!() }
-        self.size.store(id + 1, Ordering::Release);
-        id
     }
     #[inline] pub fn get(&self, id: usize) -> Option<&T> {
         if let Some(v) = self.dense.get(id) { return Some(v); }
@@ -137,6 +135,9 @@ pub struct Bed {
     pub sites: Vec<V2>,
     /// Offset and depth removed, for plants and embedded stones on this cell.
     pub supports: Arena<V2>,
+    /// Generated handles are in activation order, unrelated to map tiles.
+    /// Each entry dates a contiguous block in the renderer's support array.
+    support_stamps: Vec<i32>,
     pub patches: Vec<BedPatch>,
     pub active: Vec<i32>,
     processing: Vec<i32>,
@@ -212,30 +213,63 @@ impl Bed {
         let _guard = self.growth.lock().unwrap();
         // Another thread may have completed this column in the meantime.
         if let Some(id) = self.addresses.find(source) { return id; }
+        let id = self.cells.len();
+        self.fill_column(id, source);
+        self.publish(id + 1);
+        self.addresses.insert(source, id as i32);
+        id as i32
+    }
+    /// Reserve handles in planting order, including repeated roots and sites
+    /// that already support stones. Exclusive access keeps the new addresses
+    /// private until the workers finish their disjoint ranges.
+    pub(crate) fn plant_sites<'a>(&mut self, roots: impl Iterator<Item = (V2, &'a mut i32)>) {
+        let first = self.cells.len();
+        let mut sites = Vec::new();
+        for (point, handle) in roots {
+            let source = WorldSpec::site_at(point);
+            *handle = self.addresses.find(source).unwrap_or_else(|| {
+                let id = (first + sites.len()) as i32;
+                self.addresses.insert(source, id);
+                sites.push(source);
+                id
+            });
+        }
+        const BLOCK: usize = 512;
+        work_ranges(sites.len().div_ceil(BLOCK), |block| {
+            let start = block * BLOCK;
+            for (i, &source) in sites[start..].iter().take(BLOCK).enumerate() { self.fill_column(first + start + i, source); }
+        });
+        self.publish(first + sites.len());
+    }
+    fn publish(&self, len: usize) {
+        self.rims.caps.size.store(len, Ordering::Release);
+        self.supports.size.store(len, Ordering::Release);
+        self.cells.size.store(len, Ordering::Release);
+    }
+    fn fill_column(&self, id: usize, source: i32) {
         let terrain = self.terrain.as_ref().expect("no terrain");
         let mut c = Column { site: WorldSpec::centre(source), ..Default::default() };
         c.base = terrain.height(c.site);
         c.area = Self::PITCH * Self::PITCH;
         c.source = source as u32;
-        c.moisture = terrain.moisture(c.site, c.base);
-        c.skin = if c.base < terrain.level(c.site) + 0.55 { SAND } else { LOAM };
+        let level = terrain.level(c.site);
+        c.moisture = terrain.moisture_at(c.site, c.base, c.base - level);
+        c.skin = if c.base < level + 0.55 { SAND } else { LOAM };
         if terrain.stratum(c.site, c.base) > 0.8 { c.skin = GRAVEL; }
-        c.color = terrain.tint(c.site, c.base);
+        c.color = terrain.tint_at(c.site, c.base, c.base - level);
         c.top = c.units(0.052 + 0.137 * terrain.field(c.site * 0.52, 65));
         c.subsoil = c.units(0.95);
         c.initial = c.volume();
         c.count = 6;
-        c.start = self.rims.len() as i32;
+        c.start = (6 * id) as i32;
         let site = v2(WorldSpec::x(source) as f32, WorldSpec::z(source) as f32);
         let f = voronoi::Footprint::new(WorldSpec::z(source));
-        self.rims.caps.push(f.rim.map(|r| {
+        self.rims.caps.fill(id, f.rim.map(|r| {
             let p = (site + r) * Self::PITCH;
             Rim { p, y: terrain.height(p), other: -1, joint: -1 }
         }));
-        self.supports.push(V2::ZERO);
-        let id = self.cells.push(c) as i32;
-        self.addresses.insert(source, id);
-        id
+        self.supports.fill(id, V2::ZERO);
+        self.cells.fill(id, c);
     }
     /// Connect only the patch undergoing work, including its one-ring halo.
     pub fn connect(&mut self, id: i32) {
@@ -553,7 +587,9 @@ impl Bed {
         best
     }
     /// Rendering and ray contact share the same cap triangles.
-    #[inline] pub fn rim_height_at(&self, cell: &Column, rim: &Rim, delta: f32) -> f32 {
+    // Both corners of the selected fan triangle use the same style.
+    // Inlining lets the sampler share that branch and the column offset.
+    #[inline(always)] pub fn rim_height_at(&self, cell: &Column, rim: &Rim, delta: f32) -> f32 {
         match self.style {
             BedStyle::Steps => cell.base + delta,
             BedStyle::Voronoi => rim.y + delta,
@@ -666,6 +702,19 @@ impl Bed {
         self.queued[k] = true;
         self.active.push(id);
     }
+    const SUPPORT_BLOCK: usize = 256;
+    /// Refresh a copy of the generated supports. Newly activated columns
+    /// start at zero. The caller provides a zero-filled tail on growth.
+    pub(crate) fn sync_supports(&self, dst: &mut [V2], since: i32) {
+        debug_assert_eq!(dst.len(), self.supports.len());
+        if since < 0 { dst.fill(V2::ZERO); }
+        for (block, &stamp) in self.support_stamps.iter().enumerate() {
+            if stamp == 0 || stamp <= since { continue; }
+            let first = block * Self::SUPPORT_BLOCK;
+            let end = dst.len().min(first + Self::SUPPORT_BLOCK);
+            for (i, v) in dst[first..end].iter_mut().enumerate() { *v = self.supports[first + i]; }
+        }
+    }
     fn stamp(&mut self, n: i32) {
         if n < 0 { return; }
         let patch = Self::patch_of(self.cells[n as usize].source as i32);
@@ -690,6 +739,9 @@ impl Bed {
         let (start, count, source) = (c.start, c.count, c.source as i32);
         self.supports[k] = v2(min(0., c.offset()), c.metres(c.initial - c.top - c.subsoil));
         if self.terrain.is_some() {
+            let block = k / Self::SUPPORT_BLOCK;
+            if self.support_stamps.len() <= block { self.support_stamps.resize(block + 1, 0); }
+            self.support_stamps[block] = self.revision + 1;
             self.modified.insert(source);
             self.changes.push(source);
             self.stamp(id);
@@ -722,6 +774,22 @@ impl Bed {
         let y = ((point.y - Self::Z0) * Self::PER_METRE as f32) as i32;
         let span = 1 + (radius * Self::PER_METRE as f32) as i32;
         ((x - span).max(0), (x + span).min(Self::COLS - 1), (y - span).max(0), (y + span).min(Self::ROWS - 1))
+    }
+    /// Could a terrain edit have changed any of the samples within this
+    /// square? The window includes the staggered sites on either side.
+    pub(crate) fn changed_near(&self, point: V2, radius: f32, since: i32) -> bool {
+        if self.terrain.is_none() {
+            return point.x + radius >= Self::X0 && point.x - radius <= Self::X1
+                && point.y + radius >= Self::Z0 && point.y - radius <= Self::Z1;
+        }
+        let (x0, x1, z0, z1) = self.window(point, radius);
+        if x0 > x1 || z0 > z1 { return false; }
+        let tile = |v| (v + WorldSpec::COLUMNS / 2) / Self::TILE;
+        for z in tile(z0)..=tile(z1) {
+            let row = z * Self::WIDE;
+            if self.stamps[(row + tile(x0)) as usize..=(row + tile(x1)) as usize].iter().any(|&stamp| stamp > since) { return true; }
+        }
+        false
     }
     #[inline] fn handle(&self, i: i32, j: i32) -> i32 { if self.terrain.is_some() { self.activate(WorldSpec::key(i, j)) } else { Self::index(i, j) } }
     /// Visit every free cell of the square around a point, in row order.

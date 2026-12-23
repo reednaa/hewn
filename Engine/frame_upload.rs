@@ -17,6 +17,7 @@ pub struct FrameUpload {
     pub grass_revision: i32,
     pub cuts: i32,
     pub bed_revision: i32,
+    pub support_count: usize,
     pub structure_revision: i32,
     pub patches: [i32; PATCHES],
     pub fractions: Vec<f32>,
@@ -26,7 +27,7 @@ impl Default for FrameUpload {
     fn default() -> FrameUpload {
         FrameUpload {
             submitted: None, people: None, moving: None, poses: None, supports: None, anchors: None,
-            grass_revision: -1, cuts: -1, bed_revision: -1, structure_revision: -1,
+            grass_revision: -1, cuts: -1, bed_revision: -1, support_count: 0, structure_revision: -1,
             patches: [0; PATCHES], fractions: Vec::new(), bent: Vec::new(),
         }
     }
@@ -46,7 +47,9 @@ impl FrameUpload {
             size >= bytes && !(size > 4 * 1024 * 1024 && size > 4 * bytes)
         });
         if !fits { self.moving = Some(Self::buffer(device, bytes + bytes / 4)?); }
-        unsafe { self.moving.as_ref().unwrap().write(0, &mesh.v); }
+        // SAFETY: the slot is idle and the buffer has room for this mesh.
+        let dst = unsafe { self.moving.as_ref().unwrap().slice_mut(mesh.v.len()) };
+        crate::geometry::copy_vertices(dst, &mesh.v);
         Ok(())
     }
 
@@ -96,14 +99,17 @@ impl FrameUpload {
         let (mask, bed) = (&w.support_mask, &w.bed.supports);
         let count = if mask.is_empty() { bed.len() } else { mask.len() };
         let bytes = count * size_of::<V2>();
-        let mut all = w.bed.terrain.is_some() || self.structure_revision != w.structure_revision;
+        let mut all = self.structure_revision != w.structure_revision;
         if self.supports.as_ref().is_none_or(|b| b.size() < bytes) {
             self.supports = Some(Self::buffer(device, 16.max(bytes + 4096))?);
             all = true;
         }
         // SAFETY: no unfinished command reads this slot.
         let out = unsafe { self.supports.as_ref().unwrap().slice_mut::<V2>(count) };
-        if all {
+        if w.bed.terrain.is_some() && mask.is_empty() {
+            if !all && self.support_count < count { out[self.support_count..].fill(V2::ZERO); }
+            w.bed.sync_supports(out, if all { -1 } else { self.bed_revision });
+        } else if all || w.bed.terrain.is_some() {
             if mask.is_empty() { for (d, s) in out.iter_mut().zip(bed.iter()) { *d = *s; } } else { out.copy_from_slice(mask); }
         }
         for (k, (seen, patch)) in self.patches.iter_mut().zip(&w.bed.patches).enumerate() {
@@ -123,6 +129,7 @@ impl FrameUpload {
             for (k, p) in out.iter_mut().enumerate() { *p = w.anchor_support(k as u32 + 1); }
         } else { self.anchors = None; }
         self.structure_revision = w.structure_revision;
+        self.support_count = count;
         self.bed_revision = w.bed.revision;
         Ok(())
     }

@@ -3,6 +3,7 @@ pub use crate::timber_contact::*;
 use crate::voronoi::{self, Footprint};
 use core::ops::{Add, AddAssign, Mul, Sub};
 use shaping::{Extents, Frame};
+use std::sync::Arc;
 
 /// Local material point still attached to a world-space band of fibres. The
 /// band supplies the instantaneous bending axis and the available moment.
@@ -13,21 +14,55 @@ impl Default for TimberTether {
 }
 #[derive(Clone, Copy, Default, Debug)]
 pub struct TimberStump<'a> { pub base: V3, pub top: V3, pub radius: f32, pub wood: Option<&'a WoodGrid> }
+// A bounded, direct-mapped cache. Columns sharing a slot just replace
+// each other's run. Keep this a power of two for the mask in gap_on.
+const STUMP_COLUMNS: usize = 4096;
+/// Starting anywhere in this interval finds the same end of a solid
+/// fibre, or no fibre at all if the rest of the column is empty.
+#[derive(Clone, Copy, Default)]
+struct StumpRun { column: i32, first: i32, end: i32, empty: bool }
+struct StumpSurface<'a> {
+    stump: TimberStump<'a>, height: f32, axis: V3, peak: f32,
+    runs: Vec<StumpRun>,
+}
+impl<'a> StumpSurface<'a> {
+    fn new(stump: &TimberStump<'a>) -> Option<Self> {
+        let height = length(stump.top - stump.base);
+        if !(height > 0.001) { return None; }
+        let axis = (stump.top - stump.base) / height;
+        let peak = stump.wood.map_or(0., |g| (g.state.last as f32 + WoodGrid::RELIEF) * g.pitch - g.local(stump.top).y);
+        Some(Self { stump: *stump, height, axis, peak, runs: vec![] })
+    }
+}
 impl TimberStump<'_> {
     /// Measure penetration against the surviving fibre underneath this
     /// contact. A long tooth on the falling piece starts in a matching
     /// recess, so it must not receive a push from the nominal section.
     pub fn gap(&self, g: &WoodGrid, point: V3) -> f32 {
+        Self::gap_on(g, point, &mut [])
+    }
+    fn gap_on(g: &WoodGrid, point: V3, runs: &mut [StumpRun]) -> f32 {
         let p = g.local(point) / g.pitch;
         let site = voronoi::address(p);
         let col = g.cell(site.x as i32, 0, site.z as i32);
         if col < 0 { return f32::INFINITY; }
-        let solid = |j: i32| g.state.at_row(j, col) == 1;
         let last = g.state.last;
-        let mut j = g.state.first.max((p.y - WoodGrid::RELIEF - 0.0015 / g.pitch).floor() as i32);
-        while j < last && !solid(j) { j += 1; }
-        if j >= last { return f32::INFINITY; }
-        while j < last && solid(j) { j += 1; }
+        let first = g.state.first.max((p.y - WoodGrid::RELIEF - 0.0015 / g.pitch).floor() as i32);
+        if first >= last { return f32::INFINITY; }
+        let mut scratch = StumpRun::default();
+        let run = runs.get_mut(col as usize & (STUMP_COLUMNS - 1)).unwrap_or(&mut scratch);
+        if run.column != col || first < run.first || first >= run.end {
+            let solid = |j: i32| g.state.at_row(j, col) == 1;
+            let mut j = first;
+            while j < last && !solid(j) { j += 1; }
+            let empty = j >= last;
+            while j < last && solid(j) { j += 1; }
+            *run = StumpRun { column: col, first, end: j, empty };
+        }
+        if run.empty { return f32::INFINITY; }
+        // Only the layer is shared. Interpolate the warped end at this
+        // corner's own coordinates, including points on a fan boundary.
+        let j = run.end;
         let end = j as f32 + g.end_offset(v3(site.x, j as f32, site.z), &Footprint::new(site.z as i32), Some(p.xz()));
         (p.y - end) * g.pitch
     }
@@ -73,7 +108,7 @@ impl Matrix {
 }
 /// Raw zeroth, first and second moments. The second moment is symmetric, so
 /// keep its diagonal and the products yz, zx and xy.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug)]
 struct Moments { mass: f64, first: D, square: D, product: D }
 impl Moments {
     #[inline(always)] fn outer(&mut self, p: D, scale: f64) {
@@ -83,7 +118,7 @@ impl Moments {
     }
     /// Signed tetrahedra retain the void left by every excised chip. A
     /// triangular leaf uses area weighting with the same simplex formula.
-    fn faces(&mut self, v: &[Vertex], base: V3, pole: V3, kg: f64, volume: bool, unoriented: bool) -> bool {
+    fn faces(v: &[Vertex], base: V3, pole: V3, volume: bool, unoriented: bool) -> Option<Self> {
         let mut result = Moments::default();
         let root = D::from(pole - base);
         for t in v.chunks_exact(3) {
@@ -105,14 +140,16 @@ impl Moments {
             result.square += square * scale;
             result.product += product * scale;
         }
-        if result.mass.abs() < 1.0e-22 { return false; }
+        if result.mass.abs() < 1.0e-22 { return None; }
         if volume { result.outer(root, result.mass / 20.); }
+        Some(result)
+    }
+    fn include(&mut self, result: &Self, kg: f64) {
         let density = kg / result.mass;
         self.mass += kg;
         self.first += result.first * density;
         self.square += result.square * density;
         self.product += result.product * density;
-        true
     }
     fn finish(mut self, body: &mut TimberDynamics, base: V3) -> bool {
         if !(self.mass > 0.) { return false; }
@@ -142,12 +179,39 @@ impl Spin {
 /// A group of corners, or of patches on a `Skin`, inside a bounding sphere.
 #[derive(Clone, Copy, Debug)]
 struct Sample { point: V3, radius: f32, roll: f32, first: usize, end: usize, limb: i32 }
-#[derive(Clone, Copy, Debug)]
-struct Skin { s: Sample, uid: u32, scar: bool }
+#[derive(Clone, Debug)]
+struct Skin { s: Sample, uid: u32, scar: Option<Arc<Scar>> }
+/// A cut limb can contain thousands of faces. Retain their bounds and
+/// signed volume integral together, before weighting by material mass.
+#[derive(Debug)]
+struct Scar { base: V3, pole: V3, integral: Moments, bark: Bark }
 /// Fracture faces can contain thousands of tiny neighbouring triangles.
 /// Bound consecutive runs separately to cull entire patches of a notch.
 #[derive(Clone, Copy, Debug)]
 struct Patch { center: V3, radius: f32, first: usize, end: usize }
+#[derive(Clone, Default, Debug)]
+struct Bark { facets: Vec<[V3; 3]>, patches: Vec<Patch> }
+impl Bark {
+    fn append(&mut self, v: &[Vertex]) {
+        const PATCH_VERTICES: usize = 48 * 3;
+        self.facets.reserve(v.len() / 3);
+        self.patches.reserve(v.len().div_ceil(PATCH_VERTICES));
+        for run in v.chunks(PATCH_VERTICES) {
+            let first = self.facets.len();
+            let mut bounds = Extents::default();
+            for t in run.chunks_exact(3) {
+                let tri = [t[0].pos(), t[1].pos(), t[2].pos()];
+                for p in tri { bounds.add(p); }
+                self.facets.push(tri);
+            }
+            self.patches.push(Patch { center: bounds.mid(), radius: 0.5 * length(bounds.size()), first, end: self.facets.len() });
+        }
+    }
+    fn matches(&self, v: &[Vertex]) -> bool {
+        self.facets.len() * 3 == v.len()
+            && self.facets.iter().zip(v.chunks_exact(3)).all(|(f, t)| *f == [t[0].pos(), t[1].pos(), t[2].pos()])
+    }
+}
 
 /// One touching point as the narrow phase finds it.
 #[derive(Clone, Copy)]
@@ -189,9 +253,8 @@ pub struct TimberDynamics {
     tensor: Matrix, inverse: Matrix,
     support: Vec<Sample>,
     corners: Vec<V3>,
-    facets: Vec<[V3; 3]>,
+    bark: Bark,
     skins: Vec<Skin>,
-    patches: Vec<Patch>,
     contacts: Vec<Contact>,
     /// The limb end farthest from the mass centre.
     tip: V3, reach2: f32,
@@ -208,54 +271,50 @@ pub struct TimberDynamics {
 impl Default for TimberDynamics {
     fn default() -> Self {
         let none = TimberStrike::default();
-        TimberDynamics { tensor: Matrix::default(), inverse: Matrix::default(), support: vec![], corners: vec![], facets: vec![], skins: vec![],
-            patches: vec![], contacts: vec![], tip: V3::ZERO, reach2: 0., mass: 0., quiet: 0., local_center: V3::ZERO, velocity: V3::ZERO,
+        TimberDynamics { tensor: Matrix::default(), inverse: Matrix::default(), support: vec![], corners: vec![], bark: Bark::default(), skins: vec![],
+            contacts: vec![], tip: V3::ZERO, reach2: 0., mass: 0., quiet: 0., local_center: V3::ZERO, velocity: V3::ZERO,
             omega: V3::ZERO, reaction: V3::ZERO, moment: V3::ZERO, angle_change: 0., impact_impulse: 0., stone_hit: none, soil_hit: none,
             house_hit: none, timber_hit: none, house_face: -1, disturbed: false, branches: BranchStrain::default(), strikes: vec![] }
     }
 }
 impl TimberDynamics {
-    fn skin(&mut self, v: &[Vertex], limb: &TreeLimb, index: i32) {
-        let first = self.patches.len();
-        for run in v.chunks(48 * 3) {
-            let start = self.facets.len();
-            let mut bounds = Extents::default();
-            for t in run.chunks_exact(3) {
-                let tri = [t[0].pos(), t[1].pos(), t[2].pos()];
-                for p in tri { bounds.add(p); }
-                self.facets.push(tri);
-            }
-            self.patches.push(Patch { center: bounds.mid(), radius: 0.5 * length(bounds.size()), first: start, end: self.facets.len() });
-        }
+    fn skin(&mut self, v: &[Vertex], limb: &TreeLimb, index: i32, scar: Option<Arc<Scar>>) {
+        let (first, end) = if let Some(scar) = &scar { (0, scar.bark.patches.len()) } else {
+            let first = self.bark.patches.len();
+            self.bark.append(v);
+            (first, self.bark.patches.len())
+        };
         let r = limb.r0.max(limb.r1);
         let s = Sample { point: (limb.a + limb.b) * 0.5, radius: 0.5 * distance(limb.a, limb.b) + r, roll: 0.5 * (limb.r0 + limb.r1),
-            first, end: self.patches.len(), limb: index };
-        self.skins.push(Skin { s, uid: limb.uid, scar: limb.net_volume > 0. });
+            first, end, limb: index };
+        self.skins.push(Skin { s, uid: limb.uid, scar });
     }
     /// A new bite refits the entire body. Reuse a sibling's ordered contact
-    /// samples only when every fracture triangle is still identical. The
-    /// local limb number may have changed after a fork detached.
-    fn reuse_surface(&mut self, before: &TimberDynamics) -> bool {
-        let Some(now) = self.skins.last() else { return false };
-        let Some(old) = before.skins.iter().find(|old| old.scar && old.uid == now.uid) else { return false };
-        let run = |b: &TimberDynamics, s: &Sample| b.patches[s.first].first..b.patches[s.end - 1].end;
-        if self.facets[run(self, &now.s)] != before.facets[run(before, &old.s)] { return false; }
+    /// samples and volume integral only if the frame, integration pole
+    /// and every fracture triangle still agree. The local limb number
+    /// and material mass may have changed after a fork detached.
+    fn reuse_surface(&mut self, before: &TimberDynamics, base: V3, v: &[Vertex], limb: &TreeLimb, index: i32) -> Option<Arc<Scar>> {
+        let old = before.skins.iter().find(|old| old.uid == limb.uid)?;
+        let scar = old.scar.as_ref()?;
+        if scar.base != base || scar.pole != limb.a || !scar.bark.matches(v) { return None; }
+        let roll = 0.5 * (limb.r0 + limb.r1);
         for s in before.support.iter().filter(|s| s.limb == old.s.limb) {
             let first = self.corners.len();
             self.corners.extend_from_slice(&before.corners[s.first..s.end]);
-            self.support.push(Sample { roll: now.s.roll, first, end: self.corners.len(), limb: now.s.limb, ..*s });
+            self.support.push(Sample { roll, first, end: self.corners.len(), limb: index, ..*s });
         }
-        true
+        Some(Arc::clone(scar))
     }
     fn rock_faces<W: TimberWorld + ?Sized>(&self, w: &W, body: &Frame, mut accept: impl FnMut(&StoneOverlap, &Sample)) {
         let Some(stone) = w.stone_contact() else { return };
-        for Skin { s, .. } in &self.skins {
+        for Skin { s, scar, .. } in &self.skins {
             let pose = self.branches.frame(body, s.limb);
             if !stone.may_touch(pose.point(s.point), s.radius + 0.002) { continue; }
             let mut hit = StoneOverlap::default();
-            for patch in &self.patches[s.first..s.end] {
+            let bark = scar.as_ref().map_or(&self.bark, |scar| &scar.bark);
+            for patch in &bark.patches[s.first..s.end] {
                 if s.end - s.first > 1 && !stone.may_touch(pose.point(patch.center), patch.radius + 0.002) { continue; }
-                for &[a, b, c] in &self.facets[patch.first..patch.end] { stone.intersect(w, pose.point(a), pose.point(b), pose.point(c), &mut hit); }
+                for &[a, b, c] in &bark.facets[patch.first..patch.end] { stone.intersect(w, pose.point(a), pose.point(b), pose.point(c), &mut hit); }
             }
             if hit.normal.y > 0. { accept(&hit, s); }
         }
@@ -452,31 +511,33 @@ impl TimberDynamics {
             normal_response: 0., limb: t.limb, house: t.house, neighbor: t.neighbor, stone: t.stone,
             coupled: resting.is_some_and(|resting| !resting || -impact > 0.36), material: t.material, body_point, other_arm, other_point });
     }
-    fn gather<W: TimberWorld + ?Sized, P: Peers + ?Sized>(&mut self, w: &W, pose: &Frame, stump: Option<&TimberStump>, dt: f32,
+    fn gather<W: TimberWorld + ?Sized, P: Peers + ?Sized>(&mut self, w: &W, pose: &Frame, mut contact: Option<&mut StumpSurface>, dt: f32,
         neighbors: &[TimberNeighbor], peers: &mut P) {
         let mut contacts = std::mem::take(&mut self.contacts);
         contacts.clear();
         let com = self.center(pose);
         let mut add = |t: Touch| self.touch(&mut contacts, pose, com, t, neighbors, peers);
-        let stump = stump.map(|s| (s, length(s.top - s.base))).filter(|s| s.1 > 0.001);
         for s in &self.support {
             let fibre = self.branches.frame(pose, s.limb);
             let p = fibre.point(s.point);
             let (r, corners) = (s.radius, &self.corners[s.first..s.end]);
-            if let Some((stump, height)) = stump {
-                let up_stem = (stump.top - stump.base) / height;
-                let peak = stump.wood.map_or(0., |g| (g.state.last as f32 + WoodGrid::RELIEF) * g.pitch - g.local(stump.top).y);
+            if let Some(surface) = contact.as_deref_mut() {
+                let (stump, height, up_stem, peak) = (surface.stump, surface.height, surface.axis, surface.peak);
                 let d = p - stump.top;
                 let h = dot(d, up_stem);
                 if h < r + 0.003 + peak && h > -height - r && length(d - up_stem * h) < stump.radius + r + 0.003 {
                     let mut t = Touch { gap: SKIN, radius: s.roll, ..Default::default() };
+                    if surface.runs.is_empty() && let Some(g) = stump.wood {
+                        surface.runs.resize((g.layer() as usize).min(STUMP_COLUMNS), StumpRun::default());
+                    }
                     for &corner in corners {
                         let q = p + fibre.direction(corner) - stump.top;
                         let mut axial = dot(q, up_stem);
+                        if axial >= t.gap + peak || axial < -height { continue; }
                         let radial = q - up_stem * axial;
                         let rim = length(radial) - stump.radius;
-                        if axial >= t.gap + peak || rim >= t.gap || axial < -height { continue; }
-                        if let Some(grain) = stump.wood { axial = stump.gap(grain, q + stump.top); }
+                        if rim >= t.gap { continue; }
+                        if let Some(grain) = stump.wood { axial = TimberStump::gap_on(grain, q + stump.top, &mut surface.runs); }
                         let gap = axial.max(rim);
                         if gap >= t.gap { continue; }
                         t = Touch { gap, n: if axial >= rim { up_stem } else { unit(radial) }, p: q + stump.top, ..t };
@@ -662,6 +723,10 @@ impl TimberDynamics {
     pub fn wake(&mut self) { self.quiet = 0.; }
     #[inline] pub fn center(&self, pose: &Frame) -> V3 { pose.point(self.local_center) }
     pub fn clearance<W: TimberWorld + ?Sized>(&self, world: &W, pose: &Frame) -> f32 {
+        self.clearance_until(world, pose, f32::NEG_INFINITY)
+    }
+    /// Return the minimum gap, or any gap strictly below `stop` if one exists.
+    pub(crate) fn clearance_until<W: TimberWorld + ?Sized>(&self, world: &W, pose: &Frame, stop: f32) -> f32 {
         let mut gap = f32::INFINITY;
         for s in &self.support {
             let fibre = self.branches.frame(pose, s.limb);
@@ -669,6 +734,7 @@ impl TimberDynamics {
             for &corner in &self.corners[s.first..s.end] {
                 let q = p + fibre.direction(corner);
                 gap = gap.min(q.y - wood_support(world, q.x, q.z));
+                if gap < stop { return gap; }
             }
         }
         self.rock_faces(world, pose, |hit, _| gap = gap.min(hit.gap));
@@ -768,7 +834,8 @@ impl TimberDynamics {
                 flux += n;
                 total += n.len();
             }
-            if !moments.faces(&shape.v, base, base, grams as f64 * 0.001, true, flux.len() > 0.0001 * total) { return false; }
+            let Some(integral) = Moments::faces(&shape.v, base, base, true, flux.len() > 0.0001 * total) else { return false };
+            moments.include(&integral, grams as f64 * 0.001);
             self.surface(&shape.v, 0.005, -1);
         }
         for (i, limb) in shape.limbs.iter().enumerate() {
@@ -776,16 +843,26 @@ impl TimberDynamics {
             let Some(v) = shape.v.get(limb.first as usize..(limb.first + limb.count) as usize) else { return false };
             if v.is_empty() || !v.len().is_multiple_of(3) { return false; }
             if limb.role == TreeRole::Foliage {
-                if kg > 0. && !moments.faces(v, base, limb.a, kg, false, false) { return false; }
+                if kg > 0. {
+                    let Some(integral) = Moments::faces(v, base, limb.a, false, false) else { return false };
+                    moments.include(&integral, kg);
+                }
                 continue;
             }
             let i = i as i32;
-            self.skin(v, limb, i);
             if limb.net_volume > 0. {
-                if !moments.faces(v, base, limb.a, kg, true, false) { return false; }
-                if !self.reuse_surface(&before) { self.surface(v, 0.5 * (limb.r0 + limb.r1), i); }
+                let scar = if let Some(scar) = self.reuse_surface(&before, base, v, limb, i) { scar } else {
+                    let Some(integral) = Moments::faces(v, base, limb.a, true, false) else { return false };
+                    let mut bark = Bark::default();
+                    bark.append(v);
+                    self.surface(v, 0.5 * (limb.r0 + limb.r1), i);
+                    Arc::new(Scar { base, pole: limb.a, integral, bark })
+                };
+                moments.include(&scar.integral, kg);
+                self.skin(v, limb, i, Some(scar));
                 continue;
             }
+            self.skin(v, limb, i, None);
             let (a, b) = (limb.r0 as f64, limb.r1 as f64);
             let d = a * a + a * b + b * b;
             if limb.sides < 3 || limb.sides > 16 || d <= 0. { return false; }
@@ -831,6 +908,9 @@ impl TimberDynamics {
         let dt = dt.min(0.5);
         let steps = clamp((dt * 240. - 0.0001).ceil() as i32, 1, 120);
         let h = dt / steps as f32;
+        // The stump is immutable across these substeps. Never reuse a
+        // cached run after the caller can have cut or replaced the grid.
+        let mut surface = stump.and_then(StumpSurface::new);
         for _ in 0..steps {
             self.branches.advance(h);
             if let Some(hinge) = hinge.filter(|t| length_squared(t.axis) > 0.01) {
@@ -839,7 +919,7 @@ impl TimberDynamics {
                 continue;
             }
             self.drift(pose, h);
-            self.gather(world, pose, stump, h, neighbors, peers);
+            self.gather(world, pose, surface.as_mut(), h, neighbors, peers);
             self.collide(pose, h, neighbors, peers);
             // A trunk balancing on a small branch may rotate slowly
             // around its base while the crown still moves appreciably.

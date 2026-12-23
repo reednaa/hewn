@@ -75,13 +75,11 @@ impl Blossoms {
             i = end;
         }
     }
-    #[inline] fn place(&self, h: &Head, f: &shaping::Frame, out: &mut [Vertex]) {
-        for (v, p) in out.iter_mut().zip(&self.points[h.first..h.end]) { *v = Vertex::new(f.point(p.p), f.direction(p.n), p.tint, PETAL); }
+    #[inline] fn vertices(&self, h: &Head, f: shaping::Frame) -> impl ExactSizeIterator<Item = Vertex> + use<'_> {
+        self.points[h.first..h.end].iter().map(move |p| Vertex::new(f.point(p.p), f.direction(p.n), p.tint, PETAL))
     }
     pub fn draw(&self, out: &mut Mesh, h: &Head, f: &shaping::Frame) {
-        let start = out.v.len();
-        out.v.resize(start + h.end - h.first, Vertex::default());
-        self.place(h, f, &mut out.v[start..]);
+        out.v.extend(self.vertices(h, *f));
     }
     /// Draw the heads of uncut stems outside the covered cells of `mask`.
     pub fn living(out: &mut Mesh, m: &Meadow, bed: &Bed, mask: &[V2]) {
@@ -90,7 +88,7 @@ impl Blossoms {
             let id = flowers.first as usize + i;
             if m.retained[id] != 1. || (!mask.is_empty() && mask.get(m.stems[id].cell as usize).is_some_and(|s| s.y > 1.99)) { return 0; }
             flowers.heads[i].end - flowers.heads[i].first
-        }, |i, dst| flowers.place(&flowers.heads[i], &Self::frame(&m.ribbon(bed, flowers.first + i as i32)), dst));
+        }, |i| flowers.vertices(&flowers.heads[i], Self::frame(&m.ribbon(bed, flowers.first + i as i32))));
     }
     pub fn test(&self, h: &Head, f: &shaping::Frame, sweep: &PlantSweep, hit: &mut SweepHit) {
         if !sweep.near(f.origin - h.radius, f.origin + h.radius) { return; }

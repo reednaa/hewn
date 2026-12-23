@@ -172,6 +172,34 @@ fn log(id: u64, axis: V3, radius: f32, h: f32) -> Downwood {
     assert!(body.wake());
     body
 }
+/// Two crossed logs must exchange exactly the same impulses when other
+/// falling trees activate the per-body bounds in the neighbor search.
+fn crowded_logs() {
+    let (mut pair, mut crowd) = (Rig::default(), Rig::default());
+    let mut upper = log(12, X, 0.074, 1.7);
+    upper.motion.velocity = -Y * 4.;
+    pair.forest.wood = vec![upper, log(13, Z, 0.09, 1.1)];
+    crowd.forest.wood = pair.forest.wood.clone();
+    for i in 0..4 {
+        let mut other = log(14 + i, Z, 0.09, 3.);
+        other.pose.origin.x = 4. + 3. * i as f32;
+        crowd.forest.wood.push(other);
+    }
+    pair.forest.rebuild(true);
+    crowd.forest.rebuild(true);
+    let mut hit = false;
+    for _ in 0..70 {
+        pair.tick();
+        crowd.tick();
+        for (a, b) in pair.forest.wood.iter().zip(&crowd.forest.wood) {
+            assert_eq!(a.pose, b.pose);
+            assert_eq!(a.motion.velocity, b.motion.velocity);
+            assert_eq!(a.motion.omega, b.motion.omega);
+            hit |= a.motion.timber_hit.joules > 0.;
+        }
+    }
+    assert!(hit);
+}
 fn crossed_logs() {
     let mut w = Rig::default();
     let mut base = log(72, Z, 0.14, 0.15);
@@ -264,6 +292,7 @@ fn main() {
         dropped(0.030, 1.35, rock, false);
         dropped(0.010, 0.001, rock, false);
     }
+    crowded_logs();
     crossed_logs();
     roof();
 }

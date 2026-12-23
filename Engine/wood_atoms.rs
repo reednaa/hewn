@@ -437,7 +437,8 @@ pub mod wood {
                         // No side of the limb reaches this cell.
                         if clipped { out.outline.extend(foot.rim.map(|r| r + v2(i as f32, k as f32))); }
                     } else {
-                        let face = self.profile.bond_face(id, clipped.then_some(&mut out.outline));
+                        let base = v3(i as f32, (end - 1) as f32, k as f32);
+                        let face = self.profile.bond_face_of(&foot, base, clipped.then_some(&mut out.outline));
                         if !(face.area > 0.) { continue; }
                         area = area.min(face.area);
                         d = face.center - p;
@@ -490,7 +491,9 @@ pub mod wood {
         }
     }
     pub fn stress(s: &Slice, g: &WoodGrid) -> Stress {
-        let (xx, zz, xz) = s.second_moments(g);
+        stress_from_moments(s, g, s.second_moments(g))
+    }
+    pub(crate) fn stress_from_moments(s: &Slice, g: &WoodGrid, (xx, zz, xz): (f32, f32, f32)) -> Stress {
         let determinant = (xx * zz - xz * xz).max(1.0e-25);
         let area = s.area.max(1.0e-12);
         let load = dot(s.load, g.y);

@@ -102,6 +102,61 @@ fn notch() {
     assert!(after.clearance(&terrain, &pose).abs() < 0.0025);
 }
 
+/// A fork can lose mass while its neighbour retains an identical cut.
+/// Reusing its contact points and moments must agree with a fresh fit.
+fn refit() {
+    let start = v3(1., 0.8, 4.);
+    let mut m = straight(start, 1.5, 0.1);
+    treeparts::rod(&mut m, 0, TreeRole::Branch, start + Y, start + Y + X, 0.06, 0.03, 8, 0x735833);
+    for limb in &mut m.limbs { limb.net_volume = treeparts::volume(limb); }
+    let mut cached = body(&m);
+    let f = along(v3(2., 0.75, 4.), v3(0.3, 0.7, 0.48));
+    let mut compare = |m: &Mesh| {
+        let fresh = body(m);
+        assert!(cached.fit(m, 0));
+        assert_eq!(cached.mass, fresh.mass);
+        assert_eq!(cached.local_center, fresh.local_center);
+        for axis in [X, Y, Z] {
+            assert_eq!(cached.inertia(&f, axis), fresh.inertia(&f, axis));
+            assert_eq!(cached.inverse_inertia(&f, axis), fresh.inverse_inertia(&f, axis));
+        }
+        assert_eq!(cached.clearance(&Ground::default(), &f), fresh.clearance(&Ground::default(), &f));
+    };
+    m.limbs[0].grams -= 13;
+    compare(&m);
+    m.v.last_mut().unwrap().x += 0.015;
+    compare(&m);
+    m.limbs[1].a.z += 0.028;
+    compare(&m);
+    m.limbs[0].a.y += 0.12;
+    compare(&m);
+}
+
+/// One frame may reuse a fibre run across several collision solves.
+/// Rebuilding from the grid before each substep must give the same motion,
+/// including after the supporting layer has been cut away.
+fn stump_contacts() {
+    let trunk = straight(V3::ZERO, 1.2, 0.14);
+    let mut grid = wood::lattice(&trunk, 0);
+    grid.mask(0, 100);
+    let top = Y * (100. * grid.pitch);
+    let mut batch = body(&straight(top, 0.52, 0.126));
+    batch.velocity = v3(0.074, -0.8, 0.019);
+    let mut single = batch.clone();
+    let (mut a, mut b) = (Frame::default(), Frame::default());
+    let h = 1. / 240.;
+    for frame in 0..5 {
+        if frame == 2 { grid.mask(0, 97); }
+        let stump = TimberStump { base: V3::ZERO, top, radius: 0.14, wood: Some(&grid) };
+        assert!(!batch.step(&AIR, &mut a, h * 4., None, Some(&stump), &[], &mut ()));
+        for _ in 0..4 { assert!(!single.step(&AIR, &mut b, h, None, Some(&stump), &[], &mut ())); }
+        if frame == 0 { assert!(batch.velocity.y > -0.8); }
+        assert_eq!(a, b);
+        assert_eq!(batch.velocity, single.velocity);
+        assert_eq!(batch.omega, single.omega);
+    }
+}
+
 fn hinge() {
     let level = Ground::default();
     for side in [1f32, -1.] {
@@ -386,6 +441,8 @@ fn drops() {
 fn main() {
     inertia();
     notch();
+    refit();
+    stump_contacts();
     hinge();
     flight();
     slender_branches();

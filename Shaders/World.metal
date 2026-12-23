@@ -167,7 +167,7 @@ float3 atmosphere(float3 d,constant U& u){
     float3 horizon=float3(1.0,.94,.785);
     float3 sky=mix(horizon,float3(.24,.741,.936),smoothstep(-.06,.3,d.y));
     sky=mix(sky,float3(.063,.38,.728),smoothstep(.13,.95,d.y));
-    if(d.y>0.){
+    if(d.y>0.&&u.sun.w==0.){
         float2 plane=d.xz/(d.y+.04);
         float2 coord=plane*.95+float2(2.5+u.eye.w*.009,-4.);
         float cl=fbm(coord)+.065*noise(coord*12.);
@@ -312,6 +312,33 @@ float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> loc
 fragment float4 surface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
                         depth2d<float> fine [[texture(6)]]){
     return shadeSurface(i,u,shadow,local,fine);
+}
+// Bed, distant ground and valley pages emit flat soil triangles in world
+// space. Interpolate only position and carry the three packed face words.
+struct Ground {
+    float4 position [[position]];
+    float3 p;
+    uint normal [[flat]];
+    uint albedo [[flat]];
+    uint attrs [[flat]];
+    float clip [[clip_distance]];
+};
+vertex Ground ground(uint vid [[vertex_id]],uint cell [[instance_id]],
+                     device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]]){
+    // Each intact valley fan is one instance. All other draws use cell 0.
+    Vertex a=v[vid+18*cell];
+    Ground h;
+    h.p=a.p; h.normal=a.normal; h.albedo=a.albedo; h.attrs=a.attrs;
+    h.position=project(h.p,u);
+    h.clip=u.axis.w==1.?h.p.y-u.hydro.y+.01:1.;
+    return h;
+}
+fragment float4 groundSurface(Ground i [[stage_in]],constant U& u [[buffer(1)]],depth2d<float> shadow [[texture(0)]],
+                              depth2d<float> local [[texture(4)]],depth2d<float> fine [[texture(6)]]){
+    Hit h;
+    h.p=h.rest=i.p; h.n=normalize(unpack(i.normal).zyx*2.-1.);
+    h.color=unpack(i.albedo); h.attrs=i.attrs; h.bary=0.;
+    return shadeSurface(h,u,shadow,local,fine);
 }
 #include "Human.metal"
 float3 water(float3 scene,float3 p,float3 ray,float thickness,float2 uv,constant U& u,

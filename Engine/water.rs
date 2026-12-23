@@ -2,6 +2,7 @@ pub use crate::bed::*;
 use crate::contact::ContactIndex;
 use crate::mesh::TreeRole;
 use crate::world::World;
+use std::ops::Range;
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct WaterCell { pub depth: f64, pub bed: f32, pub qx: f32, pub qz: f32 }
@@ -96,7 +97,11 @@ impl Flow {
         let size = Self::W * Self::W;
         let mut f = Flow { bed: vec![Self::CLOSED; size], head: Vec::new(), qx: vec![0.; size], qz: vec![0.; size],
             share: vec![1.; size], depth: vec![0.; size], rows: vec![(Self::W, 0); Self::W] };
-        for (i, c) in cells.iter().enumerate() { f.bed[Self::at(i)] = c.bed; }
+        for (i, c) in cells.iter().enumerate() {
+            let k = Self::at(i);
+            f.bed[k] = c.bed;
+            f.depth[k] = c.depth;
+        }
         f.head = f.bed.clone();
         f
     }
@@ -106,14 +111,35 @@ impl Flow {
         *r = (r.0.min(x), r.1.max(x + 1));
     }
     /// The columns of a row that water can reach within one step.
-    #[inline] fn reach(&self, z: usize) -> std::ops::Range<usize> {
+    #[inline] fn reach(&self, z: usize) -> Range<usize> {
         let near = &self.rows[z.max(1) - 1..(z + 2).min(Self::W)];
         let (lo, hi) = near.iter().fold((Self::W, 0), |a, r| (a.0.min(r.0), a.1.max(r.1)));
         if lo < hi { lo - 1..hi + 1 } else { 0..0 }
     }
+    /// At sea level zero discharge stays zero, even on the open boundary.
+    /// Trim only exact equilibrium at either end of the grid. Each substep
+    /// can carry water one row farther. A changed bed or depth also needs
+    /// to be exchanged and published, even on a dry bank.
+    fn moving_rows(&self, cells: &[WaterCell], steps: usize) -> Range<usize> {
+        let moving = |z| {
+            let r = self.reach(z);
+            for x in r.start.max(1)..r.end.min(Self::N + 1) {
+                let i = (z - 1) * Self::N + x - 1;
+                let k = z * Self::W + x;
+                let c = &cells[i];
+                if c.qx.to_bits() | c.qz.to_bits() != 0 || c.bed != self.bed[k]
+                    || c.depth != self.depth[k] || c.depth != max(0., -c.bed) as f64 { return true; }
+            }
+            false
+        };
+        let mut rows = 1..=Self::N;
+        let Some(first) = rows.find(|&z| moving(z)) else { return 0..0 };
+        let last = rows.rfind(|&z| moving(z)).unwrap_or(first);
+        first.saturating_sub(steps)..(last + 1 + steps).min(Self::W - 1)
+    }
     /// Visit every cell of the grid within reach, as its index here and there.
-    fn exchange(&mut self, mut visit: impl FnMut(usize, usize, &mut Flow)) {
-        for z in 1..=Self::N {
+    fn exchange(&mut self, rows: Range<usize>, mut visit: impl FnMut(usize, usize, &mut Flow)) {
+        for z in rows.start.max(1)..rows.end.min(Self::N + 1) {
             let r = self.reach(z);
             for x in r.start.max(1)..r.end.min(Self::N + 1) { visit((z - 1) * Self::N + x - 1, z * Self::W + x, self); }
         }
@@ -134,16 +160,21 @@ impl Flow {
             q[i] = if dry | still { 0. } else { v.max(-limit).min(limit) };
         }
     }
-    fn step(&mut self, barriers: &Barriers, dt: f32) {
+    fn step(&mut self, barriers: &Barriers, dt: f32, active: Range<usize>) {
         const W: usize = Flow::W;
-        let rows: Vec<(usize, std::ops::Range<usize>)> = (0..W - 1).map(|z| (z * W, self.reach(z))).filter(|r| !r.1.is_empty()).collect();
-        let span = |base: usize, r: &std::ops::Range<usize>| base + r.start..base + r.end.min(W - 1);
+        let mut rows = Vec::with_capacity(active.len() + 1);
+        rows.extend(active.clone().map(|z| (z * W, self.reach(z))).filter(|r| !r.1.is_empty()));
+        // Flux at the last active row reads the head one row farther south.
+        let count = rows.len();
+        if active.end <= Self::N { rows.push((active.end * W, self.reach(active.end))); }
+        let span = |base: usize, r: &Range<usize>| base + r.start..base + r.end.min(W - 1);
         let Flow { bed, head, qx, qz, share, depth, .. } = self;
         for (base, r) in &rows {
             let k = span(*base, r);
             for ((h, b), d) in head[k.clone()].iter_mut().zip(&bed[k.clone()]).zip(&depth[k]) { *h = b + *d as f32; }
         }
-        for (base, r) in &rows {
+        let rows = &rows[..count];
+        for (base, r) in rows {
             let k = span(*base, r);
             let (e, s) = (k.start + 1..k.end + 1, k.start + W..k.end + W);
             Self::flux(&mut qx[k.clone()], [&head[k.clone()], &head[e.clone()]], [&bed[k.clone()], &bed[e]], dt);
@@ -168,7 +199,7 @@ impl Flow {
                 out[i] = (depth[i] as f32 * 0.999999 / o.max(1.0e-30)).min(1.);
             }
         }
-        for (base, r) in &rows {
+        for (base, r) in rows {
             let k = span(*base, r);
             let n = k.len();
             let (own, e, s) = (&share[k.clone()], &share[k.start + 1..][..n], &share[k.start + W..][..n]);
@@ -381,9 +412,12 @@ impl WaterSystem {
     /// Advance the water alone by a number of equal steps.
     fn run(&mut self, dt: f32, steps: i32) {
         const N: usize = WaterSystem::N as usize;
+        let rows = if self.spring < 0 { self.flow.moving_rows(&self.cells, steps as usize) } else { 0..N + 1 };
+        if rows.is_empty() { return; }
         let area = Self::AREA as f64;
         let WaterSystem { cells, flow, route, boundary, wet, all, surface, .. } = self;
-        flow.exchange(|i, k, f| {
+        // Include the incoming discharge on the north face of the first row.
+        flow.exchange(rows.start.saturating_sub(1)..rows.end, |i, k, f| {
             let c = &cells[i];
             (f.bed[k], f.depth[k], f.qx[k], f.qz[k]) = (c.bed, c.depth, c.qx, c.qz);
         });
@@ -400,9 +434,9 @@ impl WaterSystem {
                 if change > 0. { self.incoming += change * area; } else { self.outgoing -= change * area; }
                 flow.depth[k] += change;
             }
-            flow.step(all, dt);
+            flow.step(all, dt, rows.clone());
         }
-        flow.exchange(|i, k, f| {
+        flow.exchange(rows, |i, k, f| {
             let c = &mut cells[i];
             (c.depth, c.qx, c.qz) = (f.depth[k], f.qx[k], f.qz[k]);
             surface[i] = v2(c.bed + c.depth as f32, c.depth as f32);

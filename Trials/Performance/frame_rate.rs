@@ -13,8 +13,52 @@ use trial::argument;
 #[derive(Clone, Copy, Default)]
 struct Sample { step: f64, encode: f64, gpu: f64, end: f64, moving: usize }
 
+/// Visit the classic bed, return to the first view, then switch landscapes.
+/// Drain the queue before each memory sample. Readback stays out of timing runs.
+fn residency() -> Res {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut r = Renderer::new()?;
+    r.configure(2560, 1440, AA_MSAA, DisplaySettings::default())?;
+    r.look = 3;
+    let dst = r.texture(2560, 1440, Renderer::PIXEL, true)?;
+    let sample = |r: &mut Renderer, w: &World, eye: Eye, i: usize| -> Res {
+        let digest = autoreleasepool(|_| -> Res<u64> {
+            let cmd = r.render(w, eye, 0., &dst, None)?;
+            cmd.commit();
+            finish(&cmd)?;
+            let mut hash = DefaultHasher::new();
+            hash.write(&r.read(&dst));
+            Ok(hash.finish())
+        })?;
+        let scene = if w.terrain.is_some() { "valley" } else { "cove" };
+        println!("{scene},{i},{:.3},{digest:016x}", r.device.currentAllocatedSize() as f64 / 1048576.);
+        Ok(())
+    };
+    println!("scene,view,metal_mib,pixel_hash");
+    let mut w = Box::<World>::default();
+    w.build(None)?;
+    r.upload(&w)?;
+    sample(&mut r, &w, w.camera(0.), 0)?;
+    for row in 0..6 {
+        let z = -5. + 6. * row as f32;
+        for col in 0..7 {
+            let x = (if row % 2 == 0 { col } else { 6 - col }) as f32 * 6. - 18.;
+            let eye = Eye::new(v3(x, w.ground(x, z) + 1.58, z), 0., -0.72);
+            sample(&mut r, &w, eye, 1 + row * 7 + col)?;
+        }
+    }
+    sample(&mut r, &w, w.camera(0.), 43)?;
+    drop(w);
+    let mut valley = Box::<World>::default();
+    valley.generate(7);
+    valley.build(None)?;
+    r.upload(&valley)?;
+    sample(&mut r, &valley, valley.camera(0.), 0)
+}
+
 fn main() -> Res {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() == 2 && args[1] == "--residency" { return residency(); }
     let frames = argument(&args, 1, 240);
     let shot = args.get(2).map_or("idle", |s| s);
     let [width, aa, depth, hud, scene] = [(3, 2560), (4, AA_MSAA), (5, 2), (6, 1), (7, 0)].map(|(i, d)| argument(&args, i, d));
@@ -22,6 +66,7 @@ fn main() -> Res {
         || !(0..=4).contains(&hud) || !(0..=2).contains(&scene) || (trial::staged(shot) && scene != 0)
         || !(trial::staged(shot) || matches!(shot, "idle" | "walk" | "ground") || Exhibit::has(shot)) {
         eprintln!("usage: {} [frames [shot [width [aa [in-flight [hud [scene]]]]]]]", args[0]);
+        eprintln!("       {} --residency", args[0]);
         std::process::exit(2);
     }
     let (height, depth) = (width * 9 / 16, depth as usize);
