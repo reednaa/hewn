@@ -5,6 +5,8 @@ pub use crate::inventory::*;
 pub use crate::soil_impact::*;
 pub use crate::stone_contact::*;
 pub use crate::wood_debris::*;
+use crate::grove::DistantTree;
+use crate::work_ranges::work_each;
 use shaping::Frame;
 use std::mem::take;
 
@@ -138,9 +140,10 @@ impl Downwood {
     }
 }
 
-/// A run of `standing` which belongs to one tree or one resting body.
+/// A run of `standing` which belongs to one tree or one resting body. `stamp`
+/// is the last revision that changed any of its vertices.
 #[derive(Clone, Copy, Default, Debug)]
-pub struct ForestSpan { pub first: i32, pub end: i32, pub tree: i32, pub body: i32, pub foliage: shaping::Extents }
+pub struct ForestSpan { pub first: i32, pub end: i32, pub tree: i32, pub body: i32, pub foliage: shaping::Extents, pub id: u64, pub stamp: i32 }
 #[derive(Clone, Copy, Debug)]
 pub struct ForestHit { pub body: i32, pub tree: i32, pub face: i32, pub location: V3, pub plane: treeparts::Cut }
 impl Default for ForestHit { fn default() -> Self { ForestHit { body: -1, tree: -1, face: -1, location: V3::ZERO, plane: Default::default() } } }
@@ -257,36 +260,65 @@ impl Forest {
     fn rebuild_from(&mut self, roots: bool, mut first_body:usize) {
         let roots = roots || self.root_revision == 0 || self.root_spans as usize != self.trees.len();
         let (standing, spans) = (&mut self.standing, &mut self.spans);
-        let close = |standing: &Mesh, spans: &mut Vec<ForestSpan>, first: usize, tree: i32, body: i32| {
+        let revision = self.revision + 1;
+        // The resting bodies before this change. Most of them stay as they are.
+        let rooted = spans.partition_point(|s| s.tree >= 0);
+        let tail = spans.get(rooted).map_or(standing.v.len(), |s| s.first as usize);
+        let same = |a: &[Vertex], b: &[Vertex]| vertex_bytes(a) == vertex_bytes(b);
+        let extent = |v: &[Vertex]| {
             let mut foliage = shaping::Extents::default();
-            for v in standing.v[first..].iter().filter(|v| v.attrs & 255 == LEAF) { foliage.add(v.pos()); }
-            spans.push(ForestSpan { first: first as i32, end: standing.v.len() as i32, tree, body, foliage });
+            for v in v.iter().filter(|v| v.attrs & 255 == LEAF) { foliage.add(v.pos()); }
+            foliage
         };
+        let old: (Vec<ForestSpan>, Vec<Vertex>, usize);
         if roots {
             first_body = 0;
             self.windup = None;
-            standing.v.clear();
-            spans.clear();
-            for (i, t) in self.trees.iter().enumerate() {
+            old = (spans.split_off(rooted), standing.v.split_off(tail), tail);
+            // One strike changes one tree. Only what follows it has to move.
+            let kept: Vec<bool> = {
+                let mut kept = vec![false; self.trees.len()];
+                let (trees, spans, v) = (&self.trees, &*spans, &standing.v);
+                work_each(&mut kept, |i, kept| *kept = spans.get(i).is_some_and(|s| s.id == trees[i].shape.tree_id && same(&v[s.first as usize..s.end as usize], &trees[i].shape.v)));
+                kept
+            };
+            let steady = kept.iter().position(|k| !k).unwrap_or(kept.len());
+            standing.v.truncate(steady.checked_sub(1).map_or(0, |i| spans[i].end as usize));
+            let moved = spans.split_off(steady);
+            for (i, t) in self.trees.iter().enumerate().skip(steady) {
                 let first = standing.v.len();
                 standing.v.extend_from_slice(&t.shape.v);
-                close(standing, spans, first, i as i32, -1);
+                let place = ForestSpan { first: first as i32, end: standing.v.len() as i32, ..Default::default() };
+                spans.push(match moved.get(i - steady) {
+                    Some(s) if kept[i] => ForestSpan { first: place.first, end: place.end, ..*s },
+                    _ => ForestSpan { tree: i as i32, body: -1, foliage: extent(&t.shape.v), id: t.shape.tree_id, stamp: revision, ..place },
+                });
             }
             self.root_revision += 1;
             self.root_vertices = standing.v.len() as i32;
             self.root_spans = self.trees.len() as i32;
         } else {
             let keep = spans.partition_point(|s| s.body < first_body as i32);
-            spans.truncate(keep);
-            standing.v.truncate(spans.last().map_or(0, |s| s.end as usize));
+            let base = spans.get(keep).map_or(standing.v.len(), |s| s.first as usize);
+            old = (spans.split_off(keep), standing.v.split_off(base), base);
         }
         let prefix = if roots { 0 } else { standing.v.len() as i32 };
+        // Bodies keep their order, so the next one is nearly always next.
+        let mut at = 0;
         self.active = self.wood[..first_body].iter().filter(|p|p.moving()).count() as i32;
         for (i, body) in self.wood.iter().enumerate().skip(first_body) {
             if body.moving() { self.active += 1; continue; }
             let first = standing.v.len();
             body.submit(standing);
-            close(standing, spans, first, -1, i as i32);
+            let v = &standing.v[first..];
+            let place = ForestSpan { first: first as i32, end: standing.v.len() as i32, tree: -1, body: i as i32, id: body.id, ..Default::default() };
+            let k = (at..old.0.len()).chain(0..at).find(|&k| old.0[k].id == body.id);
+            if let Some(k) = k { at = k + 1; }
+            let prior = k.map(|k| &old.0[k]).filter(|s| same(&old.1[s.first as usize - old.2..s.end as usize - old.2], v));
+            spans.push(match prior {
+                Some(s) => ForestSpan { foliage: s.foliage, stamp: s.stamp, ..place },
+                None => ForestSpan { foliage: extent(v), stamp: revision, ..place },
+            });
         }
         self.index.build(&self.standing, prefix, false);
         self.revision += 1;
@@ -300,6 +332,13 @@ impl Forest {
         self.wounds.v.clear();
         for t in &self.trees { crate::scars::dress(&t.shape, now, &mut self.wounds, |_, p| p, |_, n| n); }
         for p in self.wood.iter().filter(|p| !p.moving()) { p.wounds(now, &mut self.wounds); }
+    }
+    /// All wood at rest, as the renderer sees it. In the order of `spans`.
+    pub fn distant(&self) -> Vec<DistantTree<'_>> {
+        self.spans.iter().map(|s| {
+            let shape = if s.tree >= 0 { &self.trees[s.tree as usize].shape } else { &self.wood[s.body as usize].shape };
+            DistantTree { id: s.id, stamp: s.stamp, limbs: &shape.limbs, skin: &self.standing.v[s.first as usize..s.end as usize] }
+        }).collect()
     }
     /// The owner of a face of `standing`.
     pub fn span_of(&self, face: i32) -> Option<&ForestSpan> { self.spans.get(self.spans.partition_point(|r| r.end <= face)) }

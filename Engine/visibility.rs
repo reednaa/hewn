@@ -26,6 +26,8 @@ pub struct Frustum {
     pub eye: V3, pub x: V4, pub y: V4, pub z: V4, pub abs_x: V4, pub abs_y: V4, pub abs_z: V4, pub offset: f32,
     /// Nothing below this height is drawn.
     pub floor: f32,
+    /// Flowers that stand in the grass are drawn no further than this.
+    pub meadow: f32,
 }
 impl Frustum {
     /// The clip includes the largest possible temporal jitter, even at 64 px.
@@ -38,7 +40,7 @@ impl Frustum {
         let x = planes(forward.x, right.x, top.x);
         let y = planes(forward.y, right.y, top.y);
         let z = planes(forward.z, right.z, top.z);
-        Frustum { eye, x, y, z, abs_x: vabs(x), abs_y: vabs(y), abs_z: vabs(z), offset: extent, floor: f32::NEG_INFINITY }
+        Frustum { eye, x, y, z, abs_x: vabs(x), abs_y: vabs(y), abs_z: vabs(z), offset: extent, floor: f32::NEG_INFINITY, meadow: f32::INFINITY }
     }
     /// bedPos in World.metal uses the same two projection axes. Never
     /// reject casters along the light direction, even behind the camera.

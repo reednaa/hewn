@@ -101,6 +101,7 @@ impl ValleyDraw {
                 encoder.vertex_buffer(p.full.vertices.as_ref(), 0, 0);
                 let draw = |first: i32, count: i32| {
                     if let Some(indices) = fan {
+                        crate::pass_profile::count(count as usize);
                         // SAFETY: every run consists of complete 18-vertex cells.
                         // ground() adds each instance's offset to the base vertex.
                         unsafe {

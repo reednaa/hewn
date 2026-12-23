@@ -143,9 +143,11 @@ impl Draw for EncoderRef {
         unsafe { self.setFragmentTexture_atIndex(texture, index) }
     }
     #[inline] fn triangles(&self, first: usize, count: usize) {
+        crate::pass_profile::count(count);
         unsafe { self.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, first, count) }
     }
     #[inline] fn triangle_instances(&self, first: usize, count: usize, instances: usize) {
+        crate::pass_profile::count(count * instances);
         unsafe { self.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::Triangle, first, count, instances) }
     }
 }

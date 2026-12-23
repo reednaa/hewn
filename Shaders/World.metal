@@ -151,6 +151,9 @@ Hit placed(uint vid,Vertex a,constant U& u,device const float2* support){
         float w=sin(p.x*.84+p.z*.37+t*1.51)+.48*sin(p.z*1.6+t*2.39+p.y);
         p.xz+=float2(.037,.019)*flex*w;
     }
+    // A flower goes down into the grass where that ends, about 32 m away.
+    // Butterflies have petals too, but those carry no mark.
+    if((a.attrs&255)==Petal&&a.albedo>>24&&u.hydro.x>0.)p.y-=1.3*smoothstep(25.,32.,length(p.xz-u.eye.xz));
     Hit h;
     h.rest=a.p;h.bary=float2(vid%3==0,vid%3==1);
     if(((a.attrs&255)==Leaf||(a.attrs&255)==Fallen)&&u.paint.y!=1.){
@@ -334,8 +337,11 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
     if(Cut&&kind&&u.paint.y==0.&&i.bary.x>=0.){
         float3 across=dfdx(i.p);
         Blade b=foliage(i.bary,kind,leaves);
-        // Ending here also saves the light and shadow of an empty pixel.
-        if(b.cover<.5){discard_fragment();return 0.;}
+        // Ending here also saves the light and shadow of an empty pixel. On
+        // plates seen edge-on the GPU keeps a few of these pixels. Zero made
+        // them black specks, so they get the colour of a leaf in shade. It has
+        // to be a constant: anything computed came out different every frame.
+        if(b.cover<.5){discard_fragment();return float4(.15,.25,.25,1.);}
         uint species=(kind&7)-1;
         float3 leafy=albedo*(.60+.72*b.tone);
         leafy=mix(leafy,leafy*(broadleaved(species)?float3(1.13,.94,.70):float3(.92,1.05,1.10)),b.tone-.4);
@@ -457,6 +463,7 @@ fragment float4 piercedSurface(Hit i [[stage_in]],constant U& u [[buffer(1)]], d
                         depth2d<float> fine [[texture(6)]],texture2d_array<float> leaves [[texture(7)]]){
     return shadeSurface<true>(i,u,shadow,local,fine,leaves);
 }
+#include "Grove.metal"
 // Bed, distant ground and valley pages emit flat soil triangles in world
 // space. Interpolate only position and carry the three packed face words.
 struct Ground {

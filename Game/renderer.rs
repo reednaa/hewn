@@ -2,6 +2,7 @@ pub use crate::debris_culling::*;
 pub use crate::distant_ground::*;
 pub use crate::frame_upload::*;
 pub use crate::geometry::*;
+pub use crate::grove::*;
 pub use crate::hud::*;
 pub use crate::human_draw::*;
 pub use crate::reflection::*;
@@ -9,6 +10,7 @@ pub use crate::valley_draw::*;
 use crate::error::{Error, Res, fail};
 use crate::metal::{Buffer, Commands, CommandsRef, Compute, DepthState, Device, DeviceRef, Draw, EncoderRef, Kernel, Library, Pipeline, Queue,
     Texture, TextureRef, done, function, kernel, ns_string, shader_source, size};
+use crate::pass_profile;
 use crate::work_ranges::{Shared, work_ranges};
 use objc2::rc::Retained;
 use objc2::{AnyThread, Message};
@@ -49,22 +51,29 @@ pub struct TreeBuffers {
     pub blocks: Vec<Geometry>, pub first_span: usize, pub count: i32, pub revision: i32,
     /// Where the leaves of each tree of a block begin. Its wood comes first.
     crowns: Vec<Vec<i32>>,
+    /// Identity, last change and length of the trees in each block.
+    marks: Vec<Vec<(u64, i32, i32)>>,
 }
 /// The part of a tree which one pipeline draws. Shadows need all of it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tissue { All, Wood, Leaves }
 impl TreeBuffers {
     pub const SPANS_PER_BLOCK: usize = 12;
+    /// Sort the leaves of each tree behind its wood. A block is replaced only
+    /// when one of its trees is another one or has changed.
     pub fn sync(&mut self, device: &DeviceRef, forest: &Forest, rooted: bool) -> Res {
         self.first_span = if rooted { 0 } else { forest.root_spans as usize };
         let end = if rooted { forest.root_spans as usize } else { forest.spans.len() };
         let spans = &forest.spans[self.first_span..end];
         self.blocks.resize_with(spans.len().div_ceil(Self::SPANS_PER_BLOCK), Geometry::default);
         self.crowns.resize_with(self.blocks.len(), Vec::new);
+        self.marks.resize_with(self.blocks.len(), Vec::new);
         self.count = 0;
-        let (mut sorted, mut crowns) = (Vec::new(), Vec::new());
-        for ((block, spans), old_crowns) in self.blocks.iter_mut().zip(spans.chunks(Self::SPANS_PER_BLOCK)).zip(&mut self.crowns) {
-            let start = spans[0].first;
+        let mut sorted = Vec::new();
+        for (((block, spans), crowns), marks) in self.blocks.iter_mut().zip(spans.chunks(Self::SPANS_PER_BLOCK)).zip(&mut self.crowns).zip(&mut self.marks) {
+            self.count += spans[spans.len() - 1].end - spans[0].first;
+            let mark = |s: &ForestSpan| (s.id, s.stamp, s.end - s.first);
+            if marks.iter().copied().eq(spans.iter().map(mark)) { continue; }
             sorted.clear();
             crowns.clear();
             for span in spans {
@@ -74,60 +83,49 @@ impl TreeBuffers {
                 crowns.push(sorted.len() as i32);
                 for t in tree.chunks_exact(3).filter(leafy) { sorted.extend_from_slice(t); }
             }
-            let src = &sorted[..];
-            self.count += src.len() as i32;
-            let ranges = &block.batches.groups;
-            // Compare even equal-length blocks. A crack can move vertices
-            // without changing the number of triangles.
-            let same = block.count as usize == src.len() && ranges.len() == spans.len()
-                && ranges.iter().zip(spans).all(|(r, s)| r.count == s.end - s.first)
-                && (src.is_empty() || {
-                    // SAFETY: vertices are only written before the first submission.
-                    let old = unsafe { block.vertices.as_ref().unwrap().slice::<Vertex>(src.len()) };
-                    vertex_bytes(old) == vertex_bytes(src)
-                });
-            if same { continue; }
-            block.allocate(device, src.len())?.copy_from_slice(src);
-            old_crowns.clone_from(&crowns);
+            block.allocate(device, sorted.len())?.copy_from_slice(&sorted);
+            marks.clear();
+            marks.extend(spans.iter().map(mark));
             block.batches.groups.clear();
-            block.batches.groups.extend(spans.iter().map(|span| {
-                let mut bounds = Bounds::default();
-                for v in &forest.standing.v[span.first as usize..span.end as usize] { bounds.include_vertex(v); }
-                Cluster { bounds, start: span.first - start, count: span.end - span.first }
-            }));
+            block.batches.groups.extend(spans.iter().map(|s| Cluster { bounds: Bounds::default(), start: s.first - spans[0].first, count: s.end - s.first }));
         }
         Ok(())
     }
-    pub fn pose(&mut self, forest: &Forest) {
-        let mut spans = forest.spans[self.first_span.min(forest.spans.len())..].iter();
-        for block in &mut self.blocks {
-            block.bent.clear();
-            for range in &block.batches.groups {
-                if forest.stirring(spans.next().unwrap()) { block.bent.push((range.start, range.start + range.count)); }
+    /// Draw the chosen spans in their order, joining neighbours into one call.
+    /// `each` runs before a span that has to be drawn alone.
+    fn draw(&self, e: &EncoderRef, chosen: impl Iterator<Item = usize>, tissue: Tissue, each: Option<&dyn Fn(usize)>) {
+        let (mut block, mut start, mut end) = (usize::MAX, 0, 0);
+        let send = |start: i32, end: i32| if start < end { e.triangles(start as usize, (end - start) as usize) };
+        for i in chosen {
+            let Some(k) = i.checked_sub(self.first_span).filter(|k| k / Self::SPANS_PER_BLOCK < self.blocks.len()) else { continue };
+            let (b, k) = (k / Self::SPANS_PER_BLOCK, k % Self::SPANS_PER_BLOCK);
+            let Some(range) = self.blocks[b].batches.groups.get(k) else { continue };
+            let (first, crown, last) = (range.start, self.crowns[b][k], range.start + range.count);
+            let (lo, hi) = match tissue { Tissue::All => (first, last), Tissue::Wood => (first, crown), Tissue::Leaves => (crown, last) };
+            if b != block || lo != end || each.is_some() {
+                send(start, end);
+                start = lo;
+                if b != block { e.vertex_buffer(self.blocks[b].vertices.as_ref(), 0, 0); block = b; }
+                if let Some(each) = each { each(i); }
             }
+            end = hi;
         }
+        send(start, end);
     }
-    pub fn draw(&self, e: &EncoderRef, view: Option<&Frustum>, dynamic: bool, tissue: Tissue) {
-        for (block, crowns) in self.blocks.iter().zip(&self.crowns) {
-            if block.count == 0 { continue; }
-            e.vertex_buffer(block.vertices.as_ref(), 0, 0);
-            let (mut start, mut end) = (0, 0);
-            for (range, &crown) in block.batches.groups.iter().zip(crowns) {
-                if view.is_some_and(|v| !v.sees(&range.bounds)) || (dynamic && block.bent.iter().any(|b| b.0 == range.start)) { continue; }
-                let (lo, hi) = match tissue {
-                    Tissue::All => (range.start, range.start + range.count),
-                    Tissue::Wood => (range.start, crown),
-                    Tissue::Leaves => (crown, range.start + range.count),
-                };
-                if lo != end {
-                    if start < end { e.triangles(start as usize, (end - start) as usize); }
-                    start = lo;
-                }
-                end = hi;
-            }
-            if start < end { e.triangles(start as usize, (end - start) as usize); }
-        }
-    }
+}
+
+/// `cutout` in World.metal.
+fn cutout(v: &Vertex) -> bool {
+    let m = v.attrs & 255;
+    m == WOUND || ((m == LEAF || m == FALLEN) && v.normal >> 24 & 127 != 0)
+}
+
+/// Every tree one pass draws, and in which form.
+struct Stand {
+    /// Spans in the order of the forest, then from the eye outwards.
+    full: Vec<usize>, near: Vec<usize>, fading: Vec<(usize, f32)>,
+    /// Buffer, offset and count of the solid and fading wood and the leaves of each page.
+    lists: Vec<Option<(Buffer, [(usize, usize); 3])>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -173,13 +171,25 @@ const DEPTH: MTLPixelFormat = MTLPixelFormat::Depth32Float;
 struct Pipelines {
     sky: Pipeline, surface: Pipeline, pierced: Pipeline, marker: Pipeline, ground: Pipeline, meadow: Pipeline, meadow_light: Pipeline,
     channel: Pipeline, shadow: Pipeline, local: Pipeline, direct: Pipeline,
+    grove: Trees, grove_light: Pipeline,
     terrain_depth: Option<Pipeline>,
     bright: Kernel,
     water: Option<Kernel>,
     /// Those below belong to an anti-aliasing mode and are built on first use.
     composite: Option<Pipeline>, spatial: Option<Pipeline>, temporal: Option<Pipeline>,
     ms_terrain_depth: Option<Pipeline>, ms_sky: Option<Pipeline>, ms_surface: Option<Pipeline>, ms_pierced: Option<Pipeline>,
-    ms_ground: Option<Pipeline>, ms_marker: Option<Pipeline>, ms_meadow: Option<Pipeline>,
+    ms_ground: Option<Pipeline>, ms_marker: Option<Pipeline>, ms_meadow: Option<Pipeline>, ms_grove: Option<Trees>,
+}
+/// Reduced wood, wood that shares its pixels with another form, and leaves.
+struct Trees { solid: Pipeline, veiled: Pipeline, leaves: Pipeline, scattered: Pipeline, scattered_leaves: Pipeline }
+impl Trees {
+    fn new(device: &DeviceRef, shaders: &Library, samples: usize) -> Res<Trees> {
+        let make = |vertex, fragment| pipeline(device, shaders, vertex, Some(fragment), PipelineOptions { samples, ..LIT });
+        Ok(Trees {
+            solid: make("grove", "surface")?, veiled: make("grove", "veiledSurface")?, leaves: make("grove", "veiledLeaves")?,
+            scattered: make("scattered", "veiledSurface")?, scattered_leaves: make("scatteredLeaves", "veiledLeaves")?,
+        })
+    }
 }
 
 /// One water tick can be projected by several frames in flight.
@@ -228,6 +238,20 @@ pub struct Renderer {
     pub forest: TreeBuffers,
     pub wounds: Geometry,
     pub downwood: TreeBuffers,
+    pub grove: Grove,
+    /// Draw distant trees with fewer triangles. Off only to compare.
+    pub reduced: bool,
+    /// Finish every reduced tree before drawing. A capture must not depend on
+    /// how busy the machine is.
+    waits: bool,
+    /// The form of every tree for the eye of this frame, its distance, and
+    /// whether the moving stream draws it instead.
+    forms: Vec<(Detail, f32, bool)>,
+    /// How far this view resolves compared with 60 degrees over 1440 lines,
+    /// and the eye it is for.
+    reach: f32, eye: V3,
+    /// Which clusters of `pickups` have leaves to cut out.
+    leafy: Vec<bool>,
     last_structure: i32,
     last_stone: i32,
     grass_batches: Batches,
@@ -251,6 +275,8 @@ pub struct Renderer {
     shadow_height: f32,
     supports: Option<Buffer>,
     anchors: Option<Buffer>,
+    /// Bounds of each cluster of `anchored` as generated, and its anchors.
+    footing: Vec<(Bounds, Vec<u32>)>,
     last_bed: i32,
     pub frame: Targets,
     previous: Uniforms,
@@ -277,6 +303,7 @@ fn attachment(rp: &MTLRenderPassDescriptor, i: usize, texture: Option<&TextureRe
     a
 }
 fn encoder(cmd: &CommandsRef, rp: &MTLRenderPassDescriptor, label: &NSString) -> Retained<EncoderRef> {
+    pass_profile::attach(rp, label);
     let e = cmd.renderCommandEncoderWithDescriptor(rp).expect("render encoder");
     e.setLabel(Some(label));
     e
@@ -364,7 +391,7 @@ impl Renderer {
         };
         let queue = device.newCommandQueue().ok_or_else(|| Error::new("Could not create a Metal queue"))?;
         let mut code = shader_source("World.metal")?;
-        for part in ["Material", "Pigment", "Light", "Weather", "Meadow", "Debris", "Resolve", "Ink", "Human"] {
+        for part in ["Material", "Pigment", "Light", "Weather", "Meadow", "Debris", "Grove", "Resolve", "Ink", "Human"] {
             let source = shader_source(&format!("{part}.metal"))?;
             code = code.replace(&format!("#include \"{part}.metal\""), &source);
         }
@@ -393,13 +420,15 @@ impl Renderer {
             ground: make("ground", Some("groundSurface"), LIT)?,
             channel: make("waterLevel", None, DEPTH_ONLY)?,
             shadow: make("lightSpace", None, DEPTH_ONLY)?,
+            grove: Trees::new(&device, &shaders, 1)?,
+            grove_light: make("groveLight", None, DEPTH_ONLY)?,
             local: make("nearSpace", None, DEPTH_ONLY)?,
             direct: make("full", Some("composite"), FINAL)?,
             terrain_depth: if water.is_some() { Some(make("geometry", None, DEPTH_ONLY)?) } else { None },
             bright: device.newComputePipelineStateWithFunction_error(&bright).map_err(|e| describe(&e))?,
             water,
             composite: None, spatial: None, temporal: None, ms_terrain_depth: None, ms_sky: None, ms_surface: None, ms_pierced: None,
-            ms_ground: None, ms_marker: None, ms_meadow: None,
+            ms_ground: None, ms_marker: None, ms_meadow: None, ms_grove: None,
         };
         let humans = HumanDraw {
             surface: Some(make("humanBounds", Some("humanPixel"), LIT)?),
@@ -424,13 +453,13 @@ impl Renderer {
             shadow_dirty: true, fixed_dirty: true, culling: true, last_sun: V3::ZERO,
             flowers:None, marker_count: 0, space: false, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
             litter: Geometry::default(), fragments: Geometry::default(), pickups: Geometry::default(), structures: Geometry::default(),
-            baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), downwood: TreeBuffers::default(),
+            baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), downwood: TreeBuffers::default(), grove: Grove::default(), reduced: true, waits: false, forms: Vec::new(), reach: 1., eye: V3::ZERO, leafy: Vec::new(),
             last_structure: -1, last_stone: -1, grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
             debris, active, stem_slot: Vec::new(), water: ReflectionWindow::default(), look: 1, inspect: 0,
             stems: None, retained: None, last_grass: -1, stem_count: 0,
             edits: (0..PATCH_COUNT).map(|_| Geometry::default()).collect(), horizon: Geometry::default(),
             far_patch: vec![Cluster::default(); PATCH_COUNT], detail: vec![false; PATCH_COUNT],
-            shadow_center: V2::ZERO, shadow_height: 1., supports: None, anchors: None, last_bed: -1,
+            shadow_center: V2::ZERO, shadow_height: 1., supports: None, anchors: None, footing: Vec::new(), last_bed: -1,
             frame: Targets::default(), previous: Uniforms::default(), sequence: 0,
             device,
         })
@@ -579,6 +608,17 @@ impl Renderer {
             let anchor = v.anchor();
             if anchor == 0 { 0 } else if flowers.stem(anchor) >= 0 { -1 } else { 1 }
         })?;
+        self.footing.clear();
+        if let Some(b) = &self.anchored.vertices {
+            // SAFETY: the stream was written above and is only read from here on.
+            let v = unsafe { b.slice::<Vertex>(self.anchored.count as usize) };
+            self.footing.extend(self.anchored.batches.groups.iter().map(|g| {
+                let mut anchors: Vec<u32> = v[g.start as usize..(g.start + g.count) as usize].iter().map(Vertex::anchor).filter(|&a| a != 0).collect();
+                anchors.sort_unstable();
+                anchors.dedup();
+                (g.bounds, anchors)
+            }));
+        }
         self.last_stone = w.stone_damage.revision;
         self.fixed_dirty = true;
         self.shadow_dirty = true;
@@ -692,7 +732,12 @@ impl Renderer {
             fixed = true;
             Ok(())
         };
-        refresh(&mut self.pickups, &w.survival.mesh, w.survival.revision, w.terrain.is_some())?;
+        if self.pickups.revision != w.survival.revision {
+            refresh(&mut self.pickups, &w.survival.mesh, w.survival.revision, w.terrain.is_some())?;
+            // SAFETY: the stream was written above and is only read from here on.
+            let v = self.pickups.vertices.as_ref().map_or(&[][..], |b| unsafe { b.slice::<Vertex>(self.pickups.count as usize) });
+            self.leafy = self.pickups.batches.groups.iter().map(|g| v[g.start as usize..(g.start + g.count) as usize].iter().any(cutout)).collect();
+        }
         refresh(&mut self.baskets, &w.storage.mesh, w.storage.revision, false)?;
         refresh(&mut self.wounds, &w.forest.wounds, w.forest.revision, false)?;
         refresh(&mut self.structures, &w.housing.solids, w.housing.revision, false)?;
@@ -704,19 +749,24 @@ impl Renderer {
         if self.downwood.revision != w.forest.revision {
             self.downwood.sync(device, &w.forest, false)?;
             self.downwood.revision = w.forest.revision;
+            self.grove.sync(&w.forest.distant());
             fixed = true;
         }
         self.fixed_dirty |= fixed;
-        // Suppress the still copy of a touched crown while its actual
-        // bent vertices are submitted through the dynamic geometry pass.
-        self.forest.pose(&w.forest);
-        self.downwood.pose(&w.forest);
+        if self.waits { self.grove.settle(device, &w.forest.distant())?; }
+        self.fixed_dirty |= self.grove.advance(device, || w.forest.distant())?;
         self.fragments.append(device, &w.forest.debris.landed, w.forest.debris.generation, upload.submitted.as_ref())?;
         upload.meadow(device, &w.meadow, &self.stem_slot)?;
         upload.ground(device, w)?;
         self.retained = upload.poses.clone();
         self.supports = upload.supports.clone();
         self.anchors = upload.anchors.clone().or_else(|| self.supports.clone());
+        // A rock follows the ground that carries it. Its bounds take the same
+        // shift as the vertices do, or a sunken rock would lose its shadow.
+        for (group, (rest, anchors)) in self.anchored.batches.groups.iter_mut().zip(&self.footing) {
+            let (lo, hi) = anchors.iter().map(|&a| w.anchor_support(a).x).fold((0f32, 0f32), |(lo, hi), y| (min(lo, y), max(hi, y)));
+            group.bounds = Bounds { lo: rest.lo + Y * lo, hi: rest.hi + Y * hi };
+        }
         if self.last_grass != w.meadow.revision || self.last_bed != w.bed.revision || self.last_structure != w.structure_revision {
             self.last_grass = w.meadow.revision;
             self.last_structure = w.structure_revision;
@@ -725,7 +775,7 @@ impl Renderer {
         }
         Ok(())
     }
-    fn scene_draw(&self, e: &EncoderRef, pass: Pass, ms: bool, view: Option<&Frustum>, mirror: bool) {
+    fn scene_draw(&self, e: &EncoderRef, pass: Pass, ms: bool, view: Option<&Frustum>, mirror: bool, trees: &Stand) {
         e.vertex_buffer(self.supports.as_ref(), 0, 2);
         if self.space && pass == Pass::Opaque {
             match &self.moving.vertices {
@@ -738,10 +788,8 @@ impl Renderer {
             let opaque = pass == Pass::Opaque;
             self.terrain.draw(e, view);
             self.objects.draw(e, view);
-            let tissue = if opaque { Tissue::Wood } else { Tissue::All };
-            self.forest.draw(e, view, opaque, tissue);
-            self.downwood.draw(e, view, opaque, tissue);
-            self.pickups.draw(e, view);
+            self.draw_trees(e, trees, if opaque { Tissue::Wood } else { Tissue::All }, ms);
+            if opaque { self.draw_pickups(e, view, ms, false); } else { self.pickups.draw(e, view); }
             self.structures.draw(e, None);
             self.baskets.draw(e, None);
         }
@@ -753,9 +801,7 @@ impl Renderer {
         self.draw_ground(e, view, flat);
         if flat { e.setRenderPipelineState(if ms { self.ps.ms_surface.as_ref().unwrap() } else { &self.ps.surface }); }
         e.vertex_buffer(self.anchors.as_ref(), 0, 2);
-        // Anchored objects move with excavations and can leave their
-        // original bounds. Keep the entire set for the editable sun map.
-        self.anchored.draw(e, if pass == Pass::Editable { None } else { view });
+        self.anchored.draw(e, view);
         e.vertex_buffer(self.supports.as_ref(), 0, 2);
         if pass == Pass::Opaque {
             self.litter.draw(e, None);
@@ -774,6 +820,7 @@ impl Renderer {
         e.vertex_buffer(self.retained.as_ref(), 0, 3);
         let draw = |first: i32, count: i32| {
             let (first, count) = (first as usize, count as usize);
+            pass_profile::count(18 * count);
             // Inspection needs independent barycentric coordinates per triangle.
             unsafe {
                 if self.inspect == 1 {
@@ -798,6 +845,103 @@ impl Renderer {
             }
             if n != 0 { draw(start, n); }
         } else if let Some(view) = view { self.grass_batches.visit(view, draw); } else { draw(0, self.stem_count as i32); }
+    }
+    /// Choose the form of every tree for this eye.
+    fn choose(&mut self, w: &World, u: &Uniforms) {
+        let reach = clamp(u.top.w * u.screen.y / (1.732 * 1440.), 0.75, 1.6);
+        let eye = u.eye.xyz();
+        (self.reach, self.eye) = (reach, eye);
+        self.forms.clear();
+        self.forms.extend(w.forest.spans.iter().enumerate().map(|(i, s)| {
+            let d = self.grove.extent(i).map_or(0., |b| distance(eye, vclamp(eye, b.lo, b.hi)));
+            let detail = if self.reduced && self.grove.ready(i) { Detail::seen(d / reach) } else { Detail::FULL };
+            (detail, d, w.forest.stirring(s))
+        }));
+    }
+    /// The trees in `view`. `form` turns the choice for the eye into that of
+    /// the pass, from its place in the forest.
+    fn stand(&self, view: Option<&Frustum>, form: impl Fn(usize, Detail) -> Detail) -> Stand {
+        let mut order: Vec<(f32, usize, Detail)> = self.forms.iter().enumerate()
+            .filter(|(i, _)| view.is_none_or(|v| self.grove.extent(*i).is_none_or(|b| v.sees(b))))
+            .map(|(i, &(detail, d, _))| (d, i, if self.reduced && self.grove.ready(i) { form(i, detail) } else { form(i, detail).whole() }))
+            .collect();
+        let full = order.iter().filter(|t| t.2.full == 1.).map(|t| t.1).collect();
+        // Leaves are cut out per pixel, which the hardware cannot sort. With
+        // the nearest first, those behind them fail the depth test unshaded.
+        order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let near = order.iter().filter(|t| t.2.full == 1.).map(|t| t.1).collect();
+        let fading = order.iter().filter(|t| t.2.full < 0.).map(|t| (t.1, t.2.full)).collect();
+        let mut failed = false;
+        let lists = self.grove.gather(order.iter().map(|t| (t.1, t.2))).into_iter().map(|p| {
+            let (a, b) = (p.solid.len(), p.solid.len() + p.fading.len());
+            let all = [p.solid, p.fading, p.leaves].concat();
+            let part = |from: usize, to: usize| (from * size_of::<Piece>(), to - from);
+            let buffer = Buffer::with(&self.device, &all);
+            failed |= buffer.is_none() && !all.is_empty();
+            buffer.map(|buffer| (buffer, [part(0, a), part(a, b), part(b, all.len())]))
+        }).collect();
+        if failed {
+            // Without memory for the lists, full trees need none.
+            let near: Vec<usize> = order.iter().filter(|t| t.2 != Detail::NONE).map(|t| t.1).collect();
+            let mut full = near.clone();
+            full.sort_unstable();
+            return Stand { full, near, fading: vec![], lists: vec![] };
+        }
+        Stand { full, near, fading, lists }
+    }
+    /// Leaves the pipeline of the pass bound again.
+    fn draw_trees(&self, e: &EncoderRef, trees: &Stand, tissue: Tissue, ms: bool) {
+        let leaves = tissue == Tissue::Leaves;
+        for t in [&self.forest, &self.downwood] { t.draw(e, if leaves { &trees.near } else { &trees.full }.iter().copied(), tissue, None); }
+        if trees.fading.is_empty() && trees.lists.iter().all(Option::is_none) { return; }
+        let ps = if ms { self.ps.ms_grove.as_ref().expect("multisampled trees") } else { &self.ps.grove };
+        let pieces = |list: usize| for (page, list) in self.grove.pages().zip(trees.lists.iter().map(|l| l.as_ref().map(|(b, r)| (b, r[list])))) {
+            let Some((pieces, (offset, count))) = list.filter(|l| l.1.1 != 0) else { continue };
+            e.vertex_buffer(Some(page), 0, 0);
+            e.vertex_buffer(Some(pieces), offset, 4);
+            e.triangle_instances(0, PIECE, count);
+        };
+        if tissue == Tissue::All {
+            e.setRenderPipelineState(&self.ps.grove_light);
+            for list in 0..3 { pieces(list); }
+            e.setRenderPipelineState(&self.ps.shadow);
+            return;
+        }
+        e.setRenderPipelineState(if leaves { &ps.leaves } else { &ps.veiled });
+        let share = |i: usize| e.vertex_bytes(&Piece { first: 0, share: trees.fading.iter().find(|t| t.0 == i).map_or(1., |t| t.1) }, 4);
+        for t in [&self.forest, &self.downwood] { t.draw(e, trees.fading.iter().map(|t| t.0), tissue, Some(&share)); }
+        if leaves { pieces(2); } else {
+            pieces(1);
+            e.setRenderPipelineState(&ps.solid);
+            pieces(0);
+        }
+        self.bind(e, ms, leaves);
+    }
+    /// What lies loose on the ground, up to where it is too small to see.
+    fn draw_pickups(&self, e: &EncoderRef, view: Option<&Frustum>, ms: bool, leaves: bool) {
+        let groups = &self.pickups.batches.groups;
+        if groups.is_empty() || !self.reduced { self.pickups.draw(e, view); return; }
+        e.vertex_buffer(self.pickups.vertices.as_ref(), 0, 0);
+        let range = FORAGE * self.reach;
+        let mut fading = Vec::new();
+        for (g, _) in groups.iter().zip(&self.leafy).filter(|(g, leafy)| (**leafy || !leaves) && view.is_none_or(|v| v.sees(&g.bounds))) {
+            let (lo, hi) = (g.bounds.lo - self.eye, g.bounds.hi - self.eye);
+            if length(vmax(vabs(lo), vabs(hi))) < range.x { e.triangles(g.start as usize, g.count as usize); }
+            else if length(vmax(vmax(lo, -hi), V3::ZERO)) < range.y { fading.push(g); }
+        }
+        if fading.is_empty() { return; }
+        let ps = if ms { self.ps.ms_grove.as_ref().expect("multisampled trees") } else { &self.ps.grove };
+        e.setRenderPipelineState(if leaves { &ps.scattered_leaves } else { &ps.scattered });
+        e.vertex_bytes(&range, 4);
+        for g in fading { e.triangles(g.start as usize, g.count as usize); }
+        self.bind(e, ms, leaves);
+    }
+    /// The ordinary pipeline of the opaque pass or of its cut-out leaves.
+    fn bind(&self, e: &EncoderRef, ms: bool, leaves: bool) {
+        e.setRenderPipelineState(match (ms, leaves) {
+            (true, true) => self.ps.ms_pierced.as_ref().expect("multisampled leaves"), (false, true) => &self.ps.pierced,
+            (true, false) => self.ps.ms_surface.as_ref().expect("multisampled surface"), (false, false) => &self.ps.surface,
+        });
     }
     pub fn temporal(&self) -> bool { self.frame.temporal() }
     pub fn texture(&self, w: i32, h: i32, format: MTLPixelFormat, shared: bool) -> Res<Texture> { texture(&self.device, w, h, format, shared) }
@@ -828,6 +972,7 @@ impl Renderer {
             ensure(&mut ps.ms_pierced, "pierced", Some("piercedSurface"), LIT_MS)?;
             ensure(&mut ps.ms_marker, "geometry", Some("strikeMarker"), LIT_MS)?;
             ensure(&mut ps.ms_ground, "ground", Some("groundSurface"), LIT_MS)?;
+            if ps.ms_grove.is_none() { ps.ms_grove = Some(Trees::new(device, shaders, 4)?); }
             ensure(&mut ps.ms_meadow, "meadow", Some("surface"), LIT_MS)?;
             next.ms_color = Some(transient(device, w, h, HDR, true)?);
             next.ms_depth = Some(transient(device, w, h, DEPTH, true)?);
@@ -883,8 +1028,7 @@ impl Renderer {
         self.fixed_dirty = true;
         self.litter = Geometry::default();
         self.last_structure = -1;
-        self.forest.revision = -1;
-        self.downwood.revision = -1;
+        for t in [&mut self.forest, &mut self.downwood] { *t = TreeBuffers { revision: -1, ..TreeBuffers::default() }; }
         for g in [&mut self.fragments, &mut self.pickups, &mut self.structures, &mut self.baskets] { g.revision = -1; }
         self.terrain.group(None, &self.device, &w.land, |_| 0)?;
         self.last_stone = -1;
@@ -923,6 +1067,7 @@ impl Renderer {
             debug_assert!(cursor == self.stem_count);
             self.stems = Some(stems);
         }
+        self.grove.fill(&self.device, &w.forest.distant())?;
         self.with_upload(None, |r, upload| r.sync(w, upload))
     }
     /// Lend a free upload slot to `run`. After a failure the slot starts over.
@@ -1018,9 +1163,11 @@ impl Renderer {
             // The vertex shader clips the mirrored scene at the water level.
             Frustum { floor: u.hydro.y - 0.01, ..self.water.view(u.eye.xyz(), u.axis.xyz(), right, top) }
         } else { Frustum::new(u.eye.xyz(), u.axis.xyz(), right, top) };
-        self.scene_draw(&e, Pass::Opaque, ms, self.culling.then_some(&view), mirror);
+        // A touched crown is drawn bent, through the moving stream.
+        let trees = self.stand(self.culling.then_some(&view), |i, d| if self.forms[i].2 { Detail::NONE } else if mirror { d.mirrored() } else { d });
+        self.scene_draw(&e, Pass::Opaque, ms, self.culling.then_some(&view), mirror, &trees);
         self.humans.draw(&e, ms, false);
-        self.draw_pierced(&e, ms, self.culling.then_some(&view), mirror);
+        self.draw_pierced(&e, ms, self.culling.then_some(&view), mirror, &trees);
         if !mirror && self.marker_count > 0 {
             e.setRenderPipelineState(if ms { self.ps.ms_marker.as_ref().unwrap() } else { &self.ps.marker });
             e.vertex_buffer(self.moving.vertices.as_ref(), 0, 0);
@@ -1032,16 +1179,15 @@ impl Renderer {
         e.endEncoding();
     }
     /// Leaves and wounds, over everything they can be seen against.
-    fn draw_pierced(&self, e: &EncoderRef, ms: bool, view: Option<&Frustum>, mirror: bool) {
+    fn draw_pierced(&self, e: &EncoderRef, ms: bool, view: Option<&Frustum>, mirror: bool, trees: &Stand) {
         e.setRenderPipelineState(if ms { self.ps.ms_pierced.as_ref().expect("multisampled leaves") } else { &self.ps.pierced });
         e.vertex_buffer(self.supports.as_ref(), 0, 2);
         e.fragment_texture(Some(&self.leaves), 7);
         let mut streams = vec![(&self.active, &self.moving)];
         if !self.space {
-            self.forest.draw(e, view, true, Tissue::Leaves);
-            self.downwood.draw(e, view, true, Tissue::Leaves);
+            self.draw_trees(e, trees, Tissue::Leaves, ms);
             self.wounds.draw(e, None);
-            self.pickups.draw(e, view);
+            self.draw_pickups(e, view, ms, true);
             self.structures.draw(e, None);
             self.baskets.draw(e, None);
             self.litter.draw(e, None);
@@ -1056,7 +1202,10 @@ impl Renderer {
     }
     /// Synchronous encoding for headless captures and validation.
     pub fn render(&mut self, w: &World, eye: Eye, time: f32, dst: &TextureRef, ui: Option<&Interface>) -> Res<Commands> {
-        let (cmd, snapshot) = self.prepare_frame(w, eye, time, dst, ui, 0)?;
+        self.waits = true;
+        let prepared = self.prepare_frame(w, eye, time, dst, ui, 0);
+        self.waits = false;
+        let (cmd, snapshot) = prepared?;
         self.encode(&cmd, dst, &snapshot)?;
         Ok(cmd)
     }
@@ -1079,6 +1228,8 @@ impl Renderer {
         self.marker_count = w.aim.marks.v.len();
         self.moving.vertices = upload.moving.clone();
         let mut u = self.uniforms(w, eye, time);
+        self.choose(w, &u);
+        self.grove.reader = Some(cmd.retain());
         let person_view = Frustum::new(eye.p, u.axis.xyz(), u.right.xyz() * u.right.w, u.top.xyz() * u.top.w);
         self.humans.prepare(&self.device, w, upload, self.culling.then_some(&person_view))?;
         drop(_upload);
@@ -1119,8 +1270,9 @@ impl Renderer {
         if self.culling && max(self.fragments.count, self.moving.count) >= 4 * DebrisCulling::SPAN as i32 {
             let (right, top) = (u.right.xyz() * u.right.w, u.top.xyz() * u.top.w);
             let flip = v3(1., -1., 1.);
-            let camera = Frustum::new(u.eye.xyz(), u.axis.xyz(), right, top);
-            let mirror = self.water.view(u.eye.xyz() * flip + Y * (2. * u.hydro.y), u.axis.xyz() * flip, right, top * flip);
+            let meadow = if valley { 32. } else { f32::INFINITY };
+            let camera = Frustum { meadow, ..Frustum::new(u.eye.xyz(), u.axis.xyz(), right, top) };
+            let mirror = Frustum { meadow, ..self.water.view(u.eye.xyz() * flip + Y * (2. * u.hydro.y), u.axis.xyz() * flip, right, top * flip) };
             let near = Frustum::sunlight(u.observer.xyz(), u.light_x.xyz() * 11., u.light_y.xyz() * 11.);
             if let Some(v) = &self.fragments.vertices {
                 self.debris.prepare(cmd, v, self.fragments.count as u32, self.fragments.revision, &camera, &mirror, None);
@@ -1219,7 +1371,11 @@ impl Renderer {
         let center = if fixed && u.hydro.x == 0. { V3::ZERO } else { up(self.shadow_center, self.shadow_height) };
         let scale = if fixed { 1. } else { 39. / 12. };
         let sunlight = Frustum::sunlight(center, u.light_x.xyz() * scale, u.light_y.xyz() * scale);
-        self.scene_draw(&e, if fixed { Pass::Static } else { Pass::Editable }, false, self.culling.then_some(&sunlight), false);
+        let view = self.culling.then_some(&sunlight);
+        let trees = if fixed { self.stand(view, |i, _| self.grove.extent(i).map_or(Detail::FULL, |b| {
+            Detail::shading(distance(self.shadow_center, vclamp(self.shadow_center, b.lo.xz(), b.hi.xz())))
+        })) } else { Stand { full: vec![], near: vec![], fading: vec![], lists: vec![] } };
+        self.scene_draw(&e, if fixed { Pass::Static } else { Pass::Editable }, false, view, false, &trees);
         e.endEncoding();
     }
     /// BGRA pixels of a shared texture whose commands have completed.
