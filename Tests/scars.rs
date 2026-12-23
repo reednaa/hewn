@@ -6,7 +6,7 @@ use hewn::{growth, archive::Archive};
 
 fn tree(seed: u32, species: treeparts::Species) -> Mesh {
     let mut m = Mesh { tree_id: 77, ..Default::default() };
-    growth::plant(&mut m, hewn::world_generator::WorldSpec::REVISION, species, &mut RNG::new(seed), V3::ZERO, 6.8, 0x36774a, 2);
+    growth::plant(&mut m, species, &mut RNG::new(seed), V3::ZERO, 6.8, 0x36774a, 2);
     m
 }
 fn bough(m: &Mesh) -> usize {

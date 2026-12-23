@@ -57,7 +57,7 @@ pub fn bare(m: &mut Mesh, finest: f32) {
 fn grow(m: &mut Mesh, species: Species, r: &mut RNG, base: V3, height: f32, tint: C, quality: i32) {
     match species {
         Species::Birch | Species::Oak | Species::Willow => woodland::tree(m, species, r, base, height, tint, quality),
-        _ => plant(m, WorldSpec::WOODS, species, r, base, height, tint, quality),
+        _ => plant(m, species, r, base, height, tint, quality),
     }
 }
 

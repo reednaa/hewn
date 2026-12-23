@@ -1422,7 +1422,7 @@ impl IslandView {
             if tag != 3 && selected.is_none() { fail!("Choose a design first"); }
             let keys: BTreeSet<String> = book.entries.iter()
                 .filter(|(k, d)| tag == 3 || *k == key || (tag == 2 && d.collection == selected.unwrap().collection)).map(|(k, _)| k.clone()).collect();
-            (book.subset(&keys)?, crate::migration::recipe_path(&g.session.options, &g.session.library_path()))
+            (book.subset(&keys)?, g.session.library_path())
         };
         let panel = NSSavePanel::savePanel(self.mtm());
         panel.setTitle(Some(ns_string!("Export designs with dependencies")));
@@ -1558,11 +1558,11 @@ fn use_library_folder(o: &mut Options) {
     if let Some(base) = support.firstObject().and_then(|u| u.path()) {
         let base = PathBuf::from(base.to_string());
         if o.save_root == Path::new("Saves") { o.save_root = base.join("Hewn/Saves"); }
-        crate::migration::previous_root(o, &base);
     }
     if !o.native_window() || o.live_test != 0 { return; }
     let defaults = NSUserDefaults::standardUserDefaults();
-    defaults.addSuiteNamed(&NSString::from_str(crate::migration::PREFERENCES));
+    // Display settings of the application under its first name.
+    defaults.addSuiteNamed(ns_string!("game.subw.prototype"));
     let stored = |name: &NSString| defaults.integerForKey(name) as i32;
     let (zoom, scale, aa) = (stored(ns_string!("InterfaceSize")), stored(ns_string!("WorldResolution")), stored(ns_string!("AntiAliasing")));
     if !o.explicit_zoom && (DisplaySettings::MIN_ZOOM..=DisplaySettings::MAX_ZOOM).contains(&zoom) { o.display.zoom = zoom; }

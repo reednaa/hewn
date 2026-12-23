@@ -134,7 +134,7 @@ impl Human {
     /// Give someone another body. Wounds and dressings go to the nearest
     /// structure of the same name, or else the nearest tissue of the same
     /// kind. `kind` says what each wound was made in.
-    pub fn become_build(&mut self, build: crate::skin::Build, kind: impl Fn(Part, V3) -> (Tissue, &'static str)) {
+    fn become_build(&mut self, build: crate::skin::Build, kind: impl Fn(Part, V3) -> (Tissue, &'static str)) {
         self.build = build;
         let plan = self.plan();
         let old = std::mem::take(&mut self.wounds);

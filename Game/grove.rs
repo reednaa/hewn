@@ -414,14 +414,13 @@ impl Grove {
 mod checks {
     use super::*;
     use crate::growth::plant;
-    use crate::world_generator::WorldSpec;
     use treeparts::Species;
     fn grown(species: Species, quality: i32) -> Mesh {
         let mut m = Mesh { tree_id: 77, ..Default::default() };
         let r = &mut RNG::new(901 + quality as u32);
         match species {
             Species::Birch | Species::Oak | Species::Willow => crate::woodland::tree(&mut m, species, r, V3::ZERO, 6.4, 0x36774a, quality),
-            _ => plant(&mut m, WorldSpec::REVISION, species, r, V3::ZERO, 6.4, 0x36774a, quality),
+            _ => plant(&mut m, species, r, V3::ZERO, 6.4, 0x36774a, quality),
         }
         m
     }

@@ -209,7 +209,7 @@ float3 space(float3 d,constant U& u){
     float2 face=a.x>a.y&&a.x>a.z?d.yz/d.x:a.y>a.z?d.xz/d.y+7.:d.xy/d.z+15.;
     float2 cell=floor(face*150.),at=fract(face*150.)-.5;
     float seed=hash(cell);
-    float star=step(.988,seed)*smoothstep(.34,.05,length(at))*(.35+.65*hash(cell+3.7));
+    float star=step(.988,seed)*(1.-smoothstep(.05,.34,length(at)))*(.35+.65*hash(cell+3.7));
     float3 color=float3(.006,.008,.016)+star*mix(float3(.72,.83,1.),float3(1.,.86,.68),hash(cell+9.1));
     color+=float3(.03,.028,.045)*pow(saturate(1.-abs(dot(d,normalize(float3(.3,.8,.52))))*2.2),2.)*fbm(face*5.);
     float3 centre=normalize(float3(-.32,-.62,-1.));
@@ -288,7 +288,10 @@ fragment float4 strikeMarker(Hit i [[stage_in]]){
     if(i.attrs==21u)return float4(1.28,1.36,1.42,.83);
     return float4(2.4,2.4,2.4,1.);
 }
-template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> local,depth2d<float> fine,texture2d_array<float> leaves={}){
+// What a pipeline can meet. Code for a surface it never draws would still
+// take registers from every pixel.
+enum Drawn {Solids,Cutouts,Soil,Plain};
+template<Drawn Kind> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> local,depth2d<float> fine,texture2d<float> grid={},texture2d_array<float> leaves={}){
     float3 v=i.p-u.eye.xyz;
     float d=length(v);
     v/=d;
@@ -299,9 +302,10 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
     float3 albedo=i.color;
     float gloss=0.;
     uint kind=(m==Leaf||m==Fallen)?(i.attrs>>8)&127:0;
-    bool natural=(i.attrs&Grained)&&u.paint.y==0.;
-    bool soil=m==Earth&&u.paint.x==2.&&u.paint.y==0.;
-    bool mineral=m==Stone&&(natural||(i.attrs>>8)&255)&&u.paint.y==0.;
+    constexpr bool Cut=Kind==Cutouts;
+    bool natural=Kind!=Soil&&Kind!=Plain&&(i.attrs&Grained)&&u.paint.y==0.;
+    bool soil=(Kind==Soil||Kind==Solids)&&m==Earth&&u.paint.x==2.&&u.paint.y==0.;
+    bool mineral=Kind==Solids&&m==Stone&&(natural||(i.attrs>>8)&255)&&u.paint.y==0.;
     if(mineral){
         // A loose stone keeps its own frame. Bedrock is fixed in the world.
         uint type=natural?(i.attrs>>8)&3:((i.attrs>>8)&7)-1;
@@ -326,7 +330,7 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
     }else if(soil){
         float pixel=length(fwidth(i.p))*.6;
         float dry=i.p.y-(u.hydro.x>0.?u.hydro.y:0.);
-        Skin s=groundface(i.p,n,(i.attrs>>8)&255,i.color,pixel,dry,u.sun.w==1.);
+        Skin s=groundface(i.p,n,(i.attrs>>8)&255,i.color,pixel,dry,u.sun.w==1.,grid);
         albedo=s.albedo;
         n=relief(n,i.p,s.height);
         gloss=s.gloss;
@@ -463,12 +467,17 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
     return float4(color,1);
 }
 fragment float4 surface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
-                        depth2d<float> fine [[texture(6)]]){
-    return shadeSurface<false>(i,u,shadow,local,fine);
+                        depth2d<float> fine [[texture(6)]],texture2d<float> grid [[texture(8)]]){
+    return shadeSurface<Solids>(i,u,shadow,local,fine,grid);
 }
 fragment float4 piercedSurface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
                         depth2d<float> fine [[texture(6)]],texture2d_array<float> leaves [[texture(7)]]){
-    return shadeSurface<true>(i,u,shadow,local,fine,leaves);
+    return shadeSurface<Cutouts>(i,u,shadow,local,fine,{},leaves);
+}
+// Grass blades and skin.
+fragment float4 plainSurface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
+                        depth2d<float> fine [[texture(6)]]){
+    return shadeSurface<Plain>(i,u,shadow,local,fine);
 }
 #include "Grove.metal"
 // Bed, distant ground and valley pages emit flat soil triangles in world
@@ -492,11 +501,11 @@ vertex Ground ground(uint vid [[vertex_id]],uint cell [[instance_id]],
     return h;
 }
 fragment float4 groundSurface(Ground i [[stage_in]],constant U& u [[buffer(1)]],depth2d<float> shadow [[texture(0)]],
-                              depth2d<float> local [[texture(4)]],depth2d<float> fine [[texture(6)]]){
+                              depth2d<float> local [[texture(4)]],depth2d<float> fine [[texture(6)]],texture2d<float> grid [[texture(8)]]){
     Hit h;
     h.p=h.rest=i.p; h.n=normalize(i.normal);
     h.color=i.color; h.attrs=i.attrs; h.bary=0.;
-    return shadeSurface<false>(h,u,shadow,local,fine);
+    return shadeSurface<Soil>(h,u,shadow,local,fine,grid);
 }
 #include "Human.metal"
 float3 water(float3 scene,float3 p,float3 ray,float thickness,float2 uv,constant U& u,

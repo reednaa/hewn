@@ -31,7 +31,6 @@ pub struct Options {
     pub save_root: PathBuf,
     /// The generator that grows new worlds.
     pub revision: i32,
-    pub previous_recipe_root: PathBuf,
 }
 impl Default for Options {
     fn default() -> Options {
@@ -41,7 +40,7 @@ impl Default for Options {
             start: 0., end: 1., look: 2, inspect: 0, island: 1, aa: AA_ULTRA,
             looping: false, study: false, cull: true, hud: false, tools: false, generated: false, explicit_world: false, world_seed: 0,
             sun: V3::ZERO, output: String::new(), raw: String::new(), shot: "walk".into(), report: String::new(), resume: String::new(),
-            save: String::new(), save_root: "Saves".into(), revision: WorldSpec::PLAYED, previous_recipe_root: PathBuf::new(),
+            save: String::new(), save_root: "Saves".into(), revision: WorldSpec::PLAYED,
         }
     }
 }
@@ -111,7 +110,7 @@ impl Options {
                 }
                 "--world-revision" => {
                     (o.revision, revised) = (number(a, v)?, true);
-                    if !(WorldSpec::FACETED..=WorldSpec::NEWEST).contains(&o.revision) { fail!("Choose world revision 1 to {}", WorldSpec::NEWEST); }
+                    if !(WorldSpec::REVISION..=WorldSpec::NEWEST).contains(&o.revision) { fail!("Choose world revision {} to {}", WorldSpec::REVISION, WorldSpec::NEWEST); }
                 }
                 "--world-size" => size = Some(number(a, v)?),
                 "--look" => o.look = number(a, v)?,
@@ -136,7 +135,7 @@ impl Options {
         // The size of a land follows from the generator that grows it.
         let metres = |revision: i32| WorldSpec { revision, ..Default::default() }.extent().metres;
         if let Some(size) = size && size != metres(o.revision) {
-            let Some(newest) = (WorldSpec::FACETED..=WorldSpec::NEWEST).rev().find(|&r| metres(r) == size) else { fail!("Choose a world size of 240 or 1000 metres") };
+            let Some(newest) = (WorldSpec::REVISION..=WorldSpec::NEWEST).rev().find(|&r| metres(r) == size) else { fail!("Choose a world size of 240 or 1000 metres") };
             if revised { fail!("World revision {} is {} metres wide", o.revision, metres(o.revision)); }
             o.revision = newest;
         }
@@ -182,8 +181,6 @@ pub struct Session {
 }
 
 impl Session {
-    /// Folders of earlier versions this build can still open, newest first.
-    const EARLIER: [&'static str; 7] = ["v25", "v24", "v23", "v22", "v19", "v18", "v17"];
     fn save_directory(&self) -> PathBuf { self.options.save_root.join(format!("v{}", archive::VERSION)) }
     pub fn worlds(&self) -> PathBuf { self.save_directory().join("Worlds") }
     pub fn new_file(&self, seed: u64) -> PathBuf {
@@ -194,11 +191,8 @@ impl Session {
     pub fn latest(&self) -> Res<PathBuf> {
         let saved = |p: &PathBuf| p.is_file() && p.extension().is_some_and(|e| e == "hewn")
             && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("valley-"));
-        // A valley last played before the format changed opens as an import.
-        let newest = |folder: PathBuf| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(saved)
-            .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
-        newest(self.worlds()).or_else(|| Self::EARLIER.iter().find_map(|v| newest(self.options.save_root.join(v).join("Worlds"))))
-            .ok_or_else(|| Error::new("No saved valley yet"))
+        std::fs::read_dir(self.worlds()).into_iter().flatten().flatten().map(|e| e.path()).filter(saved)
+            .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()).ok_or_else(|| Error::new("No saved valley yet"))
     }
     pub fn library_path(&self) -> PathBuf { self.options.save_root.join("Library.hewnrecipes") }
     pub fn save_library(&mut self, next: work::Book) -> Res {
@@ -241,7 +235,7 @@ impl Session {
             s.world.arm.inspecting = true;
             for _ in 0..44 { s.world.step(s.player, 1. / 120.); }
         }
-        let path = crate::migration::recipe_path(&s.options, &s.library_path());
+        let path = s.library_path();
         if path.exists() {
             let starters = (*s.library).clone();
             match files::read(&path).and_then(|b| files::merged(starters, &b)) {
@@ -304,7 +298,7 @@ impl Session {
         let (mut scene, mut seed) = (scene, options.world_seed);
         let data = data.filter(|d| !d.is_empty());
         if let Some(found) = data.and_then(|d| archive::world_seed(d)) { scene = 3; seed = found; }
-        next.revision = data.and_then(|d| archive::vintage(d)).map_or(options.revision, |v| v.1);
+        next.revision = data.and_then(|d| archive::grown_by(d)).unwrap_or(options.revision);
         if scene == 3 {
             if start != 0 { fail!("Open a valley in survival"); }
             next.generate(seed);
@@ -322,7 +316,7 @@ impl Session {
         let fresh_survival = destination == 0 && start == 0 && data.is_none() && !options.tools && !options.study
             && options.native_window() && options.shot == "walk";
         if scene != 3 && fresh_survival {
-            // Classic practice fixtures keep their measured stock and legacy plans.
+            // Classic practice fixtures keep their measured stock and plans.
             for node in &mut next.survival.nodes {
                 match node.item() {
                     Item::Log => node.objects.clear(),
@@ -342,7 +336,7 @@ impl Session {
         if destination==0 {next.party.start=Some(player);}
         let mut time = 0.;
         if let Some(data) = data {
-            archive::import_survival(&mut next, &mut player, &mut time, data)?;
+            archive::resume(&mut next, &mut player, &mut time, data)?;
             // An autosave can contain an active hauler. Once the host
             // reopens the file, every guest starts disconnected.
             for i in 0..next.party.players.len(){
@@ -428,8 +422,7 @@ impl Session {
         let snapshot = archive::capture(&mut self.world, self.player, self.time)?;
         let previous = if from == 3 { &snapshot } else { &self.slots.groups[0].scenes[3] };
         if !previous.is_empty() && !old.1.as_os_str().is_empty() && path.as_ref() != Some(&old.1) { archive::store(&old.1, previous)?; }
-        let import=bytes.as_ref().is_some_and(|b|archive::vintage(b).is_none_or(|v|v.0!=archive::VERSION));
-        self.valley_file = path.filter(|_|!import).unwrap_or_else(|| self.new_file(seed));
+        self.valley_file = path.unwrap_or_else(|| self.new_file(seed));
         self.options.world_seed = seed;
         if let Err(e) = self.load(3, bytes.as_ref(), 0, 0) {
             (self.options.world_seed, self.valley_file) = old;
@@ -457,16 +450,7 @@ impl Session {
         self.report(result, "Landscape restored");
     }
     fn reload(&mut self) -> Res {
-        let mut path=self.file();
-        if !path.exists() && self.world.terrain.is_none() {
-            // Practice modes began with version 22. Older files only import survival.
-            let survival = self.ui.survival && self.slots.mode==0;
-            for directory in &Self::EARLIER[..if survival { 7 } else { 4 }] {
-                let old=self.options.save_root.join(directory).join(path.file_name().unwrap());
-                if old.is_file(){path=old;break}
-            }
-        }
-        let data = archive::load(&path)?;
+        let data = archive::load(&self.file())?;
         self.load(self.options.scene, Some(&data), 0, self.slots.mode)
     }
     /// The current drawable is authoritative, including during a live

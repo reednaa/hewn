@@ -88,17 +88,22 @@ fn recovered_flake(w: &mut World) {
     let site = w.forest.debris.chips.last_mut().unwrap().source_sites.pop().unwrap();
     assert!(archive::capture(w, eye, 0.).is_err());
     w.forest.debris.chips.last_mut().unwrap().source_sites.push(site);
+    w.age = 81;
     let bytes = archive::capture(w, eye, 0.).unwrap();
     let mut restored = Box::new(World::new());
     restored.style = w.style;
     restored.build(None).unwrap();
-    let mut wrong = bytes.clone();
-    wrong[4..8].copy_from_slice(&(archive::VERSION - 3).to_le_bytes());
-    let end = wrong.len() - 4;
-    let checksum = archive::checksum(&wrong[..end]);
-    wrong[end..].copy_from_slice(&checksum.to_le_bytes());
-    assert!(archive::resume(&mut restored, &mut eye, &mut 0., &wrong).is_err());
+    // Only this version and this generator revision open.
+    for (at, value) in [(4, archive::VERSION - 1), (4, archive::VERSION + 1), (8, WorldSpec::REVISION - 1), (8, WorldSpec::REVISION + 1)] {
+        let mut wrong = bytes.clone();
+        wrong[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        let end = wrong.len() - 4;
+        let checksum = archive::checksum(&wrong[..end]);
+        wrong[end..].copy_from_slice(&checksum.to_le_bytes());
+        assert!(archive::resume(&mut restored, &mut eye, &mut 0., &wrong).is_err());
+    }
     archive::resume(&mut restored, &mut eye, &mut 0., &bytes).unwrap();
+    assert_eq!(restored.age, 81);
     assert!(Actions::recover_chip(&mut restored, eye, false));
     let a = restored.survival.inv.find(Item::Stone).unwrap();
     assert_eq!(a.cell_seed, 923);

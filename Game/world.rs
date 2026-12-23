@@ -370,15 +370,6 @@ impl World {
     /// A vertex has 16 bits for the number of its anchor.
     pub(crate) const ANCHORS: usize = 65535;
     pub fn anchor(&mut self, start: usize, p: V2) -> Res {
-        self.place_anchor(start, p)?;
-        let mut props = std::mem::take(&mut self.props);
-        if self.base.revision == WorldSpec::FACETED { Self::tint_stones(&mut props.v[start..], |p| self.ground(p.x, p.y)); }
-        self.props = props;
-        Ok(())
-    }
-    /// Assign supports in placement order. A field of stones can then be
-    /// coloured in parallel without changing the handle of any column.
-    pub(crate) fn place_anchor(&mut self, start: usize, p: V2) -> Res {
         let id = self.bed.at(p);
         if id < 0 || start == self.props.v.len() { return Ok(()); }
         if self.anchor_cells.len() >= Self::ANCHORS {
@@ -396,13 +387,6 @@ impl World {
             v.y += dy;
         }
         Ok(())
-    }
-    pub(crate) fn tint_stones(vertices: &mut [Vertex], ground: impl Fn(V2) -> f32) {
-        for v in vertices {
-            if v.attrs & 255 == STONE && v.attrs >> 16 != 0 && v.y >= ground(v.pos().xz()) {
-                v.albedo = mix_color(v.albedo, 0xc25529, mineral::grade(v.pos()));
-            }
-        }
     }
     /// A capsule rolling past rock sees the same anchored and scarred
     /// triangle skin as a blade. Clip to the body above the step height
@@ -588,6 +572,7 @@ impl World {
     }
     fn advance_frame(&mut self, eye: Eye, dt: f64, defer:bool, publish:bool) {
         let _simulation = crate::profile::Phase::Simulation.begin();
+        crate::hollow::open_hollows(self);
         if self.body.active { self.body.suit(self.build_of(self.party.active)); }
         for i in 0..self.party.players.len() { let build = self.build_of(self.party.players[i].id); self.party.players[i].body.suit(build); }
         self.guest_steps(dt,publish);
@@ -642,6 +627,7 @@ impl World {
             if !defer { Blossoms::living(&mut self.moving, &self.meadow, &self.bed, &self.support_mask); }
         }
         self.litter.update(&mut self.moving, &self.meadow);
+        crate::hollow::open_hollows(self);
     }
     pub fn ground(&self, x: f32, z: f32) -> f32 {
         let p = v2(x, z);
@@ -708,14 +694,13 @@ impl World {
     /// The order of the random draws is part of the landscape.
     fn coast(&mut self) {
         let mut r = RNG::new(8743);
-        let revision = self.base.revision;
         let p = v3(-7., self.height(-7., -28.) - 0.12, -28.);
         if self.study {
             lighthouse(&mut self.props, p);
             cottage(&mut self.props, p + v3(3.05, -0.72, 0.41), 0.19, 0.872, 0xb64632, 0xffdaa5);
             cottage(&mut self.props, p + v3(5.42, -1.79, 1.28), -0.24, 0.62, 0xce5b2f, 0xffdaa5);
         } else {
-            match self.island { 1 => sea_arch(&mut self.props, revision), 2 => wind_tree(&mut self.props, revision, p), _ => {} }
+            match self.island { 1 => sea_arch(&mut self.props), 2 => wind_tree(&mut self.props, p), _ => {} }
             littoral(self);
         }
         let chalk = 0xe6d5af;
@@ -726,7 +711,7 @@ impl World {
             let h = self.height(x, z);
             let s = r.range(0.56, 2.55);
             let color = shade(chalk, r.range(0.72, 1.09));
-            rock(&mut self.props, revision, Rock::Chalk, WEATHERED, &mut r, v3(x, h - 0.6 * s, z), v3(s, 1.08 * s, 0.92 * s), color);
+            rock(&mut self.props, Rock::Chalk, WEATHERED, &mut r, v3(x, h - 0.6 * s, z), v3(s, 1.08 * s, 0.92 * s), color);
             if h > 0.22 && r.chance(0.46) { r.skip(2 + 7 * 6 + 9 * 4); }
         }
         for _ in 0..15 {
@@ -734,7 +719,7 @@ impl World {
             let y = self.height(x, z);
             if y > 0.51 {
                 let h = r.range(1.77, 4.28);
-                plant(&mut self.props, revision, treeparts::Species::Pine, &mut r, v3(x, y, z), h, 0x366747, 0);
+                plant(&mut self.props, treeparts::Species::Pine, &mut r, v3(x, y, z), h, 0x366747, 0);
             }
         }
         r = RNG::new(109383);
@@ -744,13 +729,13 @@ impl World {
             if h < -0.64 { continue; }
             let s = r.range(0.39, 2.9);
             let color = shade(chalk, r.range(0.73, 1.08));
-            rock(&mut self.props, revision, Rock::Chalk, WEATHERED, &mut r, v3(x, h - s * 0.21, z), v3(s, s * 1.81, 0.92 * s), color);
+            rock(&mut self.props, Rock::Chalk, WEATHERED, &mut r, v3(x, h - s * 0.21, z), v3(s, s * 1.81, 0.92 * s), color);
             if h > 1.2 && r.chance(0.58) {
                 let root = v3(x, h + s * 0.83, z);
                 let height = r.range(2.3, 4.8);
                 let reach = z >= -1.7 && x.abs() <= 18.;
                 let source = if reach { self.tree(root, height, height * 0.063, height * 0.038) } else { &mut self.props };
-                plant(source, revision, treeparts::Species::Pine, &mut r, root, height, 0x42754d, 0);
+                plant(source, treeparts::Species::Pine, &mut r, root, height, 0x42754d, 0);
             }
         }
         r = RNG::new(932175);
@@ -762,12 +747,12 @@ impl World {
             let h = r.range(3.3, 8.5);
             let p = v3(x, y - 0.1, z);
             let color = mix_color(0x24634e, 0x8ea33f, r.f() * 0.74);
-            plant(self.tree(p, h, h * 0.063, h * 0.038), revision, treeparts::Species::Pine, &mut r, p, h, color, (off < 9. && z < 18.) as i32);
+            plant(self.tree(p, h, h * 0.063, h * 0.038), treeparts::Species::Pine, &mut r, p, h, color, (off < 9. && z < 18.) as i32);
         }
         for (x, z) in [(-5.14, 10.04), (2.42, 11.62), (4.79, 5.21), (-8.54, 4.58), (-3.6, 17.33), (2.7, 16.65)] {
             let base = v3(x, self.height(x, z), z);
             let h = r.range(5.44, 7.83);
-            plant(self.tree(base, h, 0.41, 0.254), revision, treeparts::Species::Pine, &mut r, base, h, 0x36774a, 2);
+            plant(self.tree(base, h, 0.41, 0.254), treeparts::Species::Pine, &mut r, base, h, 0x36774a, 2);
         }
     }
 }

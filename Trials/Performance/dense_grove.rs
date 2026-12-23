@@ -25,9 +25,9 @@ fn grow(w: &World, p: V2, key: u32, species: Species, height: f32, r: &mut RNG) 
     let mut t = Tree { base, height, radius: height * 0.036, ..Default::default() };
     treeparts::record(&mut t.shape, specimen_id(0x67f0_11d3, key));
     match species {
-        Species::Fir => plant(&mut t.shape, w.base.revision, species, r, base, height, 0x31594f, 1),
-        Species::Maple => plant(&mut t.shape, w.base.revision, species, r, base, height, 0x7d9a45, 1),
-        Species::Pine => plant(&mut t.shape, w.base.revision, species, r, base, height, 0x466f47, 1),
+        Species::Fir => plant(&mut t.shape, species, r, base, height, 0x31594f, 1),
+        Species::Maple => plant(&mut t.shape, species, r, base, height, 0x7d9a45, 1),
+        Species::Pine => plant(&mut t.shape, species, r, base, height, 0x466f47, 1),
         Species::Hazel | Species::Juniper => woodland::bush(&mut t.shape, species, r, base, height, 0x6b8f3e),
         _ => woodland::tree(&mut t.shape, species, r, base, height, match species { Species::Birch => 0x7da24a, Species::Oak => 0x54783a, _ => 0x8fa564 }, 1),
     }

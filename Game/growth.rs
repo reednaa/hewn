@@ -2,13 +2,10 @@
 //! shoot is a thin plate, so cutting, bending, weight and saves treat them
 //! like any other limb. The shaders draw bark, needles and leaves on them.
 //!
-//! Each generator replaces an older one in worlds of revision 2. It takes one
-//! private stream and then skips exactly the draws the older one used, so the
-//! next tree, rock or landmark stays where every seed has always put it.
+//! Each generator takes one private stream and a fixed number of draws from the
+//! shared one, so a change to how a tree grows cannot move the next tree, rock
+//! or landmark.
 pub use crate::plants::*;
-use crate::mill::maple;
-use crate::tarn::fir;
-use crate::world_generator::WorldSpec;
 use treeparts::Species;
 
 const PINE: C = 0x76503c;
@@ -16,7 +13,7 @@ const PINE_UPPER: C = 0xa5673c;
 const MAPLE: C = 0x644037;
 const FIR: C = 0x543937;
 
-/// Draws of the older generator from the shared stream.
+/// Draws a tree takes from the shared stream.
 fn draws(species: Species, quality: i32) -> u32 {
     let crown = |sprays: u32, detail: u32| 2 + 7 * detail + 9 * sprays;
     let q = quality as usize;
@@ -31,13 +28,10 @@ fn draws(species: Species, quality: i32) -> u32 {
             + crown(if q > 0 { 32 } else { 4 }, 6),
     }
 }
-/// Grow one tree with the generators of the given revision. `quality` is 0
-/// for scenery, 1 for a tree in the field and 2 for one beside the path.
+/// Grow one tree. `quality` is 0 for scenery, 1 for a tree in the field and
+/// 2 for one beside the path.
 #[allow(clippy::too_many_arguments)]
-pub fn plant(g: &mut Mesh, revision: i32, species: Species, r: &mut RNG, base: V3, h: f32, tint: C, quality: i32) {
-    if revision == WorldSpec::FACETED {
-        return match species { Species::Maple => maple, Species::Fir => fir, _ => pine }(g, r, base, h, tint, quality);
-    }
+pub fn plant(g: &mut Mesh, species: Species, r: &mut RNG, base: V3, h: f32, tint: C, quality: i32) {
     let own = &mut RNG::new(hash32(r.seed ^ 0x51c3a7e9));
     r.skip(draws(species, quality));
     match species {
@@ -332,17 +326,17 @@ mod checks {
     use super::*;
     #[test]
     fn later_scenery_keeps_its_place() {
-        for species in [Species::Pine, Species::Maple, Species::Fir] {
-            for quality in 0..if species == Species::Fir { 2 } else { 3 } {
-                let [old, new] = [WorldSpec::FACETED, WorldSpec::REVISION].map(|revision| {
-                    let mut r = RNG::new(901 + quality as u32);
-                    let mut m = Mesh { tree_id: 77, ..Default::default() };
-                    plant(&mut m, revision, species, &mut r, V3::ZERO, 6.4, 0x36774a, quality);
-                    assert!(treeparts::valid(&m), "{species:?} {quality}");
-                    println!("{species:?} {quality}: {} triangles, {} limbs, {:.0} kg", m.v.len() / 3, m.limbs.len(), treeparts::milligrams(&m) as f64 * 1e-6);
-                    r.seed
-                });
-                assert_eq!(old, new, "{species:?} {quality}");
+        // Another count would move everything that is placed after a tree.
+        for (species, counts) in [(Species::Pine, &[432, 1906, 13324][..]), (Species::Maple, &[395, 1527, 23337]), (Species::Fir, &[61, 177])] {
+            for (quality, &count) in counts.iter().enumerate() {
+                let mut r = RNG::new(901 + quality as u32);
+                let mut after = r.clone();
+                after.skip(count);
+                let mut m = Mesh { tree_id: 77, ..Default::default() };
+                plant(&mut m, species, &mut r, V3::ZERO, 6.4, 0x36774a, quality as i32);
+                assert!(treeparts::valid(&m), "{species:?} {quality}");
+                println!("{species:?} {quality}: {} triangles, {} limbs, {:.0} kg", m.v.len() / 3, m.limbs.len(), treeparts::milligrams(&m) as f64 * 1e-6);
+                assert_eq!(r.seed, after.seed, "{species:?} {quality}");
             }
         }
     }

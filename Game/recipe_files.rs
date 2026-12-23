@@ -26,8 +26,6 @@ pub mod files {
             require(x == x.floor())?;
             Ok(x as i32)
         }
-        /// Files from before the member existed keep its default.
-        fn optional(&self, key: &str, default: i32) -> Res<i32> { if self.0.contains_key(key) { self.integer(key) } else { Ok(default) } }
         fn list(&self, key: &str, limit: usize) -> Res<&'a Vec<Value>> { self.get(key)?.as_array().filter(|a| a.len() <= limit).ok_or_else(invalid) }
         fn vector(&self, key: &str) -> Res<V3> {
             let [x, y, z] = &self.list(key, 3)?[..] else { return Err(invalid()) };
@@ -40,14 +38,14 @@ pub mod files {
             let sharp = d.integer("sharp")?;
             require(sharp == 0 || sharp == 1)?;
             Ok(Role { kind, length: d.number("length")?, diameter: d.number("diameter")?, tolerance: d.number("tolerance")?,
-                sharp: sharp == 1, from: d.integer("from")?, substance: d.optional("material", 0)? })
+                sharp: sharp == 1, from: d.integer("from")?, substance: d.integer("material")? })
         }
         fn step(&self) -> Res<Step> {
             let op = self.text("op", 160)?;
             let op = Op::ALL.into_iter().find(|&o| verb(o) == op).ok_or_else(invalid)?;
             Ok(Step { op, target: self.role("target")?, tool: self.role("tool")?, at: self.vector("at")?, angles: self.vector("angles")?,
                 grip: self.vector("grip")?, effort: self.number("joules")?, goal: self.number("goal")?, side: self.integer("side")?,
-                include: self.string("include")?, strands: self.optional("strands", Step::default().strands)? })
+                include: self.string("include")?, strands: self.integer("strands")? })
         }
         fn design(&self) -> Res<Design> {
             Ok(Design { id: self.text("id", 80)?.into(), revision: self.integer("revision")?, name: self.string("name")?,
@@ -79,12 +77,10 @@ pub mod files {
         require(!data.is_empty() && data.len() <= FILE_LIMIT)?;
         let root: Value = serde_json::from_slice(data).map_err(|_| invalid())?;
         let root = Row::of(&root)?;
-        let format = root.text("format", 160)?;
-        require(matches!(format, "hewnrecipes" | crate::migration::RECIPES) && matches!(root.integer("version")?, 1 | 2))?;
+        require(root.text("format", 160)? == "hewnrecipes" && root.integer("version")? == 2)?;
         let mut b = Book::default();
         for record in root.list("recipes", 2048)? {
-            let mut d = Row::of(record)?.design()?;
-            crate::migration::recipe_author(format, &mut d);
+            let d = Row::of(record)?.design()?;
             require(b.entries.insert(d.key(), d).is_none())?;
         }
         b.validate()?;

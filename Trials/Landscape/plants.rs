@@ -7,7 +7,6 @@ use hewn::growth::plant;
 use hewn::metal::{MTLCommandBuffer, finish};
 use hewn::renderer::*;
 use hewn::woodland;
-use hewn::world_generator::WorldSpec;
 use objc2::rc::autoreleasepool;
 use treeparts::Species;
 
@@ -45,11 +44,11 @@ fn main() -> Res {
     for (i, (species, tint)) in trees.into_iter().enumerate() {
         let x = i as f32 * 7. - 14.;
         feet.push(add(x, 17., 8., 0.25, &|m, r, p| match species {
-            Species::Pine | Species::Maple => plant(m, WorldSpec::REVISION, species, r, p, 8., tint, 2),
+            Species::Pine | Species::Maple => plant(m, species, r, p, 8., tint, 2),
             _ => woodland::tree(m, species, r, p, 8., tint, 2),
         }));
         add(x + 3.2, 14., 2.4, 0.03, &|m, r, p| match species {
-            Species::Pine | Species::Maple => plant(m, WorldSpec::REVISION, species, r, p, 2.4, tint, 1),
+            Species::Pine | Species::Maple => plant(m, species, r, p, 2.4, tint, 1),
             _ => woodland::tree(m, species, r, p, 2.4, tint, 1),
         });
     }

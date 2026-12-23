@@ -26,10 +26,9 @@ fn main() {
     assert!(merge(&b, &incoming).entries.len() == b.entries.len());
     let text = String::from_utf8(data.clone()).unwrap();
     assert!(text.contains("hewnrecipes") && text.contains("Hewn"));
-    let old = text.replace("hewnrecipes", "subwrecipes").replace("Hewn", "Subw");
-    let imported = decode(old.as_bytes()).unwrap();
-    assert!(encode(&imported).unwrap() == data);
-    assert!(merge(&b, &imported).entries.len() == b.entries.len());
+    for (now, other) in [("\"version\":2", "\"version\":1"), ("hewnrecipes", "recipes")] {
+        assert!(text.contains(now) && decode(text.replace(now, other).as_bytes()).is_err());
+    }
     incoming.entries.get_mut(hatchet).unwrap().name = "Heavy axe".into();
     let both = merge(&b, &incoming);
     assert!(both.entries.len() == b.entries.len() + 2);

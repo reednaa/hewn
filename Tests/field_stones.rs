@@ -24,46 +24,6 @@ fn first_face(w: &World, id: usize) -> i32 {
     assert!(face >= 0);
     face
 }
-fn set(n: &Resource) -> bool { n.objects.first().is_some_and(|a| a.shape.v[0].albedo >> 24 != 0) && !n.dropped }
-/// A world saved before there were stones in the soil gets them once, in the
-/// places a new world has them, however much was laid down in it.
-fn earlier_saves() {
-    let fresh = world(7);
-    let first = fresh.survival.nodes.iter().position(set).unwrap();
-    let ids = |w: &World| -> Vec<u64> { w.survival.nodes.iter().filter(|n| set(n)).map(|n| n.objects[0].id).collect() };
-    let stones = ids(&fresh);
-    for drops in [0, 3, stones.len() + 5] {
-        let mut old = world(7);
-        old.survival.nodes.truncate(first);
-        for k in 0..drops {
-            let mut n = fresh.survival.nodes[first + k % stones.len()].clone();
-            std::sync::Arc::make_mut(&mut n.objects[0]).id = specimen_id(0xd409, k as u32);
-            n.dropped = true;
-            old.survival.nodes.push(n);
-        }
-        Survival::restore_world(&mut old);
-        let eye = old.spawn;
-        let mut bytes = archive::capture(&mut old, eye, 0.).unwrap();
-        let before = bytes.len();
-        for _ in 0..2 {
-            let mut w = world(7);
-            archive::resume(&mut w, &mut Eye::default(), &mut 0., &bytes).unwrap();
-            assert!(ids(&w) == stones, "{drops} drops");
-            let laid = &w.survival.nodes[first + stones.len()..];
-            assert!(laid.len() == drops && laid.iter().enumerate().all(|(k, n)| n.dropped && n.objects[0].id == specimen_id(0xd409, k as u32)));
-            bytes = archive::capture(&mut w, eye, 0.).unwrap();
-            // The stones still follow from the seed and take almost no space.
-            assert!(bytes.len() < before + 64 * stones.len(), "{} to {}", before, bytes.len());
-        }
-    }
-    let Ok(path) = std::env::var("HEWN_STONELESS_SAVE") else { return };
-    let old = std::fs::read(path).unwrap();
-    let mut w = world(archive::world_seed(&old).unwrap());
-    let stones = ids(&w);
-    archive::resume(&mut w, &mut Eye::default(), &mut 0., &old).unwrap();
-    assert!(ids(&w) == stones);
-    println!("A real save from before has its {} stones", stones.len());
-}
 fn main() {
     // Room is left for everything a player may drop.
     let counts: Vec<usize> = std::thread::scope(|s| {
@@ -85,7 +45,7 @@ fn main() {
         assert!(low < -0.001 && high > 0.001, "stone {i} spans {low} to {high}");
     }
     // Take one, and put it down on the ground.
-    let (id, eye) = sunk.iter().filter(|&&i| w.survival.nodes[i].flush()).map(|&i| (i as i32, w.survival.approach(&w, i as i32)))
+    let (id, eye) = sunk.iter().filter(|&&i| w.survival.nodes[i].flush() && w.survival.nodes[i].objects[0].length > 0.1).map(|&i| (i as i32, w.survival.approach(&w, i as i32)))
         .find(|&(i, e)| w.survival.target(e, Item::Count) == i).expect("no stone in reach");
     let object = w.survival.nodes[id as usize].objects[0].clone();
     assert!(w.survival.harvest(id, eye, Item::Count));
@@ -97,6 +57,66 @@ fn main() {
     let (low, _) = height(&w, laid);
     // It is seated on the mean slope of ground which is a little uneven.
     assert!(low.abs() < 0.02, "a stone put down lies {low} m from the ground");
+    // Taking it left a hollow with a low rim, of the same soil.
+    hewn::hollow::open_hollows(&mut w);
+    let place = w.survival.nodes[id as usize].p.xz();
+    let (mut down, mut up_, mut sum) = (0f32, 0f32, 0i64);
+    w.bed.nearby(place, 0.4, |_, c| {
+        down = down.min(c.offset());
+        up_ = up_.max(c.offset());
+        sum += c.volume() - c.initial;
+    });
+    assert!(down < 0. && up_ > 0. && up_ < -down, "the hollow is {down} m deep with a rim of {up_} m");
+    assert_eq!(sum, 0, "soil went missing");
+    assert!(w.bed.conserved(&Mix::default()));
+    // Every other way of taking one leaves the same mark, but only once, and
+    // a stone lying on the ground leaves none.
+    let soil = |w: &World| -> Vec<i64> { let mut v = Vec::new(); w.bed.nearby(place, 3., |_, c| v.push(c.volume())); v };
+    let before = soil(&w);
+    hewn::hollow::open_hollows(&mut w);
+    assert!(soil(&w) == before);
+    let on_top = w.survival.contact(laid as i32, first_face(&w, laid));
+    assert!(w.survival.replace(&on_top, None));
+    hewn::hollow::open_hollows(&mut w);
+    assert!(soil(&w) == before, "a stone on the ground left a hole");
+    let buried = |i: usize| -height(&w, i).0;
+    let third = sunk.iter().copied().filter(|&i| i as i32 != id && w.bed.contains(w.survival.nodes[i].p.xz())).max_by(|&a, &b| buried(a).total_cmp(&buried(b))).unwrap();
+    let under = buried(third);
+    let site = w.survival.nodes[third].p.xz();
+    let at = w.survival.contact(third as i32, first_face(&w, third));
+    assert!(w.survival.replace(&at, None));
+    // A save made at once already holds the hollow, and the next ticks go the
+    // same way whether or not one was made.
+    let (mut saved, mut unsaved) = (world(7), world(7));
+    for v in [&mut saved, &mut unsaved] {
+        let at = v.survival.contact(third as i32, first_face(v, third));
+        assert!(v.survival.replace(&at, None));
+    }
+    archive::capture(&mut saved, eye, 0.).unwrap();
+    for v in [&mut saved, &mut unsaved] { for _ in 0..30 { v.step(eye, 1. / 120.); } }
+    assert!(archive::capture(&mut saved, eye, 0.).unwrap() == archive::capture(&mut unsaved, eye, 0.).unwrap());
+    // Picking one up by hand opens its place at once, before anybody walks on.
+    let mut hand = world(7);
+    let place = hand.survival.nodes[id as usize].p.xz();
+    assert!(hewn::actions::Actions::harvest(&mut hand, id, eye));
+    let mut low = 0f32;
+    hand.bed.nearby(place, 0.2, |_, c| low = low.min(c.offset()));
+    assert!(low < 0.);
+    // Every grain is still there after many of them.
+    let mut many = world(560137);
+    let all: Vec<usize> = (0..many.survival.nodes.len()).filter(|&i| many.survival.nodes[i].sunk() && many.survival.nodes[i].objects[0].length > 0.1).take(400).collect();
+    for &i in &all { let at = many.survival.contact(i as i32, first_face(&many, i)); assert!(many.survival.replace(&at, None)); }
+    hewn::hollow::open_hollows(&mut many);
+    assert!(all.len() > 100 && many.bed.conserved(&Mix::default()));
+    let bytes = archive::capture(&mut w, eye, 0.).unwrap();
+    let mut copy = world(7);
+    archive::resume(&mut copy, &mut Eye::default(), &mut 0., &bytes).unwrap();
+    let depth = |w: &World| { let mut d = 0f32; w.bed.nearby(site, 0.3, |_, c| d = d.min(c.offset())); d };
+    assert!(depth(&w) < -0.2 * under && depth(&w) == depth(&copy), "{} and {} under a stone {under} deep", depth(&w), depth(&copy));
+    assert!(w.bed.conserved(&Mix::default()));
+    println!("Hollows: {:.1} cm with a rim of {:.1} cm, and {:.1} cm from a stone {:.1} cm deep", -down * 100., up_ * 100., -depth(&w) * 100., under * 100.);
+    assert!(w.survival.drop(up(p, w.ground(p.x, p.y)), object.clone(), V2::ZERO) >= 0);
+    let laid = w.survival.nodes.len() - 1;
     // Dig under another. It goes down with the soil.
     let other = sunk.iter().copied().find(|&i| i as i32 != id && w.bed.contains(w.survival.nodes[i].p.xz())).unwrap();
     let before = w.survival.nodes[other].p;
@@ -123,6 +143,5 @@ fn main() {
     assert!(archive::capture(&mut w, eye, 0.).is_err());
     assert_eq!(w.survival.nodes.len(), whole + 1);
     w.survival.nodes.pop();
-    earlier_saves();
     println!("{} stones in the soil, one taken, laid down and saved. Finds per world: {counts:?}", sunk.len());
 }

@@ -263,14 +263,14 @@ fn classic() {
 /// An existing save, named on the command line, ages and saves again.
 fn earlier(path: &str) {
     let bytes = archive::load(path.as_ref()).unwrap();
-    let (version, revision) = archive::vintage(&bytes).unwrap();
+    let revision = archive::grown_by(&bytes).unwrap();
     let mut w = Box::new(World::new());
     w.revision = revision;
     w.generate(archive::world_seed(&bytes).unwrap());
     w.build(None).unwrap();
     let (mut e, mut t) = (Eye::default(), 0.);
-    archive::import_survival(&mut w, &mut e, &mut t, &bytes).unwrap();
-    println!("Version {version}: {:.1} MB, {} chips, {} disturbed columns, {} joints", bytes.len() as f32 * 1e-6, w.forest.debris.chips.len() - w.forest.debris.natural, w.bed.modified.len(), w.housing.structure.nodes.len());
+    archive::resume(&mut w, &mut e, &mut t, &bytes).unwrap();
+    println!("Generator {revision}: {:.1} MB, {} chips, {} disturbed columns, {} joints", bytes.len() as f32 * 1e-6, w.forest.debris.chips.len() - w.forest.debris.natural, w.bed.modified.len(), w.housing.structure.nodes.len());
     let (mut worst, mut sum, mut n) = (0f64, 0., 0);
     for _ in 0..5 {
         for _ in 0..240 {

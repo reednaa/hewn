@@ -22,7 +22,7 @@ fn residency() -> Res {
     use std::hash::{DefaultHasher, Hasher};
     let mut r = Renderer::new()?;
     r.configure(2560, 1440, AA_MSAA, DisplaySettings::default())?;
-    r.look = 3;
+    r.look = 2;
     let dst = r.texture(2560, 1440, Renderer::PIXEL, true)?;
     let sample = |r: &mut Renderer, w: &World, eye: Eye, i: usize| -> Res {
         let digest = autoreleasepool(|_| -> Res<u64> {
@@ -82,7 +82,7 @@ fn main() -> Res {
     trial::landscape(&mut w, landscape)?;
     w.style = BedStyle::Voronoi;
     if w.terrain.is_some() { w.build(None)?; } else { let mut caps = MetalBed::new(Some(&r.queue), w.style); w.build(Some(&mut caps))?; }
-    r.look = 3;
+    r.look = 2;
     let mut ui = Interface::default();
     let mut eye = trial::begin(&mut w, landscape, &mut ui)?;
     activity::stage(&mut w,eye,shot);

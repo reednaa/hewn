@@ -1,9 +1,8 @@
-//! Rocks of worlds from revision 2. Each is one closed, welded solid cut from
+//! Rocks. Each is one closed, welded solid cut from
 //! its bed by a few joint planes and then worn, so it still mines, rests and
 //! weighs like any other stone. Its rock type travels in the high byte of the
 //! colour, which stone leaves unused, and the shaders draw the mineral.
 use crate::mesh::*;
-use crate::world_generator::WorldSpec;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
@@ -24,10 +23,9 @@ pub struct Wear { pub sides: i32, pub skew: f32, pub water: bool, pub moss: bool
 pub const WEATHERED: Wear = Wear { sides: 7, skew: 0.12, water: false, moss: false };
 pub const RIVER: Wear = Wear { sides: 7, skew: 0.12, water: true, moss: false };
 
-/// Stand-in for `Mesh::stone_as` with the same extent and random draws.
+/// Takes the extent and as many random draws as `Mesh::stone_as`.
 #[allow(clippy::too_many_arguments)]
-pub fn rock(g: &mut Mesh, revision: i32, kind: Rock, wear: Wear, r: &mut RNG, base: V3, radius: V3, color: C) {
-    if revision == WorldSpec::FACETED { return g.stone_as(r, base, radius, color, wear.sides, wear.skew, STONE); }
+pub fn rock(g: &mut Mesh, kind: Rock, wear: Wear, r: &mut RNG, base: V3, radius: V3, color: C) {
     let own = &mut RNG::new(hash32(r.seed ^ 0x3d91f7b5));
     r.skip(2 + 7 * wear.sides as u32);
     solid(g, own, kind, wear, base, radius, color);
@@ -105,11 +103,11 @@ mod checks {
             for k in 0..24 {
                 let seed = 100 * i as u32 + k;
                 let radius = v3(1., 0.8, 1.2) * (0.03 + 0.09 * k as f32);
-                let (mut m, mut old) = (Mesh::default(), Mesh::default());
+                let (mut m, mut plain) = (Mesh::default(), Mesh::default());
                 let (mut a, mut b) = (RNG::new(seed), RNG::new(seed));
                 let wear = Wear { water: k % 3 == 0, ..WEATHERED };
-                rock(&mut m, 2, kind, wear, &mut a, v3(3., 1., -4.), radius, 0x908678);
-                rock(&mut old, 1, kind, wear, &mut b, v3(3., 1., -4.), radius, 0x908678);
+                rock(&mut m, kind, wear, &mut a, v3(3., 1., -4.), radius, 0x908678);
+                plain.stone_as(&mut b, v3(3., 1., -4.), radius, 0x908678, wear.sides, wear.skew, STONE);
                 assert_eq!(a.seed, b.seed);
                 assert!(m.v.len() / 3 <= 256, "the strike preview reads one rock at a time");
                 let solid = mineral::source(&m, m.v.len(), 0, 0, None).expect("closed rock");

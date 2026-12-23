@@ -46,7 +46,7 @@ fn check(seed: u64) {
     // Leave a mark, save it and compare with the world that went on living.
     w.step(start, 1. / 60.);
     let bytes = archive::capture(&mut w, start, 0.).unwrap();
-    assert_eq!(archive::vintage(&bytes), Some((archive::VERSION, WorldSpec::WOODS)));
+    assert_eq!(archive::grown_by(&bytes), Some(WorldSpec::WOODS));
     let mut copy = world(seed);
     let (mut eye, mut time) = (Eye::default(), 0.);
     archive::resume(&mut copy, &mut eye, &mut time, &bytes).unwrap();

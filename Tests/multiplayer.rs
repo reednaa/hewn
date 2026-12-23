@@ -223,21 +223,6 @@ fn valley() {
 }
 fn main() {
     assert!(serde_json::from_str::<Command>(r#"{"op":"move","forward":1,"right":0,"ticks":1,"player":0}"#).is_err());
-    if let Ok(root) = std::env::var("HEWN_IMPORT_TEST") {
-        for scene in 0..3 {
-            let mut w = Box::new(World::new());
-            w.style = BedStyle::Joined;
-            w.scene = scene;
-            w.build(None).unwrap();
-            let mut eye = w.camera(0.);
-            let bytes = std::fs::read(format!("{root}/landscape-{scene}.hewn")).unwrap();
-            archive::import_survival(&mut w, &mut eye, &mut 0., &bytes).unwrap();
-            assert!(w.body.active && w.survival.inv.stock().len() == 1);
-            w.join_player(eye, 1, "Codex", true).unwrap();
-            archive::capture(&mut w, eye, 1.).unwrap();
-            println!("Imported classic scene {scene} and joined");
-        }
-    }
     recovery();
     simulation();
     valley();

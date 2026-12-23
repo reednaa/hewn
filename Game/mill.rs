@@ -114,7 +114,6 @@ fn wheel_house(g: &mut Mesh, r: &mut RNG) {
     g.rod(center + Z * 0.42, center + Z * 0.74, 0.38, 0.38, 10, WOOD, WHEEL);
 }
 pub fn mill_glen(w: &mut World) -> Res {
-    let revision = w.base.revision;
     let r = &mut RNG::new(73293);
     let study = w.base.study;
     if study {
@@ -133,17 +132,17 @@ pub fn mill_glen(w: &mut World) -> Res {
         let evergreen = r.chance(0.31);
         let h = if evergreen { r.range(6.3, 12.) } else { r.range(5.59, 10.17) };
         let tree = w.tree(base, h, 0.43, 0.27);
-        if evergreen { plant(tree, revision, treeparts::Species::Pine, r, base, h, 0x245354, detail); }
+        if evergreen { plant(tree, treeparts::Species::Pine, r, base, h, 0x245354, detail); }
         else {
             let hue = [0x904029, 0xcd4421, 0xff782e, 0xf09723, 0xfdb42e, 0xc54d28][r.pick(6) as usize];
-            plant(tree, revision, treeparts::Species::Maple, r, base, h, hue, detail);
+            plant(tree, treeparts::Species::Maple, r, base, h, hue, detail);
         }
     }
     for pos in [v2(-3.81, 10.55), v2(2.82, 12.35), v2(5.38, 3.41), v2(-6.85, 4.21), v2(-8.78, -6.23), v2(7.75, -4.19), v2(-3.47, 17.5)] {
         if w.clearing(pos) { continue; }
         let base = up(pos, w.height(pos.x, pos.y));
         let h = r.range(6.76, 9.62);
-        plant(w.tree(base, h, 0.434, 0.288), revision, treeparts::Species::Maple, r, base, h, if pos.x < 0. { 0xee9e25 } else { 0xe14b21 }, 2);
+        plant(w.tree(base, h, 0.434, 0.288), treeparts::Species::Maple, r, base, h, if pos.x < 0. { 0xee9e25 } else { 0xe14b21 }, 2);
     }
     for _ in 0..335 {
         let x = r.range(-22., 22.);
@@ -154,12 +153,12 @@ pub fn mill_glen(w: &mut World) -> Res {
         let h = w.height(x, z);
         let rad = r.range(0.16, 0.82);
         let tint = mix_color(0x614b46, 0x9e7854, r.f());
-        rock(&mut w.props, revision, Rock::Granite, RIVER, r, v3(x, h, z), v3(rad, 0.92 * rad, 0.85 * rad), tint);
+        rock(&mut w.props, Rock::Granite, RIVER, r, v3(x, h, z), v3(rad, 0.92 * rad, 0.85 * rad), tint);
     }
     for j in 0..8 {
         let j = j as f32;
         let size = v3(r.range(0.43, 0.86), 0.42, 0.525);
-        rock(&mut w.props, revision, Rock::Granite, RIVER, r, v3(-2.21 - 0.26 * j, -0.268, 1.41 - 0.817 * j), size, 0x917358);
+        rock(&mut w.props, Rock::Granite, RIVER, r, v3(-2.21 - 0.26 * j, -0.268, 1.41 - 0.817 * j), size, 0x917358);
     }
     for i in 0..3760 {
         let z = r.range(1., 19.);
