@@ -86,19 +86,26 @@ pub struct Estimate {
     pub work: f32,
 }
 
-/// A radial quadrature of the remaining shear rim and tensile bed. A
-/// ligament left across a groove loads its neighbours as they let go.
-pub fn estimate(r: &StoneRock, aim: mineral::Aim, energy: f32, area: f32, mut more: impl FnMut() -> bool) -> Option<Estimate> {
+/// Where the rim of a possible section has already let go.
+struct Rim {
+    section: Section,
+    /// Depth of the groove along each direction.
+    groove: [f32; N],
+    /// Directions in which the bed runs out through the side of the rock.
+    open: [bool; N],
+    thickness: f32,
+    weakening: f32,
+    /// How far apart two blows may land and still work on the same crack.
+    reach: f32,
+}
+
+/// A groove scored around the blow.
+fn scored(r: &StoneRock, aim: &mineral::Aim, s: &Section, floor: f32, more: &mut impl FnMut() -> bool) -> Option<Rim> {
     let samples = &r.scars.samples;
-    if samples.len() < 6 || energy <= 0. || r.front.is_some() {
+    if samples.len() < 6 {
         return None;
     }
-    // The floor of a prior extraction is a new free surface. An old,
-    // shallow groove above that floor cannot detach successive layers.
-    let floor = distance_to_skin(r, r.grid.local(aim.point) / r.grid.pitch);
-    let n = aim.normal;
-    let x = unit(cross(n, if n.y.abs() > 0.85 { X } else { Y }));
-    let mut s = Section { center: aim.point, normal: n, x, y: cross(n, x), ..Default::default() };
+    let mut s = s.clone();
     let mut depths = [0f32; N];
     let mut score = [0f32; N];
     for (k, &(p, h)) in samples.iter().enumerate() {
@@ -109,15 +116,10 @@ pub fn estimate(r: &StoneRock, aim: mineral::Aim, energy: f32, area: f32, mut mo
             continue;
         }
         let h = h - floor;
-        let d = p - aim.point;
-        let (a, b) = (dot(d, x), dot(d, s.y));
-        let radius = (a * a + b * b).sqrt();
-        let z = -dot(d, n);
+        let Some((i, radius, z)) = polar(&s, p) else { continue };
         if !(0.014..0.52).contains(&radius) || z < -0.018 || z > radius * 0.63 + 0.056 {
             continue;
         }
-        let u = (b.atan2(a) / TAU + 1.) * N as f32;
-        let i = (u.round() as usize) % N;
         let w = h / (0.046 + radius);
         if w > score[i] {
             score[i] = w;
@@ -141,32 +143,202 @@ pub fn estimate(r: &StoneRock, aim: mineral::Aim, energy: f32, area: f32, mut mo
         depth += depths[i].min(span * 0.45);
         damaged += saturate(depths[i] / (0.005 + span * 0.075));
     }
-    let weakening = damaged / N as f32;
-    let breadth = saturate((area.sqrt() - 0.006) / 0.014);
-    let coupling = 0.085 + 0.72 * breadth;
-    if weakening * coupling < 0.16 {
+    let base = s.radius;
+    for i in 0..N {
+        s.radius[i] = 0.6 * base[i] + 0.2 * (base[(i + N - 1) % N] + base[(i + 1) % N]);
+    }
+    let thickness = clamp(depth / N as f32, 2. * r.grid.pitch, THICKEST);
+    debug_assert!(aim.point == s.center);
+    Some(Rim { section: s, groove: depths, open: [false; N], thickness, weakening: damaged / N as f32, reach: span * 0.054 })
+}
+fn polar(s: &Section, p: V3) -> Option<(usize, f32, f32)> {
+    let d = p - s.center;
+    let (a, b) = (dot(d, s.x), dot(d, s.y));
+    let u = (b.atan2(a) / TAU + 1.) * N as f32;
+    u.is_finite().then(|| ((u.round() as usize) % N, (a * a + b * b).sqrt(), -dot(d, s.normal)))
+}
+
+/// The deepest bed under a scored ring, and behind an open edge.
+const THICKEST: f32 = 0.065;
+const SPALL: f32 = 0.071;
+const STEP: f32 = 0.02;
+/// Platform depth over flake thickness. Closer in, the edge crumbles before
+/// the crack can turn. Further back, or on a flatter shoulder, it never
+/// reaches the side.
+const RAKE: std::ops::RangeInclusive<f32> = 1.05..=1.7;
+/// A crack may turn this far along an edge before it has to climb out.
+const FAN: f32 = 2.6;
+
+/// The outline of the rock on one plane parallel to the struck face, about
+/// the centre of the section. One cut serves every direction.
+fn slice(corners: &[[V3; 3]], t: f32, out: &mut Vec<[V2; 2]>) {
+    out.clear();
+    for f in corners {
+        let above = f.map(|p| p.z > t);
+        if above[0] == above[1] && above[1] == above[2] {
+            continue;
+        }
+        let mut ends = [V2::ZERO; 2];
+        let mut n = 0;
+        for j in 0..3 {
+            let (a, b) = (f[j], f[(j + 1) % 3]);
+            if above[j] != above[(j + 1) % 3] {
+                // Both faces beside an edge find the very same point.
+                let (a, b) = if a.z > b.z { (b, a) } else { (a, b) };
+                let p = blend(a, b, (t - a.z) / (b.z - a.z));
+                ends[n] = v2(p.x, p.y);
+                n += 1;
+            }
+        }
+        out.push(ends);
+    }
+}
+/// How far the rock extends along `d` from the middle of its outline. A pit
+/// left by a chip is not a way out, unless it is wide enough for the crack
+/// to stay open.
+fn exit(r: &StoneRock, outline: &[[V2; 2]], from: V3, v: V3, d: V2, limit: f32) -> Option<f32> {
+    let g = &r.grid;
+    let (mut inside, mut out) = (false, f32::INFINITY);
+    let side = |p: V2| d.x * p.y - d.y * p.x;
+    for &[a, b] in outline {
+        let (ha, hb) = (side(a), side(b));
+        if (ha > 0.) == (hb > 0.) {
+            continue;
+        }
+        let p = a + (b - a) * (ha / (ha - hb));
+        let t = p.x * d.x + p.y * d.y;
+        if t > 0. {
+            inside = !inside;
+            out = out.min(t);
+        }
+    }
+    if !inside {
         return None;
     }
+    if !r.removed.is_empty() {
+        let o = g.local(from) / g.pitch;
+        let step = g.local(g.frame.origin + v);
+        let end = (out.min(limit) / g.pitch) as i32;
+        let mut gap = 0;
+        for k in 1..=end {
+            let id = g.find(g.address(o + step * k as f32));
+            gap = if id >= 0 && r.removed.binary_search(&id).is_ok() { gap + 1 } else { 0 };
+            if gap == 6 || (gap > 0 && k == end && out <= limit) {
+                return Some((k - gap + 1) as f32 * g.pitch);
+            }
+        }
+    }
+    (out <= limit).then_some(out)
+}
+
+/// The side of a rock is a rim which has already let go. A blow set back from
+/// a steep edge takes off a flake almost as thick as that distance, open
+/// along the edge and torn free along the other sides.
+fn beside_edge(r: &StoneRock, aim: &mineral::Aim, s: &Section, more: &mut impl FnMut() -> bool) -> Option<Rim> {
+    let g = &r.grid;
+    // Blows that land within a finger's breadth work on the same crack.
+    let snap = |u: V3| { let d = dot(aim.point, u); u * ((d / STEP).round() * STEP - d) };
+    let mut s = s.clone();
+    s.center = aim.point + snap(s.x) + snap(s.y);
+    // An older pit may lie there. The blow itself always lands on rock.
+    let rock = |k: i32| r.holds(g.address(g.local(s.center - s.normal * (g.pitch * 0.25 * k as f32)) / g.pitch));
+    if !(3..=8).any(rock) {
+        s.center = aim.point;
+    }
+    // Across the struck face in X and Y, and into the rock along Z.
+    let corners: Vec<[V3; 3]> = r.faces.iter().map(|f| [f.a, f.b, f.c].map(|p| {
+        let q = g.world(p * g.pitch) - s.center;
+        v3(dot(q, s.x), dot(q, s.y), -dot(q, s.normal))
+    })).collect();
+    let mut outline = vec![];
+    let mut t = SPALL;
+    while t > 0.011 {
+        if !more() {
+            return None;
+        }
+        let from = s.center - aim.normal * t;
+        slice(&corners, t, &mut outline);
+        let exits: [Option<f32>; N] = std::array::from_fn(|i| {
+            let v = s.dir(i);
+            exit(r, &outline, from, v, v2(dot(v, s.x), dot(v, s.y)), FAN * t)
+        });
+        let count = exits.iter().flatten().count();
+        let close = exits.iter().flatten().fold(f32::INFINITY, |a, &b| a.min(b));
+        if count >= 5 && RAKE.contains(&(close / t)) {
+            let mut out = Rim { section: s.clone(), groove: [0.; N], open: exits.map(|e| e.is_some()), thickness: t,
+                weakening: saturate(2.4 * count as f32 / N as f32), reach: 0.078 * t };
+            let edge = unit((0..N).filter(|&i| out.open[i]).fold(aim.normal * 0.0001, |sum, i| sum + s.dir(i)));
+            for i in 0..N {
+                let c = dot(s.dir(i), edge);
+                out.section.radius[i] = match exits[i] {
+                    Some(d) => d + 2.5 * g.pitch,
+                    None => t * (2.3 + if c < 0. { 1.1 } else { 0.3 } * c),
+                };
+            }
+            return Some(out);
+        }
+        t *= 0.88;
+    }
+    None
+}
+
+/// A groove across the back or the sides leaves less of the rim to tear.
+fn crease(r: &StoneRock, rim: &mut Rim, floor: f32) {
+    let free = rim.section.radius;
+    for &(p, h) in r.scars.samples.iter() {
+        let Some((i, radius, z)) = polar(&rim.section, p) else { continue };
+        if rim.open[i] || h - floor <= rim.groove[i] || !(0.6 * free[i]..1.5 * free[i]).contains(&radius) || !(-0.018..rim.thickness * 1.5).contains(&z) {
+            continue;
+        }
+        rim.groove[i] = h - floor;
+        rim.section.radius[i] = radius;
+    }
+}
+
+/// A radial quadrature of the remaining shear rim and tensile bed. A
+/// ligament left across a groove loads its neighbours as they let go.
+pub fn estimate(r: &StoneRock, aim: mineral::Aim, energy: f32, area: f32, mut more: impl FnMut() -> bool) -> Option<Estimate> {
+    if energy <= 0. || r.front.is_some() {
+        return None;
+    }
+    let breadth = saturate((area.sqrt() - 0.006) / 0.014);
+    let coupling = 0.085 + 0.72 * breadth;
+    let n = aim.normal;
+    let x = unit(cross(n, if n.y.abs() > 0.85 { X } else { Y }));
+    let start = Section { center: aim.point, normal: n, x, y: cross(n, x), ..Default::default() };
+    // The floor of a prior extraction is a new free surface. An old,
+    // shallow groove above that floor cannot detach successive layers.
+    let floor = if r.scars.samples.is_empty() { 0. } else { distance_to_skin(r, r.grid.local(aim.point) / r.grid.pitch) };
+    let strong = |rim: &Rim| rim.weakening * coupling >= 0.16;
+    let mut rim = scored(r, &aim, &start, floor, &mut more).filter(strong);
+    // Spread too wide, a blow only presses on the platform. It has to bruise
+    // the rock before a crack can start there.
+    let bruise = energy / (area.max(1e-9) * 0.0038) >= 0.1 * r.hardness;
+    // An edge or a point cuts chips. A broad face drives a flake.
+    if rim.is_none() && r.natural && bruise && coupling >= 0.3 {
+        rim = beside_edge(r, &aim, &start, &mut more).filter(strong);
+        if let Some(rim) = &mut rim {
+            crease(r, rim, floor);
+        }
+    }
+    let Rim { section: mut s, groove, open, thickness, weakening, reach } = rim?;
     let pitch = r.grid.pitch;
-    let thickness = clamp(depth / N as f32, 2. * pitch, 0.065);
     let mut paths = vec![];
     let a = TAU / N as f32;
-    let base = s.radius;
     for i in 0..N {
         if !more() {
             return None;
         }
         let v = s.dir(i);
-        let radius = 0.6 * base[i] + 0.2 * (base[(i + N - 1) % N] + base[(i + 1) % N]);
-        s.radius[i] = radius;
+        let radius = s.radius[i];
         let bedding = dot(v, r.grid.frame.y);
-        let foot = aim.point + v * radius * 0.62;
+        let foot = s.center + v * radius * 0.62;
         let q = r.grid.local(foot) / pitch;
         let q = v3(q.x.floor(), q.y.floor(), q.z.floor());
         let toughness = r.grid.structure.bond(q, q + Y).clamp(0.6, 1.45);
         s.depth[i] = thickness * (1. + 0.14 * bedding + 0.14 * (toughness - 1.));
         let p = foot - n * s.depth[i];
-        let bridge = (s.depth[i] - depths[i]).max(0.);
+        let bridge = if open[i] { 0. } else { (s.depth[i] - groove[i]).max(0.) };
         let bed = 0.5 * a * radius * radius;
         let rim = a * radius * bridge;
         paths.push(Path {
@@ -179,7 +351,7 @@ pub fn estimate(r: &StoneRock, aim: mineral::Aim, energy: f32, area: f32, mut mo
     }
     let contact = MaterialContact { point: aim.point, normal: n, direction: aim.incoming, area, joules: energy, ..Default::default() };
     let available = energy * coupling * sq(weakening);
-    let (state, result) = fracture::solve(r, contact, &paths, available, span * 0.054);
+    let (state, result) = fracture::solve(r, contact, &paths, available, reach);
     let work = result.spent;
     Some(Estimate { section: s, state, result, work })
 }

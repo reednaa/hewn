@@ -36,12 +36,12 @@ fn divide(a: &ArtifactRef, axis: V3, offset: f32) -> Build<[ArtifactRef; 2]> {
     work::divide(a, shaping::cleave(&a.shape, axis, offset, None)).try_into().map_err(|_| "Choose a thicker, straighter section")
 }
 fn stock(inv: &Inventory, first: u64, length: f32) -> Build<ArtifactRef> {
-    let usable = |a: &ArtifactRef| wood(a) && a.length >= length && a.diameter >= 0.074 && a.form == Form::Raw;
+    let usable = |a: &ArtifactRef| wood(a) && a.length >= length && a.diameter >= if length < 1.5 { 0.074 } else { 0.06 } && a.form == Form::Raw;
     inv.hauled()
         .filter(usable)
         .or_else(|| inv.find_id(first).filter(usable))
         .or_else(|| inv.stock().iter().find(|a| usable(a)).cloned())
-        .ok_or("Haul thick wood with E   ·   At least 8 cm across and long enough for the project")
+        .ok_or("Haul wood with E   ·   1.7 m long and 6 cm thick for boards, 1.1 m and 8 cm for a bench")
 }
 // A side branch stays a branch when the trunk becomes a tabletop. Sever
 // at the collar so the bark, foliage and mass go with the detached piece.
@@ -161,36 +161,68 @@ fn bench(section: &ArtifactRef, cords: &Stock) -> Build<ArtifactRef> {
     Ok(Arc::new(out))
 }
 
-/// Hew the sides, then split with the grain. Every slab and offcut keeps its
+/// Split with the grain, then hew the edges. Every slab and offcut keeps its
 /// own surface, ancestry and mass. The player can unlash the whole course.
-fn boards(section: &ArtifactRef, cords: &Stock, form: Form, waste: &mut Stock) -> Build<ArtifactRef> {
-    let mut core = section.clone();
-    let width = clamp(section.diameter * 0.53, 0.052, 0.15);
-    for normal in [X, -X, Z, -Z] {
-        let d = width * 0.5 - dot(core.cell_origin - section.cell_origin, normal);
-        let [inside, outer] = divide(&core, normal, d)?;
-        core = inside;
-        waste.push(outer);
-    }
-    let count = clamp((width / 0.026).round() as i32, 2, 8);
-    let mut parts = Vec::new();
-    for i in (2..=count).rev() {
-        let b = shaping::bounds(&core.shape);
-        let [mut board, rest] = divide(&core, Z, b.lo.z + b.size().z / i as f32)?;
+/// Planks run right through the log. The outer ones are narrower. `held` is
+/// how much of the breadth at each plank's outer face survives the hewing.
+fn rive(section: &ArtifactRef, held: f32, wide: f32, parts: &mut Vec<(ArtifactRef, f32)>, waste: &mut Stock) -> Build<()> {
+    // A log that was ripped before is only as round as its thinner side.
+    let round = if section.shape.limbs.is_empty() {
+        let size = shaping::bounds(&section.shape).size();
+        min(size.x, size.z)
+    } else { section.diameter };
+    let depth = round * 0.82;
+    let count = clamp((depth / 0.026).round() as i32, 2, 8);
+    let step = min(depth / count as f32, 0.034);
+    let trim = |piece: &ArtifactRef, normal: V3, at: f32| divide(piece, normal, at - dot(piece.cell_origin - section.cell_origin, normal));
+    let half = step * count as f32 * 0.5;
+    let [core, outer] = trim(section, -Z, half)?;
+    waste.push(outer);
+    let [mut core, outer] = trim(&core, Z, half)?;
+    waste.push(outer);
+    let mut laid = 0.;
+    for i in 1..=count {
+        // Leave the rest of a thick log whole for the next job.
+        if laid > 0. && wide - laid < SLAT {
+            waste.push(core);
+            break;
+        }
+        let mut board = core.clone();
+        if i < count {
+            let [slice, rest] = trim(&core, Z, step * i as f32 - half)?;
+            (board, core) = (slice, rest);
+        }
+        let z = max((step * i as f32 - half).abs(), (step * (i - 1) as f32 - half).abs());
+        // The last plank is hewn down to what the cords can still span.
+        let width = min(2. * held * (sq(round * 0.5) - z * z).max(0.).sqrt(), wide - laid);
+        laid += width;
+        for normal in [X, -X] {
+            let [inside, outer] = trim(&board, normal, width * 0.5)?;
+            board = inside;
+            waste.push(outer);
+        }
         Arc::make_mut(&mut board).form = Form::Board;
-        parts.push(board);
-        core = rest;
+        parts.push((board, width));
     }
-    Arc::make_mut(&mut core).form = Form::Board;
-    parts.push(core);
+    Ok(())
+}
+/// Lay the boards edge to edge and lash them into one panel.
+fn course(boards: Vec<(ArtifactRef, f32)>, cords: &Stock, form: Form) -> Build<ArtifactRef> {
+    let total: f32 = boards.iter().map(|b| b.1).sum();
+    let count = boards.len();
+    let length = boards.iter().map(|b| b.0.length).fold(0., max);
+    let depth = boards.iter().map(|b| shaping::bounds(&b.0.shape).size().z).fold(0., max);
+    let mut parts: Stock = boards.iter().map(|b| b.0.clone()).collect();
     parts.extend_from_slice(cords);
     let mut out = workshop::join(Item::Assembly, &parts);
     out.form = form;
-    out.diameter = width / count as f32;
-    out.length = section.length;
+    out.diameter = depth;
+    out.length = length;
+    let mut edge = -total * 0.5;
     for i in 0..count {
-        let x = (i as f32 - (count - 1) as f32 * 0.5) * width;
-        let board = &parts[i as usize];
+        let (board, width) = (&parts[i], boards[i].1);
+        let x = edge + width * 0.5;
+        edge += width;
         let tint = 0.83 + (hash32(board.seed ^ (i as u32)) % 31) as f32 * 0.01;
         let start = out.shape.v.len();
         shaping::rigid(&mut out.shape, &board.shape, &shaping::along(X * x, Y));
@@ -214,8 +246,9 @@ fn boards(section: &ArtifactRef, cords: &Stock, form: Form, waste: &mut Stock) -
     for (rope, sign) in cords.iter().zip([-1., 1.]) {
         let centre = Y * (sign * out.length * 0.37);
         workshop::flex_mesh(&mut out.shape, &rope.shape, 0.03, |p| {
-            let phase = p.y / rope.length * TAU;
-            centre + v3(phase.sin() * width * count as f32 * 0.5, p.x, (out.diameter * 0.5 + 0.006 + p.z) * phase.cos().signum())
+            // One pass across the course, under and over the outer boards.
+            let along = p.y / rope.length;
+            centre + v3(along * total, p.x, (out.diameter * 0.5 + 0.006 + p.z) * if along.abs() < 0.25 { 1. } else { -1. })
         });
         out.mounted(rope, shaping::along(centre, X), true);
     }
@@ -260,12 +293,41 @@ fn weave(inv: &Inventory, form: Form) -> Build<ArtifactRef> {
     Ok(Arc::new(out))
 }
 
+/// Panels stop at the width of a person, or where their cords run out.
+const WIDE: f32 = 0.75;
+/// No plank is narrower than this.
+const SLAT: f32 = 0.04;
+fn reach(cords: &Stock) -> f32 {
+    cords.iter().map(|c| c.length - 0.18).fold(WIDE, min).max(0.1)
+}
+/// One more section from the rest of the same log, or nothing if it forks.
+#[allow(clippy::type_complexity)]
+fn another(a: &ArtifactRef, held: f32, wide: f32, boards: &mut Vec<(ArtifactRef, f32)>, waste: &mut Stock) -> Option<(Stock, Option<ArtifactRef>)> {
+    let (mut piece, rest) = shorten(a, 2.04).ok()?;
+    let (mut limbs, mut more, mut chips) = (Stock::new(), Vec::new(), Stock::new());
+    prune(&mut piece, &mut limbs).ok()?;
+    if piece.length < 1.7 || piece.diameter < 0.06 {
+        return None;
+    }
+    close_ends(&mut piece);
+    let left = wide - boards.iter().map(|b| b.1).sum::<f32>();
+    rive(&piece, held, left, &mut more, &mut chips).ok()?;
+    if stock_milligrams(&chips) + stock_milligrams(&limbs) + more.iter().map(|b| b.0.milligrams()).sum::<i64>() + rest.as_ref().map_or(0, |a| a.milligrams()) != a.milligrams() {
+        return None;
+    }
+    boards.extend(more);
+    waste.extend(chips);
+    Some((limbs, rest))
+}
+
 fn fabricate(w: &mut World, e: Eye, first: u64, form: Form) -> Build<ArtifactRef> {
     let inv = &w.survival.inv;
     let mut next = inv.clone();
     let mut waste = Stock::new();
     let mut remainder = Stock::new();
-    let out = if matches!(form, Form::Wattle | Form::Thatch) {
+    // Split wood makes the sturdier door. Without an axe or a log, weave one.
+    let woven = form == Form::Door && (!axe(inv) || stock(inv, first, 1.7).is_err());
+    let out = if woven || matches!(form, Form::Wattle | Form::Thatch) {
         let woven = weave(inv, form)?;
         for a in &woven.parts {
             next.take_id(a.id).ok_or("Missing a component")?;
@@ -280,7 +342,7 @@ fn fabricate(w: &mut World, e: Eye, first: u64, form: Form) -> Build<ArtifactRef
         let count = if form == Form::Board { 1 } else { 2 };
         let mut cords = inv.of(Item::Cord);
         if cords.len() < count {
-            return Err("Twist two fibres per cord. Bring two cords for a bench or door, one for boards.");
+            return Err("Twist two fibres per cord. Bring two cords for a bench or door, one for boards");
         }
         cords.truncate(count);
         next.take_id(a.id).ok_or("Bring the wood closer")?;
@@ -291,12 +353,32 @@ fn fabricate(w: &mut World, e: Eye, first: u64, form: Form) -> Build<ArtifactRef
         prune(&mut piece, &mut remainder)?;
         close_ends(&mut piece);
         remainder.extend(rest);
-        let out = if form == Form::Bench { bench(&piece, &cords)? } else { boards(&piece, &cords, form, &mut waste)? };
+        let out = if form == Form::Bench { bench(&piece, &cords)? } else {
+            // A bench holds the log still, so less of it is hewn away.
+            let held = if nearby(w, e) { 0.94 } else { 0.8 };
+            let mut boards = Vec::new();
+            let wide = reach(&cords);
+            rive(&piece, held, wide, &mut boards, &mut waste)?;
+            // Work up the log until the panel is as wide as a person.
+            while wide - boards.iter().map(|b| b.1).sum::<f32>() >= SLAT {
+                let Some(k) = remainder.iter().position(|a| a.length >= 1.7 && a.diameter >= 0.06 && wood(a)) else { break };
+                let Some((next, rest)) = another(&remainder[k], held, wide, &mut boards, &mut waste) else { break };
+                remainder.remove(k);
+                remainder.extend(rest);
+                remainder.extend(next);
+            }
+            course(boards, &cords, form)?
+        };
         if stock_milligrams(&waste) + out.milligrams() + stock_milligrams(&remainder) != a.milligrams() + stock_milligrams(&cords) {
             return Err("Try a clean cut below the fork");
         }
         out
     };
+    // Only wood that still has its limbs can lie about as timber. A sawn
+    // offcut is a loose object like any other.
+    let (timber, sawn): (Stock, Stock) = remainder.into_iter().partition(|a| !a.shape.limbs.is_empty());
+    remainder = timber;
+    waste.extend(sawn);
     if !next.haul(out.clone()) && !next.put(out.clone()) {
         return Err("Set down what you’re hauling first");
     }
@@ -305,9 +387,21 @@ fn fabricate(w: &mut World, e: Eye, first: u64, form: Form) -> Build<ArtifactRef
     }
     let saved = std::mem::replace(&mut w.survival.inv, next);
     let pose = if saved.hauled().is_some() { w.actions.haul.pose } else { shaping::along_ref(e.p - Y * 1.4, e.right(), Y) };
-    if !waste.is_empty() && w.survival.drop_stock(pose.origin, &waste, pose.y.xz()) < 0 {
+    // One heap lies for each kind of offcut.
+    let mut heaps: Vec<Stock> = Vec::new();
+    for piece in waste {
+        match heaps.iter_mut().find(|h| h[0].item == piece.item) {
+            Some(heap) => heap.push(piece),
+            None => heaps.push(vec![piece]),
+        }
+    }
+    let place = |k: usize| pose.origin - pose.x * (0.3 * k as f32);
+    if (0..heaps.len()).any(|k| !w.survival.admits(place(k), &heaps[k], pose.y.xz(), &w.survival.inv)) {
         w.survival.inv = saved;
         return Err("Leave space for the offcuts");
+    }
+    for (k, heap) in heaps.iter().enumerate() {
+        w.survival.drop_stock(place(k), heap, pose.y.xz());
     }
     let trimmed = !remainder.is_empty();
     for (k, rest) in remainder.into_iter().enumerate() {
@@ -350,8 +444,8 @@ fn backpack(w: &mut World) -> Build<()> {
 pub const BIND_BOOK: Rect = rect(852., 152., 300., 41.);
 const TASKS: [(&str, &str); 8] = [
     ("Frame backpack", "2 wood, 6 fibres, 2 cords"),
-    ("Split boards", "1.7 m wood, 1 cord + 1 to join"),
-    ("Door", "1.7 m wood, 2 cords + 1 for hinge"),
+    ("Split boards", "Axe, 1.7 m log, 1 cord + 1 to join"),
+    ("Door", "Log + 2 cords, or 2 wood + 8 fibres"),
     ("Wattle screen", "2 wood, 8 fibres"),
     ("Thatch", "2 wood, 8 fibres"),
     ("Woven basket", "Choose the site and materials"),
@@ -362,6 +456,10 @@ impl Interface {
     pub fn make_site(&mut self, w: &mut World, e: Eye, form: Form) {
         match fabricate(w, e, self.focus, form) {
             Ok(out) => {
+                let wide = shaping::bounds(&out.shape).size().x;
+                if form == Form::Door && wide < 0.5 && out.parts.iter().any(|a| a.form == Form::Board) {
+                    w.actions.flash(format!("Door {:.0} cm wide   ·   A thicker log makes a wider one", wide * 100.));
+                }
                 self.place(w, Some(out));
                 w.housing.fit = match form {
                     Form::Bench => Fit::Rest,
@@ -379,8 +477,8 @@ impl Interface {
         }
     }
     pub fn station_action(&mut self, w: &mut World, e: Eye, i: usize) {
-        if !nearby(w, e) {
-            w.actions.flash("Move closer to the bench");
+        if (5..7).contains(&i) && !nearby(w, e) {
+            w.actions.flash("Set up a crafting bench for this   ·   N");
             return;
         }
         match i {
@@ -408,14 +506,17 @@ impl Interface {
 }
 impl Ink {
     pub fn station_view(&mut self, _w: &World, ui: &Interface) {
-        self.label_in(489., 175., "Crafting bench", 28., CREAM, Book, 0.);
-        self.button(ui, (BIND_BOOK, "Bind logbook   /   4 fibre + 1 cord", true, false));
+        let ground = ui.hands.ground;
+        self.label_in(489., 175., if ground { "Work on the ground" } else { "Crafting bench" }, 28., CREAM, Book, 0.);
+        if ground { self.label_in(489., 205., "A bench wastes less of each log and holds finer work.", 16., MUTED, Face::Body, 0.); }
+        else { self.button(ui, (BIND_BOOK, "Bind logbook   /   4 fibre + 1 cord", true, false)); }
         for (i, (name, needs)) in TASKS.iter().enumerate() {
             let r = station_button(i);
             self.bevel(r, 5., if r.contains(ui.pointer) { GOLD } else { SLATE });
             self.bevel(r.inset(2.), 4., NIGHT);
-            self.label(r.x + 16., r.y + 36., name, 20., CREAM);
-            self.label(r.x + 16., r.y + 64., needs, 15., MUTED);
+            let far = ground && (5..7).contains(&i);
+            self.label(r.x + 16., r.y + 36., name, 20., if far { MUTED } else { CREAM });
+            self.label(r.x + 16., r.y + 64., if far { "Needs a crafting bench" } else { needs }, 15., MUTED);
         }
     }
 }

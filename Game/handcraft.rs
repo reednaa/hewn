@@ -43,12 +43,29 @@ pub const PASSES: u8 = 6;
 const BEAT: f32 = 1.48;
 const SIT: f32 = 0.72;
 
+/// Iron yields to a hammer above this temperature.
+pub const FORGE: f32 = 640.;
+const CHILL: f32 = 12.;
+pub fn iron(a: &Artifact) -> bool {
+    a.item == Item::Stone && a.matter.iron != 0
+}
+
 pub fn fits(a: &Artifact, form: Form) -> bool {
-    if a.item != Item::Stone || a.matter.iron != 0 || a.matter.slag != 0 || !Form::HEADS.contains(&form) {
+    if a.item != Item::Stone || a.matter.slag != 0 || !Form::HEADS.contains(&form) {
         return false;
     }
-    if a.passes != 0 {
+    if a.passes != 0 && !iron(a) {
         return a.form == form;
+    }
+    if iron(a) {
+        // Metal flows to its shape, so only the amount matters.
+        let grams = match form {
+            Form::Axe | Form::Hammer => 180,
+            Form::Pick => 220,
+            Form::Knife => 45,
+            _ => 8,
+        };
+        return a.form == (if a.passes != 0 { form } else { Form::Raw }) && a.grams >= grams;
     }
     let (length, width) = match form {
         Form::Axe => (0.078, 0.033),
@@ -62,11 +79,7 @@ pub fn fits(a: &Artifact, form: Form) -> bool {
 
 /// Plane directions follow the long axis of this particular stone. The last
 /// opposed cuts meet at the bit, or leave a broad poll for the hammer.
-fn cut(a: &ArtifactRef, form: Form) -> Option<[ArtifactRef; 2]> {
-    if !fits(a, form) {
-        return None;
-    }
-    let i = a.passes;
+fn plane(shape: &Mesh, i: u8, form: Form) -> (V3, f32) {
     let (axis, depth) = match (form, i) {
         (_, 0) => (-Y, if form == Form::Point { 0.28 } else { 0.09 }),
         (Form::Hammer, 1) => (Y, 0.16),
@@ -91,7 +104,7 @@ fn cut(a: &ArtifactRef, form: Form) -> Option<[ArtifactRef; 2]> {
     }
     let mut lo = f32::INFINITY;
     let mut hi = f32::NEG_INFINITY;
-    for v in &a.shape.v {
+    for v in &shape.v {
         let d = dot(v.pos(), normal);
         lo = min(lo, d);
         hi = max(hi, d);
@@ -100,14 +113,91 @@ fn cut(a: &ArtifactRef, form: Form) -> Option<[ArtifactRef; 2]> {
     if form == Form::Axe && i >= 4 {
         // Run both bevels to the poll's opposite end. Sight the second
         // bevel from the lip left by the first, leaving a 1.4 mm bit.
-        let bounds = shaping::bounds(&a.shape);
+        let bounds = shaping::bounds(shape);
         let lip = if i == 4 {
             bounds.mid().z + 0.0007
         } else {
-            a.shape.v.iter().filter(|v| v.y > bounds.hi.y - 0.00001).map(|v| v.z).fold(bounds.lo.z, f32::max) - 0.0014
+            shape.v.iter().filter(|v| v.y > bounds.hi.y - 0.00001).map(|v| v.z).fold(bounds.lo.z, f32::max) - 0.0014
         };
         offset = clamp(dot(v3(0., bounds.hi.y, lip), normal), blend(hi, lo, 0.44), blend(hi, lo, 0.06));
     }
+    (normal, offset)
+}
+
+/// Draw hot iron out to the proportions of a head, then hammer in the faces
+/// that a knapper would strike off. Every gram stays in the workpiece.
+fn forge(a: &ArtifactRef, form: Form) -> Option<ArtifactRef> {
+    if a.ancestors.len() >= 256 {
+        return None;
+    }
+    let mut out = (**a).clone();
+    let volume = shaping::volume_estimate(&a.shape);
+    if a.passes == 0 {
+        // Width and thickness of the drawn bar over its length.
+        let (w, t) = match form {
+            Form::Axe => (0.62, 0.24),
+            Form::Hammer => (0.55, 0.5),
+            Form::Pick => (0.24, 0.17),
+            Form::Knife => (0.24, 0.07),
+            _ => (0.5, 0.14),
+        };
+        let shape = std::mem::take(&mut out.shape);
+        shaping::rigid(&mut out.shape, &shape, &shaping::lengthwise(&shape));
+        let mid = shaping::bounds(&out.shape).mid();
+        let size = shaping::bounds(&out.shape).size();
+        let length = (size.x * size.y * size.z / (w * t)).cbrt();
+        let scale = v3(w * length / size.x, length / size.y, t * length / size.z);
+        for v in &mut out.shape.v {
+            v.set_pos((v.pos() - mid) * scale);
+        }
+    }
+    let (normal, offset) = plane(&out.shape, a.passes, form);
+    let split = shaping::cleave(&out.shape, normal, offset, None);
+    if !split.ok() {
+        return None;
+    }
+    out.shape = split.left;
+    let mid = shaping::bounds(&out.shape).mid();
+    let scale = ((volume / shaping::volume_estimate(&out.shape)) as f32).cbrt();
+    if !scale.is_finite() || scale <= 0. {
+        return None;
+    }
+    for v in &mut out.shape.v {
+        v.set_pos((v.pos() - mid) * scale);
+    }
+    for t in out.shape.v.chunks_exact_mut(3) {
+        let n = cross(t[1].pos() - t[0].pos(), t[2].pos() - t[0].pos());
+        if length_squared(n) > 1.0e-21 {
+            let normal = Vertex::encode(unit(n));
+            t.iter_mut().for_each(|v| v.normal = normal);
+        }
+    }
+    let size = shaping::bounds(&out.shape).size();
+    (out.length, out.diameter) = (size.y, max(size.x, size.z));
+    out.ancestors.push(a.id);
+    out.id = specimen_id(a.id, 0xf100 + form as u32);
+    // The metal has flowed. Old cracks are welded and old wear is gone.
+    out.cell_seed = cells::seed(a);
+    out.mineral_state = None;
+    out.fracture = Default::default();
+    out.wear = 0.;
+    // Each round against a cold stone draws some heat.
+    out.matter.temperature = max(20., out.matter.temperature - CHILL);
+    out.form = form;
+    out.passes = (a.passes + 1) % PASSES;
+    Some(Arc::new(out))
+}
+
+/// The worked piece and the flake struck from it. Iron leaves no flake.
+fn cut(a: &ArtifactRef, form: Form) -> Option<(ArtifactRef, Option<ArtifactRef>)> {
+    if !fits(a, form) {
+        return None;
+    }
+    if iron(a) {
+        return Some((forge(a, form)?, None));
+    }
+    let i = a.passes;
+    let (normal, offset) = plane(&a.shape, i, form);
     let split = shaping::cleave(&a.shape, normal, offset, None);
     let [mut kept, flake]: [_; 2] = work::divide(a, split).try_into().ok()?;
     let next = Arc::make_mut(&mut kept);
@@ -117,13 +207,13 @@ fn cut(a: &ArtifactRef, form: Form) -> Option<[ArtifactRef; 2]> {
     }
     next.form = form;
     next.passes = (i + 1) % PASSES;
-    Some([kept, flake])
+    Some((kept, Some(flake)))
 }
 
 pub fn preview(a: &ArtifactRef, form: Form) -> Option<ArtifactRef> {
     let mut stone = a.clone();
     for _ in a.passes..PASSES {
-        stone = cut(&stone, form)?[0].clone();
+        stone = cut(&stone, form)?.0;
     }
     Some(stone)
 }
@@ -151,8 +241,20 @@ impl Carving {
             w.actions.flash("Pick a heavier, cool striking stone");
             return false;
         }
+        if iron(&a) && a.matter.temperature < FORGE {
+            w.actions.flash("Heat the iron in a bloomery until it glows");
+            return false;
+        }
+        if iron(&a) && (b.matter.slag != 0 || b.matter.carbon != 0) {
+            w.actions.flash("Use a stone or iron face to hammer iron");
+            return false;
+        }
+        if iron(&a) && b.grams < 150 {
+            w.actions.flash("Bring a hammer stone of at least 150 g");
+            return false;
+        }
         if preview(&a, form).is_none() {
-            w.actions.flash("That shape won’t fit this stone");
+            w.actions.flash(if iron(&a) { "That shape needs more iron" } else { "That shape won’t fit this stone" });
             return false;
         }
         if inv.hauled().is_some() {
@@ -191,20 +293,31 @@ impl Carving {
         }
         let c = &w.carving;
         let inv = &mut w.survival.inv;
-        let (Some(a), Some(_)) = (inv.find_id(c.stone), inv.find_id(c.hammer)) else { return Self::stop(w) };
-        let Some([kept, flake]) = cut(&a, c.form) else { return Self::stop(w) };
+        let (Some(a), Some(hammer)) = (inv.find_id(c.stone), inv.find_id(c.hammer)) else { return Self::stop(w) };
+        if iron(&a) && a.matter.temperature < FORGE {
+            Self::stop(w);
+            return w.actions.flash("The iron has cooled   ·   Reheat it to continue");
+        }
+        let Some((kept, flake)) = cut(&a, c.form) else { return Self::stop(w) };
         let before = inv.clone();
         if inv.take_id(a.id).is_none() || !inv.put(kept.clone()) {
             *inv = before;
             return Self::stop(w);
         }
+        if iron(&a) {
+            let mut worn = (*hammer).clone();
+            worn.wear = min(PI, worn.wear + 0.006);
+            inv.update_tool(&hammer, &Arc::new(worn));
+        }
         let view = c.view(eye);
-        let left = view.p + view.forward() * 0.49 - view.right() * 0.055 - view.top() * 0.065;
-        let pose = shaping::along_ref(left, view.top(), view.right());
-        let offset = flake.cell_origin - a.cell_origin;
-        let release = shaping::Frame { origin: pose.point(offset), ..pose };
-        let launch = pose.direction(unit(offset)) * 0.52 + view.forward() * 0.25;
-        w.housing.toss(flake, release, launch, view.right() * 4., Mesh::default());
+        if let Some(flake) = flake {
+            let left = view.p + view.forward() * 0.49 - view.right() * 0.055 - view.top() * 0.065;
+            let pose = shaping::along_ref(left, view.top(), view.right());
+            let offset = flake.cell_origin - a.cell_origin;
+            let release = shaping::Frame { origin: pose.point(offset), ..pose };
+            let launch = pose.direction(unit(offset)) * 0.52 + view.forward() * 0.25;
+            w.housing.toss(flake, release, launch, view.right() * 4., Mesh::default());
+        }
         w.actions.sound(Cue::Stone);
         w.carving.elapsed -= BEAT;
         w.carving.passes = kept.passes;

@@ -71,7 +71,9 @@ Try **Practice → Chip a Boulder**. Hold **Control** to crouch, aim near an edg
 
 Try **Practice → Split a Scored Boulder**. Hold **Control** to stay low. The hammer starts aimed inside a groove. Keep it still until you see the white patch fill, click once and give the crack time to spread. Look down beside the boulder as the piece falls. Aim at the settled stone until its weight appears and press **Shift+E** to pick it up. You can also press **1** for empty hands and use **E**. A large loose piece can be struck again where it lands.
 
-In survival, use a point to cut a groove around the piece you want. Start with something about a hand span across. Deepen shallow stretches and close gaps. Aim a broad hammer face inside the groove, as squarely as possible. A dashed rim without fill means the estimate has not yet found a release. Keep working the shallow sections or try a heavier blow. The same swing control handles both chipping and splitting. A large piece may need several blows.
+The quickest way to a big blank is an edge. Mount a hammer head of 2 kg or more and strike the top of a boulder squarely, 8 to 11 cm in from a steep side. The crack runs out through that side, so a few blows free a slab of about 5 kg. Strike closer in for a thinner flake. Repeat blows on the same spot, because each one deepens the same crack. A slab and a heavy hammer can weigh more than you can carry together, so set the hammer down first. Pair the slab with a striker and choose **Pick** for a long, heavy head.
+
+Away from an edge, use a point to cut a groove around the piece you want. Start with something about a hand span across. Deepen shallow stretches and close gaps. Aim a broad hammer face inside the groove, as squarely as possible. A dashed rim without fill means the estimate has not yet found a release. Keep working the shallow sections or try a heavier blow. The same swing control handles both chipping and splitting. A large piece may need several blows.
 
 ### Inspect a running game locally
 
@@ -85,11 +87,13 @@ The switch starts off. While enabled, processes running as your macOS user can r
 2. Drag one stone onto the other. Hover over the heads to see the cuts, then choose **Axe**. **Swap stones** exchanges the blank and striker. Your character sits down and chips the stone over six blows. **Space** pauses the work. Pair the unfinished stone with a striker to resume. Each completed cut survives a save and the flakes land nearby.
 3. Drop two fibres together or select a stack and click **Twist**. Make three cords. Drag any two of the head, wood and one cord together. Drop the third onto the work area. Press **2** to equip the axe.
 4. Cut through a tree, let it settle and use **E** to haul the wood. A fallen tree works too. Bring a sound length at least 1.1 m long and about 8 cm thick. Press **N** with the axe and two remaining cords in your inventory. Aim at dry ground and click to set the bench. **Shift+N** toggles the hints.
-5. Aim at the bench and press **E**, or press **P** nearby. Make a frame backpack, split boards, bind a door or weave wattle and thatch. **Designs** opens the detailed recipe editor. **Projects** holds the bloomery and cart.
+5. Aim at the bench and press **E**, or press **P** nearby. A bench holds a log still, so boards come out wider and less is hewn away. **Designs** opens the detailed recipe editor and needs a bench.
+
+**P** also opens the work list away from a bench. You can make a frame backpack, split boards, bind a door, weave wattle and thatch, or open **Projects** for the bloomery and cart wherever you stand.
 
 ### Build by hand
 
-The first set of boards offers to embed its foot in soil. Aim at a side edge to extend the wall, or the top to add another course. Turn the new piece around the edge for a corner. A door needs two cords to make and a third to hinge. Fit it to a side edge, leave build mode and press **E** to swing it. For flooring, turn boards flat with **T** and use **Rest**. Thatch starts pitched when it meets a wall. **B** enters or leaves free building. **F** cycles the three ways to place a piece. Hold **Option** to move it freely. See [Build a shelter](#build-a-shelter) for controls.
+The first set of boards offers to embed its foot in soil. Aim at a side edge to extend the wall, or the top to add another course. Turn the new piece around the edge for a corner. Splitting a log takes an axe. A log long enough for several lengths gives a wider panel. A split door needs two cords. Without an axe or a log, two sticks and eight flax stems weave a low door. Either kind takes one more cord to hinge. Fit it to a side edge, leave build mode and press **E** to swing it. For flooring, turn boards flat with **T** and use **Rest**. Thatch starts pitched when it meets a wall. **B** enters or leaves free building. **F** cycles the three ways to place a piece. Hold **Option** to move it freely. See [Build a shelter](#build-a-shelter) for controls.
 
 **Shift+B** still opens the original house plans. Saves with an existing spindle keep their delivery controls.
 
@@ -120,7 +124,7 @@ The window renders at the display’s native pixel density with 4× MSAA and a 1
 
 ### Arrange your gear
 
-Use **I** or **Tab** for inventory. **J** opens the logbook. **P** opens the nearby bench, or the logbook when away from it.
+Use **I** or **Tab** for inventory. **J** opens the logbook. **P** opens the work list, with more to do at a bench.
 
 - The day pack has a 9 × 6 grid and 240 mm of depth. A woven frame pack expands it to 12 × 9 and 340 mm. Drag a piece by any occupied cell. **Rotate** turns its footprint. The hands and sling hold long pieces outside the grid.
 - A small bar shows used depth. Cord and fibre compress. Their mass stays the same. Hold **Shift** when dropping matching footprints to stack them. **Next layer** brings another piece to the top. Drag it off to split the stack. The workbench also lists each layer individually.
@@ -181,9 +185,11 @@ For a cutting tool use **Bind a stone to a handle**. Drag the stone close to the
 ## Work iron and build a cart
 
 1. Look for rust-colored seams on exposed rock and wedged stones. Crouch and turn your mounted head until you see the contact outline. Strike to free ore. With empty hands, click a settled chip to recover it.
-2. Face level ground, open [**Projects → Charcoal bloomery**](Docs/Images/Crafting/projects.png) and fit three stones, a stick and a cord. Select each piece and use the fit button or drag it into the project.
-3. Char another stick, load ore and pump the bellows. The fire burns during play. Each pump also advances it one second in the panel. Keep the chamber above 1020 °C for three seconds and draw the iron. The remaining solids come out as slag.
-4. Drop a cool stone onto the hot iron. Select **Flatten**, **Draw**, **Taper** or **Dish**. Aim and double-click the model to hammer, or click the action button. Turn the model between blows. Below 640 °C, reload the iron in the bloomery and pump to 850 °C. Fit a handle to the finished piece as you would with stone.
+2. Face level ground, press **P**, open [**Projects → Charcoal bloomery**](Docs/Images/Crafting/projects.png) and fit three stones, a stick and a cord. Select each piece and use the fit button or drag it into the project.
+3. Char another stick or a spare log, load ore and pump the bellows. The fire burns during play. Each pump also advances it one second in the panel. Keep the chamber above 1020 °C for three seconds and draw the iron. The remaining solids come out as slag.
+4. Drop a cool stone of at least 150 g onto the hot iron and choose a head. Drawing the iron returns you to the inventory. Six rounds of hammering shape it, and all of the iron stays in the piece. A pick takes 220 g, an axe or hammer 180 g, a knife 45 g and an arrowhead 8 g. If it cools below 640 °C, reheat it and continue. Bind the head as you would a stone one.
+
+   For free shaping, choose **Carve by hand**. Select **Flatten**, **Draw**, **Taper** or **Dish**. Aim and double-click the model to hammer, or click the action button. Turn the model between blows. Below 640 °C, reload the iron in the bloomery and pump to 850 °C. Fit a handle to the finished piece as you would with stone.
 5. Start the **Roller cart** on a separate patch of ground. Fit two rails, two round sticks as rollers and two cords. Load cargo, hitch the cart, close the pack and walk. Park and unload it to recover the parts.
 
 You can build one of each project per landscape. Return to the site to work on it. These two builds use fixed sequences. You can still place and hinge individual pieces freely using **Place in world**.
@@ -194,7 +200,7 @@ Choose **+ New recipe** for a fresh draft. Pick an action and drag real pieces f
 
 ### Optional shortcuts
 
-Use **I** or **Tab** for inventory, **J** for the logbook, **P** for the nearby bench, **B** for free building and **H** for controls.
+Use **I** or **Tab** for inventory, **J** for the logbook, **P** for the work list, **B** for free building and **H** for controls.
 
 | Workshop controls | Action |
 | --- | --- |
