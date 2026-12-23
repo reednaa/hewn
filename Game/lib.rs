@@ -101,6 +101,7 @@ pub mod plan_ui;
 pub mod pipeline;
 pub mod plant_sweep;
 pub mod plants;
+pub mod grove;
 pub mod growth;
 pub mod player_physics;
 pub mod pockets;
