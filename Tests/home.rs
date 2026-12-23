@@ -64,7 +64,8 @@ fn play(scene: i32) {
     let total = mass(w);
     assert!(!Home::work(w, at) && !w.housing.active && !w.home.marked());
     for _ in 0..2 {
-        let id = w.home.guide(w, at, None).node;
+        // Whatever else the opening view happens to rest on, these come first.
+        let id = w.home.guide(w, at, Some(-1)).node;
         assert!(id == 0 || id == 2);
         at.look_at(w.survival.focus(id));
         assert!(Actions::use_(w, at));

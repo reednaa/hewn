@@ -6,7 +6,7 @@ use std::sync::Arc;
 fn grain() {
     let mut m = Mesh::default();
     treeparts::record(&mut m, 934);
-    treeparts::rod(&mut m, -1, TreeRole::Trunk, V3::ZERO, Y, 0.065, 0.05, 8, 0x895331);
+    treeparts::rod(&mut m, -1, TreeRole::Trunk, V3::ZERO, Y, 0.065, 0.05, 8, 0x895331, treeparts::Species::Pine);
     wood::activate(&mut m, 0);
     let original = &mut m.grids[0];
     assert_ne!(original.grain, 0);
@@ -93,7 +93,7 @@ fn recovered_flake(w: &mut World) {
     restored.style = w.style;
     restored.build(None).unwrap();
     let mut wrong = bytes.clone();
-    wrong[4..8].copy_from_slice(&(archive::VERSION - 1).to_le_bytes());
+    wrong[4..8].copy_from_slice(&(archive::VERSION - 3).to_le_bytes());
     let end = wrong.len() - 4;
     let checksum = archive::checksum(&wrong[..end]);
     wrong[end..].copy_from_slice(&checksum.to_le_bytes());

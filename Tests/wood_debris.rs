@@ -104,7 +104,7 @@ fn main() {
     valley_supports();
     let mut trunk = Mesh::default();
     treeparts::record(&mut trunk, 109);
-    treeparts::rod(&mut trunk, -1, TreeRole::Trunk, v3(1., 0., 2.), v3(1., 2., 2.), 0.17, 0.12, 7, 0x673b24);
+    treeparts::rod(&mut trunk, -1, TreeRole::Trunk, v3(1., 0., 2.), v3(1., 2., 2.), 0.17, 0.12, 7, 0x673b24, treeparts::Species::Pine);
     let mut grid = wood::lattice(&trunk, 0);
     let mut atoms = vec![];
     for i in 0..grid.state.size() as i32 {

@@ -45,7 +45,7 @@ fn cloud(w: &mut World, at: V3) {
     use hewn::wood_debris::*;
     let mut trunk = Mesh::default();
     treeparts::record(&mut trunk, 109);
-    treeparts::rod(&mut trunk, -1, TreeRole::Trunk, V3::ZERO, Y * 2., 0.17, 0.12, 7, 0x673b24);
+    treeparts::rod(&mut trunk, -1, TreeRole::Trunk, V3::ZERO, Y * 2., 0.17, 0.12, 7, 0x673b24, treeparts::Species::Pine);
     let mut grid = wood::lattice(&trunk, 0);
     let mut removed = vec![];
     for i in 0..grid.state.size() as i32 {

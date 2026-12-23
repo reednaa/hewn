@@ -17,11 +17,11 @@ fn incision() {
     f.trees.push(Tree { height: 1., radius: 0.06, ..Default::default() });
     let m = &mut f.trees[0].shape;
     treeparts::record(m, 987654321);
-    treeparts::rod(m, -1, TreeRole::Trunk, V3::ZERO, Y, 0.07, 0.04, 6, 0x875432);
+    treeparts::rod(m, -1, TreeRole::Trunk, V3::ZERO, Y, 0.07, 0.04, 6, 0x875432, treeparts::Species::Pine);
     // The blade below sits before another physical face in the same
     // mesh. A clipping must preserve the identity of that later face.
-    botany::leaf(m, 0, Y, Y + Z * 0.035, Y + Z * 0.29, X * 0.06, 0.012, 0x629b43, 82, false);
-    treeparts::rod(m, 0, TreeRole::Branch, Y * 0.83, Y * 0.91 + X * 0.48, 0.032, 0.015, 5, 0x774031);
+    botany::leaf(m, 0, Y, Y + Z * 0.035, Y + Z * 0.29, X * 0.06, 0.012, 0x629b43, 82, treeparts::Species::Maple);
+    treeparts::rod(m, 0, TreeRole::Branch, Y * 0.83, Y * 0.91 + X * 0.48, 0.032, 0.015, 5, 0x774031, treeparts::Species::Pine);
     f.rebuild(false);
     let m = &f.trees[0].shape;
     assert!(treeparts::valid(m));

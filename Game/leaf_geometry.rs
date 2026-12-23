@@ -12,6 +12,9 @@ pub mod botany {
         let t = (saturate(along) * 15.).round() as u32;
         (tint & 0xffffff) | (s << 24) | (t << 28)
     }
+    /// The high byte of a leaf's normal names what grows on the plate, and one
+    /// of sixteen arrangements. Zero is a single plain blade.
+    pub fn kind(species: treeparts::Species, seed: u32) -> u32 { (species as u32 + 1) << 24 | (hash32(seed) & 15) << 27 }
     #[inline] pub fn tissue(tint: C) -> V2 { v2((tint >> 28) as f32 / 15., (((tint >> 24) & 15) as f32 - 8.) / 6.) }
 
     /// Vein intervals are addressed from the stalk, including on a previously
@@ -73,7 +76,8 @@ pub mod botany {
     /// stay shared by all incident triangles as the lamina twists. Each stalk
     /// has its own junction, dry mass, tint and lineage in the growing tree.
     #[allow(clippy::too_many_arguments)]
-    pub fn leaf(m: &mut Mesh, parent: i32, joint: V3, base: V3, tip: V3, across: V3, fold: f32, tint: C, seed: u32, needle: bool) {
+    pub fn leaf(m: &mut Mesh, parent: i32, joint: V3, base: V3, tip: V3, across: V3, fold: f32, tint: C, seed: u32, species: treeparts::Species) {
+        let needle = species != treeparts::Species::Maple;
         let start = m.v.len();
         let run = tip - base;
         let mut n = unit(cross(across, run));
@@ -96,7 +100,7 @@ pub mod botany {
         v[2] = end;
         let flex = 0.61 + 0.36 * (seed & 255) as f32 / 255.;
         let reach = max(0.00001, distance(joint, tip));
-        let mut emit = |corners: [(V3, V2); 3], light: f32| {
+        let mut emit = |corners: [(V3, V2); 3], light: f32, grown: bool| {
             let mut normal = face(corners[0].0, corners[1].0, corners[2].0);
             if dot(normal, n) < 0. { normal = -normal; }
             normal = unit(normal + n * 0.44 + Y * 0.25);
@@ -104,18 +108,19 @@ pub mod botany {
             for (p, uv) in corners {
                 let t = saturate(length(p - joint) / reach);
                 m.v.push(Vertex::new(p, normal, surface(shade(color, 0.76 + 0.42 * t), uv.x, uv.y), wind(LEAF, t * flex)));
+                if grown { m.v.last_mut().unwrap().normal |= kind(species, seed); }
             }
         };
         if distance_squared(base, joint) > 0.00001 {
             let edge = (base + across * 0.056, V2::ZERO);
-            emit([(joint, V2::ZERO), edge, root], 0.64);
+            emit([(joint, V2::ZERO), edge, root], 0.64, false);
             // Carry the root of the plate and the stalk on a shared edge.
-            emit([edge, v[4], root], 0.79);
+            emit([edge, v[4], root], 0.79, false);
         }
-        emit([root, v[0], end], 0.97);
-        emit([v[0], v[1], end], 0.91);
-        emit([root, end, v[4]], 1.09);
-        emit([v[4], end, v[3]], 1.035);
+        emit([root, v[0], end], 0.97, true);
+        emit([v[0], v[1], end], 0.91, true);
+        emit([root, end, v[4]], 1.09, true);
+        emit([v[4], end, v[3]], 1.035, true);
         treeparts::foliage(m, parent, joint, start);
         if m.tree_id != 0 {
             let l = m.limbs.last_mut().unwrap();

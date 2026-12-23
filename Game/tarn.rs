@@ -1,10 +1,11 @@
+use crate::boulders::{rock, Rock, WEATHERED};
+use crate::growth::plant;
 pub use crate::understory::*;
-use crate::mill::maple;
 use crate::world::World;
 
 pub fn fir(g: &mut Mesh, r: &mut RNG, base: V3, h: f32, tint: C, quality: i32) {
-    use treeparts::rod;
-    let trunk = rod(g, -1, TreeRole::Trunk, base - Y * 0.24, base + Y * h, 0.038 * h, 0.007 * h, 5, 0x543937);
+    use treeparts::{rod, Species};
+    let trunk = rod(g, -1, TreeRole::Trunk, base - Y * 0.24, base + Y * h, 0.038 * h, 0.007 * h, 5, 0x543937, Species::Fir);
     let (layers, n, pairs) = if quality > 0 { (11, 14, 3) } else { (6, 8, 2) };
     let spread = r.range(0.144, 0.227) * h;
     for j in 0..layers {
@@ -17,7 +18,7 @@ pub fn fir(g: &mut Mesh, r: &mut RNG, base: V3, h: f32, tint: C, quality: i32) {
             let b = radial(angle + TAU * (k as f32 + 0.5) / n as f32);
             let tip = stem + (b - Y * 0.36) * radius * r.range(0.82, 1.1);
             // Within reach each spray grows on a tapered wooden bough.
-            let bough = if g.tree_id != 0 { rod(g, trunk, TreeRole::Branch, stem, tip, 0.036 * radius, 0.006 * radius, 4, 0x543937) } else { -1 };
+            let bough = if g.tree_id != 0 { rod(g, trunk, TreeRole::Branch, stem, tip, 0.036 * radius, 0.006 * radius, 4, 0x543937, Species::Fir) } else { -1 };
             // Stacked, drooping pinnae grow directly from the woody axis.
             let side = cross(Y, b);
             for v in 0..pairs {
@@ -28,7 +29,7 @@ pub fn fir(g: &mut Mesh, r: &mut RNG, base: V3, h: f32, tint: C, quality: i32) {
                     let end = base + radius * (b * (0.44 - 0.081 * t) + side * (s * (0.216 - 0.084 * t)) - Y * (0.076 + 0.094 * t));
                     let across = (side * 0.118 - b * (s * 0.041)) * radius;
                     botany::leaf(g, bough, base, base, end, across, radius * 0.028, shade(color, 0.73 + 0.39 * t + 0.065 * s),
-                        hash32(r.seed.wrapping_add((v * 2 + sign) as u32)), true);
+                        hash32(r.seed.wrapping_add((v * 2 + sign) as u32)), Species::Fir);
                 }
             }
         }
@@ -69,6 +70,7 @@ fn lantern(g: &mut Mesh, p: V3) {
 }
 /// The alpine scene: crags with firs, the waterfall, the near forest and water lilies.
 pub fn tarn(w: &mut World) {
+    let revision = w.base.revision;
     let mut rng = RNG::new(0xa246ebf);
     let r = &mut rng;
     for _ in 0..219 {
@@ -80,17 +82,17 @@ pub fn tarn(w: &mut World) {
         let p = v3(x, h - 0.59 * radius, z);
         let c = mix_color(0x414062, 0xb28386, r.f() * 0.83);
         let size = v3(radius, radius * r.range(1.28, 2.23), 0.92 * radius);
-        w.props.stone(r, p, size, c);
-        if r.chance(0.77) { let h = r.range(1.84, 5.82); fir(&mut w.props, r, p + Y * radius, h, 0x27524e, 0); }
+        rock(&mut w.props, revision, Rock::Slate, WEATHERED, r, p, size, c);
+        if r.chance(0.77) { let h = r.range(1.84, 5.82); plant(&mut w.props, revision, treeparts::Species::Fir, r, p + Y * radius, h, 0x27524e, 0); }
     }
     for i in 0..22 {
         let x = -15. + i as f32 * 0.671;
         let y = 9.25 - 0.32 * (x + 8.73).abs() + r.range(-1.2, 0.38);
         let z = -21. - 0.49 * (x + 8.).abs();
         let c = mix_color(0x514769, 0x786479, r.f());
-        w.props.stone(r, v3(x, 3.4, z), v3(1.66, y - 3.38, 1.9), c);
+        rock(&mut w.props, revision, Rock::Slate, WEATHERED, r, v3(x, 3.4, z), v3(1.66, y - 3.38, 1.9), c);
         let h = r.range(1.61, 4.25);
-        fir(&mut w.props, r, v3(x, y - 0.55, z), h, 0x365655, 0);
+        plant(&mut w.props, revision, treeparts::Species::Fir, r, v3(x, y - 0.55, z), h, 0x365655, 0);
     }
     cascade(&mut w.props, r, v3(-8.17, 8.61, -19.83), 4.83);
     for _ in 0..160 {
@@ -101,12 +103,12 @@ pub fn tarn(w: &mut World) {
         if p.y < 0.27 { continue; }
         let h = r.range(3.43, 9.37);
         let c = mix_color(0x244854, 0x259084, r.f());
-        fir(w.tree(p, h, 0.42, 0.247), r, p, h, c, (x.abs() < 10.) as i32);
+        plant(w.tree(p, h, 0.42, 0.247), revision, treeparts::Species::Fir, r, p, h, c, (x.abs() < 10.) as i32);
     }
     for (x, z) in [(4.18, 10.76), (-5.37, 11.24), (9.35, 4.31), (-7., 5.81)] {
         let base = v3(x, w.height(x, z), z);
         let h = r.range(5.71, 7.94);
-        maple(w.tree(base, h, 0.412, 0.3), r, base, h, 0xff87a2, 2);
+        plant(w.tree(base, h, 0.412, 0.3), revision, treeparts::Species::Maple, r, base, h, 0xff87a2, 2);
     }
     for _ in 0..140 {
         let q = r.disk() * 3. + v2(-3.46, -2.28);

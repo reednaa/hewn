@@ -30,7 +30,7 @@ impl Exhibit {
         ImpactStudy::has(shot) || matches!(shot, "drop" | "practice" | "grasscut" | "bough" | "pinewind" | "fern" | "leafwalk" | "meadowwalk"
             | "stone" | "landing" | "canopy" | "notch" | "cutaway" | "specimen" | "select" | "inspectbow" | "frame" | "roof" | "timber"
             | "buck" | "haul" | "start" | "axe" | "pick" | "bow" | "spade" | "archery" | "fell" | "mine" | "build" | "home" | "inside"
-            | "pack" | "materials" | "craft" | "fallen" | "entry" | "basket" | "store" | "notes")
+            | "pack" | "materials" | "craft" | "fallen" | "entry" | "basket" | "store" | "notes" | "wound")
     }
     /// The pine beside the outcrop in the landing regression. This selects
     /// a specimen. Its broken bonds, direction of fall and contacts are solved.
@@ -57,11 +57,61 @@ impl Exhibit {
                 self.operator_eye = w.camera(0.);
                 if shot == "materials" { self.operator_eye.look_at(w.survival.focus(0)); }
             }
+            "wound" => self.wounded(w)?,
             _ => self.prepare(&mut FieldRun::new(w), shot)?,
         }
         w.actions.notice = 0.;
         w.actions.cues.clear();
         self.ready = true;
+        Ok(())
+    }
+    /// One living tree that lost its lower branches at different times, some
+    /// flush with the stem and some with a stub left standing.
+    fn wounded(&mut self, w: &mut World) -> Res {
+        const HOURS: [f32; 6] = [0.02, 0.4, 1.6, 4., 6.5, 40.];
+        w.age = 200 * Scar::HOUR;
+        w.forest.now = w.age;
+        let eye = w.camera(0.).p;
+        let tall = |t: &crate::forest::Tree| t.shape.limbs.iter().filter(|l| l.role == TreeRole::Branch && l.parent >= 0 && l.r0 > 0.012 && l.a.y < t.base.y + 4.2).count();
+        let i = (0..w.forest.trees.len()).filter(|&i| tall(&w.forest.trees[i]) >= 6)
+            .min_by(|&a, &b| distance(w.forest.trees[a].base, eye).total_cmp(&distance(w.forest.trees[b].base, eye)));
+        let Some(i) = i else { fail!("No tree with low branches") };
+        let tree = &mut w.forest.trees[i];
+        let stem = tree.base;
+        for k in 0..12 {
+            let pick = (1..tree.shape.limbs.len()).filter(|&j| {
+                let l = &tree.shape.limbs[j];
+                l.role == TreeRole::Branch && l.r0 > 0.010 && l.parent >= 0 && tree.shape.limbs[l.parent as usize].role == TreeRole::Trunk
+            }).min_by(|&a, &b| tree.shape.limbs[a].a.y.total_cmp(&tree.shape.limbs[b].a.y));
+            let Some(j) = pick else { break };
+            let l = tree.shape.limbs[j];
+            let along = if k % 3 == 2 { min(0.6, (l.r0 + 0.16) / distance(l.a, l.b)) } else { 0. };
+            let cut = treeparts::cut_at(&tree.shape, j as i32, along);
+            if !treeparts::split(&mut tree.shape, cut, &mut Mesh::default()) { continue; }
+            for s in tree.shape.scars.iter_mut().filter(|s| s.born == 0) {
+                s.born = w.age - (HOURS[k / 2] * Scar::HOUR as f32) as u64;
+                s.torn = k % 4 == 1;
+            }
+            if along > 0. { tree.shape.limbs.iter_mut().filter(|m| m.uid == l.uid).for_each(|m| m.role = TreeRole::Extension); }
+        }
+        // Gather the flush wounds on the near side to compare their ages.
+        let shape = &mut tree.shape;
+        let flush: Vec<usize> = (0..shape.scars.len()).filter(|&k| !shape.scars[k].end).collect();
+        let near = unit(v3(eye.x - stem.x, 0., eye.z - stem.z));
+        for (n, &k) in flush.iter().enumerate() {
+            let s = shape.scars[k];
+            let Some(l) = shape.limbs.iter().find(|l| l.role == TreeRole::Trunk) else { continue };
+            let Some(stock) = crate::grain::Stock::of(shape, l) else { continue };
+            let (row, column) = ((n / 2) as f32, if n % 2 == 0 { -1. } else { 1. });
+            let around = unit(near + cross(Y, near) * (0.42 * column));
+            let q = blend(l.a, l.b, saturate((stem.y + 0.95 + 0.34 * row + 0.12 * column - l.a.y) / (l.b.y - l.a.y))) + around * l.r0 * 0.93;
+            shape.scars[k] = Scar { limb: l.uid, p: stock.local(q), axis: v3(dot(around, stock.x), dot(around, stock.y), dot(around, stock.z)),
+                radius: s.radius.max(0.022), born: w.age - (HOURS[n.min(5)] * Scar::HOUR as f32) as u64, ..s };
+        }
+        w.forest.rebuild(true);
+        let p = stem + near * 1.05 + Y * 1.34;
+        self.operator_eye = Eye::new(p, 0., 0.);
+        self.operator_eye.look_at(stem + Y * 1.30);
         Ok(())
     }
     fn prepare(&mut self, f: &mut FieldRun, shot: &str) -> Res {

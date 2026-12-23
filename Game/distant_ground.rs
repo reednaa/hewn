@@ -45,10 +45,14 @@ impl DistantGround {
         let p = Bed::corner(x + side / 2, z + side / 2);
         let center = bed.at(p);
         let mid = up(p, bed.sample(center, p));
+        let middle = bed.slope(center);
         let shared = bed.cells[center as usize].albedo();
         let mut emit = |a: V3, b: V3, c: V3, site: i32| {
             let col = &bed.cells[site as usize];
             out.tri(a, b, c, mix_color(col.albedo(), shared, 0.49), EARTH | ((col.cover() as u32 + 1) << 8));
+            // Each corner takes the slope of the cell it belongs to, as up close.
+            let first = out.v.len() - 3;
+            for v in &mut out.v[first..] { v.normal = Vertex::encode(if v.pos() == mid { middle } else { bed.slope(site) }); }
         };
         // A clipped cell may have a re-entrant edge. Clip its local ear
         // first so the remaining fan has no overlaps or reversed faces.

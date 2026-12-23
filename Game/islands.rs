@@ -66,6 +66,7 @@ struct Motion {
     velocity: V3,
     omega: V3,
     quiet: f32,
+    rest: crate::timber_dynamics::Rest,
     disturbed: bool,
     joints: Vec<Joint>,
 }
@@ -80,6 +81,7 @@ impl Motion {
         swap(&mut self.velocity, &mut m.velocity);
         swap(&mut self.omega, &mut m.omega);
         swap(&mut self.quiet, &mut m.quiet);
+        swap(&mut self.rest, &mut m.rest);
         swap(&mut self.disturbed, &mut m.disturbed);
         for (j, b) in self.joints.iter_mut().zip(&mut m.branches.bends) {
             swap(&mut j.angle, &mut b.angle);
@@ -100,6 +102,7 @@ impl Motion {
         self.velocity = m.velocity;
         self.omega = m.omega;
         self.quiet = m.quiet;
+        self.rest = m.rest;
         self.disturbed = m.disturbed;
         self.joints.clear();
         self.joints.extend(m.branches.bends.iter().map(|b| Joint {

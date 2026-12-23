@@ -71,7 +71,7 @@ fn pole(id: u64, origin: V3, half: f32, radius: f32, sides: i32, color: C) -> Do
     let mut body = Downwood { id, resting: true, ..Default::default() };
     body.pose.origin = origin;
     treeparts::record(&mut body.shape, id);
-    treeparts::rod(&mut body.shape, -1, TreeRole::Trunk, v3(-half, 0., 0.), v3(half, 0., 0.), radius, radius, sides, color);
+    treeparts::rod(&mut body.shape, -1, TreeRole::Trunk, v3(-half, 0., 0.), v3(half, 0., 0.), radius, radius, sides, color, treeparts::Species::Pine);
     body
 }
 /// Two coincident faces press in opposite directions. The last face

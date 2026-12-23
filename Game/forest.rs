@@ -100,6 +100,12 @@ impl Downwood {
         }
         if gap.is_finite() { gap } else { 0. }
     }
+    /// Draw the scars where the wood is now.
+    pub fn wounds(&self, now: u64, g: &mut Mesh) {
+        if self.shape.scars.is_empty() { return; }
+        let frame = |limb: i32| self.motion.branches.frame(&self.pose, limb);
+        crate::scars::dress(&self.shape, now, g, |l, p| frame(l).point(p), |l, n| frame(l).direction(n));
+    }
     pub fn submit(&self, g: &mut Mesh) { self.leaves.submit(g, &self.shape, &self.pose, Some(&self.motion.branches)); }
     /// Sleeping snapshots store geometry and kinematics, not the inertial
     /// cache. Restore that cache without changing the archived motion.
@@ -205,6 +211,10 @@ pub struct Forest {
     pub landing: Landing,
     pub feedback: String,
     pub windup: Option<Box<Windup>>,
+    /// The world's clock, for the age of wounds.
+    pub now: u64,
+    /// Wounds of all wood at rest, drawn over `standing`.
+    pub wounds: Mesh,
     islands: crate::islands::Islands,
 }
 impl Default for Forest {
@@ -212,7 +222,7 @@ impl Default for Forest {
         Forest { trees: vec![], wood: vec![], spans: vec![], standing: Mesh::default(), index: ContactIndex::default(),
             revision: 0, active: 0, bed_revision: 0, root_revision: 0, root_vertices: 0, root_spans: 0, support_revision: -1, house_revision: -1,
             cuts: 0, debris: WoodDebris::default(), chips: RNG::new(187043), last: Default::default(), landing: Default::default(),
-            feedback: String::new(), windup: None, islands: Default::default() }
+            feedback: String::new(), windup: None, now: 0, wounds: Mesh::default(), islands: Default::default() }
     }
 }
 
@@ -276,6 +286,16 @@ impl Forest {
         }
         self.index.build(&self.standing, prefix, false);
         self.revision += 1;
+        self.date();
+    }
+    /// Date new wounds and draw all of them again.
+    pub fn date(&mut self) {
+        let now = self.now;
+        for t in &mut self.trees { crate::scars::settle(&mut t.shape, now, true); }
+        for p in &mut self.wood { crate::scars::settle(&mut p.shape, now, false); }
+        self.wounds.v.clear();
+        for t in &self.trees { crate::scars::dress(&t.shape, now, &mut self.wounds, |_, p| p, |_, n| n); }
+        for p in self.wood.iter().filter(|p| !p.moving()) { p.wounds(now, &mut self.wounds); }
     }
     /// The owner of a face of `standing`.
     pub fn span_of(&self, face: i32) -> Option<&ForestSpan> { self.spans.get(self.spans.partition_point(|r| r.end <= face)) }
@@ -562,7 +582,7 @@ impl Forest {
         let l = *m.limbs.get(k as usize).filter(|l| k > 0 && l.role == TreeRole::Foliage && l.milligrams() > 0)?;
         let mut shape = leaves.portion(m, k);
         if shape.v.is_empty() { return None; }
-        for v in &mut shape.v { v.attrs &= !0xff00; }
+        for v in &mut shape.v { if !v.grained() { v.attrs &= !0xff00; } }
         let mut leaf = WoodChip { shape, pose: *pose, foliage: true, origin: m.tree_id, uid: l.uid, milligrams: l.milligrams() as i32, ..Default::default() };
         let veined = m.v[l.first as usize].albedo >> 24 != 0;
         botany::LeafShear::identify(&mut leaf, 0, if veined { botany::LeafShear::end(&l) } else { l.count as i32 / 3 });
@@ -789,6 +809,8 @@ impl Forest {
         let changed = !wood.is_empty() && Self::tick_wood(w, &mut wood, dt, breeze, &mut first);
         let f = w.forest_mut();
         f.wood = wood;
+        let undated = |m: &Mesh| m.scars.iter().any(|s| s.born == 0);
+        if f.wood.iter().any(|p| undated(&p.shape)) { f.date(); }
         if changed { f.rebuild_from(false, if crate::scheduler::config().reference { 0 } else { first }); }
     }
     fn tick_wood<W: ForestWorld + ?Sized>(w: &mut W, wood: &mut Vec<Downwood>, dt: f32, breeze: Option<f32>, first: &mut usize) -> bool {
@@ -961,13 +983,14 @@ impl Forest {
         settled
     }
     /// Bend the leaves of a body that just moved. True if one tore off.
-    fn settle_leaves<W: ForestWorld + ?Sized>(w: &mut W, p: &mut Downwood, dt: f32, settled: bool) -> bool {
+    pub(crate) fn settle_leaves<W: ForestWorld + ?Sized>(w: &mut W, p: &mut Downwood, dt: f32, settled: bool) -> bool {
         p.leaves.step(&w.still(), &p.shape, &p.pose, &mut p.motion, dt, settled, None);
         p.pose.origin.y += p.leaves.joint_lift;
         Self::release_leaves(&mut w.forest_mut().debris, p)
     }
     pub fn draw(&self, mesh: &mut Mesh) {
         self.debris.draw(mesh);
+        for p in self.wood.iter().filter(|p| p.moving()) { p.wounds(self.now, mesh); }
         for t in self.trees.iter().filter(|t| t.stir > 0.) { t.leaves.submit(mesh, &t.shape, &Frame::default(), None); }
         let drawn = || self.wood.iter().filter(|p| p.moving() || p.stir > 0.);
         if self.active < 4 || crate::scheduler::config().reference {

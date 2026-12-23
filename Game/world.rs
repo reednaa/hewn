@@ -1,3 +1,5 @@
+use crate::boulders::{rock, Rock, WEATHERED};
+use crate::growth::plant;
 pub use crate::actions::*;
 pub use crate::backdrop::*;
 pub use crate::headland::*;
@@ -38,6 +40,8 @@ pub struct World {
     pub party:crate::party::Party,
     pub events:crate::observe::Events,
     pub base: Landscape,
+    /// Time lived by this world, in ticks of 1/120 s. Wounds and weather date from it.
+    pub age: u64,
     pub spawn: Eye,
     pub water: WaterSystem,
     pub land: Mesh,
@@ -146,9 +150,12 @@ impl forage::FloorWorld for World {
 /// Radius of the walking player.
 const PLAYER: f32 = 0.197;
 impl World {
+    /// Where the clock of a new world starts. Wood that fell before that has
+    /// had time to turn grey.
+    pub const DAWN: u64 = 60 * Scar::HOUR;
     pub fn new() -> World {
         World {
-            party:Default::default(), events:Default::default(), base: Landscape::default(), spawn: Eye::default(), water: WaterSystem::default(), land: Mesh::default(), props: Mesh::default(),
+            party:Default::default(), events:Default::default(), base: Landscape::default(), age: Self::DAWN, spawn: Eye::default(), water: WaterSystem::default(), land: Mesh::default(), props: Mesh::default(),
             bed: Bed::default(), tool: Shovel::default(), meadow: Meadow::default(), litter: Litter::default(), forest: Forest::default(),
             wildlife: Wildlife::default(), rock_index: ContactIndex::new(), stone_contact: StoneContact::default(), stone_damage: StoneDamage::default(),
             survival: Survival::default(), housing: Housing::default(), home: Home::default(), industry: Industry::default(), storage: Storage::default(),
@@ -279,7 +286,7 @@ impl World {
         self.rock_index.nearby(hit.point - 0.026, hit.point + 0.026, |i| {
             if !mineral::usable(&self.props, i, false) { return; }
             let t = &self.props.v[i as usize..i as usize + 3];
-            let q = hit.point - Y * stone_offset(self, t[0].attrs >> 16);
+            let q = hit.point - Y * stone_offset(self, t[0].anchor());
             let d = distance_squared(q, mineral::closest_point(q, t[0].pos(), t[1].pos(), t[2].pos()));
             if d < best { best = d; face = i; }
         });
@@ -339,7 +346,7 @@ impl World {
     pub fn anchor(&mut self, start: usize, p: V2) -> Res {
         self.place_anchor(start, p)?;
         let mut props = std::mem::take(&mut self.props);
-        Self::tint_stones(&mut props.v[start..], |p| self.ground(p.x, p.y));
+        if self.base.revision == WorldSpec::FACETED { Self::tint_stones(&mut props.v[start..], |p| self.ground(p.x, p.y)); }
         self.props = props;
         Ok(())
     }
@@ -354,6 +361,7 @@ impl World {
         let anchor = (self.anchor_cells.len() as u32) << 16;
         let dy = self.bed.sample(id, p) - self.height(p.x, p.y);
         for v in &mut self.props.v[start..] {
+            *v = v.plain();
             v.attrs |= anchor;
             v.y += dy;
         }
@@ -664,13 +672,14 @@ impl World {
     /// The order of the random draws is part of the landscape.
     fn coast(&mut self) {
         let mut r = RNG::new(8743);
+        let revision = self.base.revision;
         let p = v3(-7., self.height(-7., -28.) - 0.12, -28.);
         if self.study {
             lighthouse(&mut self.props, p);
             cottage(&mut self.props, p + v3(3.05, -0.72, 0.41), 0.19, 0.872, 0xb64632, 0xffdaa5);
             cottage(&mut self.props, p + v3(5.42, -1.79, 1.28), -0.24, 0.62, 0xce5b2f, 0xffdaa5);
         } else {
-            match self.island { 1 => sea_arch(&mut self.props), 2 => wind_tree(&mut self.props, p), _ => {} }
+            match self.island { 1 => sea_arch(&mut self.props, revision), 2 => wind_tree(&mut self.props, revision, p), _ => {} }
             littoral(self);
         }
         let chalk = 0xe6d5af;
@@ -681,7 +690,7 @@ impl World {
             let h = self.height(x, z);
             let s = r.range(0.56, 2.55);
             let color = shade(chalk, r.range(0.72, 1.09));
-            self.props.stone(&mut r, v3(x, h - 0.6 * s, z), v3(s, 1.08 * s, 0.92 * s), color);
+            rock(&mut self.props, revision, Rock::Chalk, WEATHERED, &mut r, v3(x, h - 0.6 * s, z), v3(s, 1.08 * s, 0.92 * s), color);
             if h > 0.22 && r.chance(0.46) { r.skip(2 + 7 * 6 + 9 * 4); }
         }
         for _ in 0..15 {
@@ -689,7 +698,7 @@ impl World {
             let y = self.height(x, z);
             if y > 0.51 {
                 let h = r.range(1.77, 4.28);
-                pine(&mut self.props, &mut r, v3(x, y, z), h, 0x366747, 0);
+                plant(&mut self.props, revision, treeparts::Species::Pine, &mut r, v3(x, y, z), h, 0x366747, 0);
             }
         }
         r = RNG::new(109383);
@@ -699,13 +708,13 @@ impl World {
             if h < -0.64 { continue; }
             let s = r.range(0.39, 2.9);
             let color = shade(chalk, r.range(0.73, 1.08));
-            self.props.stone(&mut r, v3(x, h - s * 0.21, z), v3(s, s * 1.81, 0.92 * s), color);
+            rock(&mut self.props, revision, Rock::Chalk, WEATHERED, &mut r, v3(x, h - s * 0.21, z), v3(s, s * 1.81, 0.92 * s), color);
             if h > 1.2 && r.chance(0.58) {
                 let root = v3(x, h + s * 0.83, z);
                 let height = r.range(2.3, 4.8);
                 let reach = z >= -1.7 && x.abs() <= 18.;
                 let source = if reach { self.tree(root, height, height * 0.063, height * 0.038) } else { &mut self.props };
-                pine(source, &mut r, root, height, 0x42754d, 0);
+                plant(source, revision, treeparts::Species::Pine, &mut r, root, height, 0x42754d, 0);
             }
         }
         r = RNG::new(932175);
@@ -717,12 +726,12 @@ impl World {
             let h = r.range(3.3, 8.5);
             let p = v3(x, y - 0.1, z);
             let color = mix_color(0x24634e, 0x8ea33f, r.f() * 0.74);
-            pine(self.tree(p, h, h * 0.063, h * 0.038), &mut r, p, h, color, (off < 9. && z < 18.) as i32);
+            plant(self.tree(p, h, h * 0.063, h * 0.038), revision, treeparts::Species::Pine, &mut r, p, h, color, (off < 9. && z < 18.) as i32);
         }
         for (x, z) in [(-5.14, 10.04), (2.42, 11.62), (4.79, 5.21), (-8.54, 4.58), (-3.6, 17.33), (2.7, 16.65)] {
             let base = v3(x, self.height(x, z), z);
             let h = r.range(5.44, 7.83);
-            pine(self.tree(base, h, 0.41, 0.254), &mut r, base, h, 0x36774a, 2);
+            plant(self.tree(base, h, 0.41, 0.254), revision, treeparts::Species::Pine, &mut r, base, h, 0x36774a, 2);
         }
     }
 }

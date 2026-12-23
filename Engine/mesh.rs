@@ -4,7 +4,7 @@ pub use crate::wood_grid::*;
 /// Integer surface tag, combined with a wind weight by `wind`.
 pub type Material = u32;
 macro_rules! materials { ($($n:ident)*) => { materials!(@ 0u32; $($n)*); }; (@ $i:expr; $n:ident $($r:ident)*) => { pub const $n: Material = $i; materials!(@ $i + 1; $($r)*); }; (@ $i:expr;) => {}; }
-materials!(EARTH STONE TIMBER LEAF GRASS PETAL PLASTER METAL WATER SNOW LAMP HIGHLAND BLOOM FOLIAGE WHEEL FALLEN FALLS STEEL HANDLE LOOSE CONTACT_LINE DAMAGE_LINE RELEASE_PATCH);
+materials!(EARTH STONE TIMBER LEAF GRASS PETAL PLASTER METAL WATER SNOW LAMP HIGHLAND BLOOM FOLIAGE WHEEL FALLEN FALLS STEEL HANDLE LOOSE CONTACT_LINE DAMAGE_LINE RELEASE_PATCH WOUND);
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 #[repr(C)]
@@ -80,8 +80,45 @@ impl TreeLimb {
     #[inline] pub fn set_mass(&mut self, mg: i64) { self.grams = (mg / 1000) as u32; self.extra_mg = (mg % 1000) as u32; }
     #[inline] pub fn kilograms(&self) -> f32 { self.grams as f32 * 0.001 + self.extra_mg as f32 * 1.0e-6 }
 }
+/// Where a branch or a length of wood came off. Coordinates are those of the
+/// stem the scar is in, as in `grain`, and times are ticks of the world.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Scar {
+    pub limb: u32,
+    pub p: V3,
+    /// Out of the wood that stayed.
+    pub axis: V3,
+    pub radius: f32,
+    /// Across the stem itself, rather than on its side.
+    pub end: bool,
+    /// Pulled apart rather than cut.
+    pub torn: bool,
+    /// Zero until the cut is committed.
+    pub born: u64,
+    /// When the wood lost its roots. Zero while it lives.
+    pub died: u64,
+}
+impl Scar {
+    pub const HOUR: u64 = 3600 * 120;
+    /// One step of the packed birth time, 16 seconds.
+    pub const STEP: u64 = 16 * 120;
+    /// How far living bark has closed over the wound at time `now`.
+    pub fn healed(&self, now: u64) -> f32 {
+        let until = if self.died == 0 { now } else { self.died };
+        let hours = until.saturating_sub(self.born) as f32 / Self::HOUR as f32;
+        if self.born == 0 { 0. } else { saturate((hours - 0.75) / (2.5 + self.radius * 130.)) }
+    }
+    /// Size, kind and birth for the shader: 6 bits of radius, 2 of kind, 14 of
+    /// birth and 1 for dead wood. The clock wraps after three days, so older
+    /// wounds are drawn as two and a half days old.
+    pub fn word(&self, now: u64) -> u32 {
+        let size = clamp(((self.radius / 0.002).max(1.).log2() * 8.).round() as i32, 0, 63) as u32;
+        let born = if self.born == 0 { now } else { self.born.max(now.saturating_sub(60 * Self::HOUR)) };
+        size | (self.end as u32) << 6 | (self.torn as u32) << 7 | ((born / Self::STEP) as u32 & 16383) << 8 | ((self.died != 0) as u32) << 22
+    }
+}
 #[derive(Clone, Default, Debug)]
-pub struct Mesh { pub v: Vec<Vertex>, pub tree_id: u64, pub limbs: Vec<TreeLimb>, pub grids: Vec<WoodGrid> }
+pub struct Mesh { pub v: Vec<Vertex>, pub tree_id: u64, pub limbs: Vec<TreeLimb>, pub grids: Vec<WoodGrid>, pub scars: Vec<Scar> }
 impl Mesh {
     /// `tri` with an explicit normal.
     #[inline] pub fn tri_n(&mut self, a: V3, b: V3, c: V3, tint: C, m: u32, n: V3) {

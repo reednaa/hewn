@@ -80,7 +80,10 @@ impl<'a> HouseFailure<'a> {
             let f = &seat.pose;
             wound.v.extend(self.solids.v[seat.first as usize..seat.end as usize].iter().map(|v| {
                 let n = shaping::normal(v);
-                Vertex::new(shaping::inverse_point(f, v.pos()), v3(dot(n, f.x), dot(n, f.y), dot(n, f.z)), v.albedo, v.attrs)
+                let mut w = *v;
+                w.set_pos(shaping::inverse_point(f, v.pos()));
+                w.face(v3(dot(n, f.x), dot(n, f.y), dot(n, f.z)));
+                w
             }));
         }
         self.drops.toss(a, seat.pose, speed, spin, wound);

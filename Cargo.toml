@@ -74,6 +74,11 @@ harness = false
 path = "Tests/adaptive.rs"
 
 [[test]]
+name = "scars"
+path = "Tests/scars.rs"
+harness = false
+
+[[test]]
 name = "archive"
 path = "Tests/archive.rs"
 harness = false
@@ -411,3 +416,12 @@ harness = false
 [[example]]
 name = "scar"
 path = "Trials/Contact/scar.rs"
+
+[[test]]
+name = "vintage"
+path = "Tests/vintage.rs"
+harness = false
+
+[[example]]
+name = "awake_probe"
+path = "Trials/Performance/awake_probe.rs"

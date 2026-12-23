@@ -25,7 +25,7 @@ pub mod shaping {
         src.iter().map(move |v| {
             if prior != Some(v.normal) {
                 prior = Some(v.normal);
-                encoded = Vertex::encode(frame.direction(normal(v)));
+                encoded = (v.normal & 0xff000000) | Vertex::encode(frame.direction(normal(v)));
             }
             let p = frame.point(v.pos());
             Vertex { x: p.x, y: p.y, z: p.z, albedo: v.albedo, normal: encoded, attrs: v.attrs }
@@ -41,10 +41,12 @@ pub mod shaping {
         for v in src.v.chunks_exact(3) {
             let (p, q, s) = (v[0].pos(), v[1].pos(), v[2].pos());
             let (a, b, c) = (mapping(p), mapping(q), mapping(s));
+            let first = g.v.len();
             let mut n = face(a, b, c);
             if dot(normal(&v[0]), face(p, q, s)) < 0. { n = -n; }
             g.v.extend_from_slice(&[Vertex::new(a, n, v[0].albedo, v[0].attrs), Vertex::new(b, n, v[1].albedo, v[1].attrs),
                 Vertex::new(c, n, v[2].albedo, v[2].attrs)]);
+            for (new, old) in g.v[first..].iter_mut().zip(v) { new.normal |= old.normal & 0xff000000; }
         }
     }
 
@@ -213,6 +215,9 @@ pub mod shaping {
     /// severed face contributes a segment to the new surfaces on both halves.
     pub fn cleave(original: &Mesh, axis: V3, offset: f32, section: Option<&Section>) -> Split {
         let mut cut = Split { axis, offset, ..Default::default() };
+        (cut.left.scars, cut.right.scars) = (original.scars.clone(), original.scars.clone());
+        // The triangle behind each seam and its size locate the section in its stem.
+        let (mut grown, mut sources) = (Vec::<f32>::new(), Vec::<&[Vertex]>::new());
         for src in original.v.chunks_exact(3) {
             let p = [src[0].pos(), src[1].pos(), src[2].pos()];
             let d = p.map(|p| dot(p, axis) - offset);
@@ -236,11 +241,14 @@ pub mod shaping {
             let tone = normal(&src[0]);
             for which in [false, true] {
                 let mut polygon = [V3::ZERO; 5];
+                let mut grown = [src[0]; 5];
                 let (mut n, mut m) = (0, 0);
                 for j in 0..3 {
-                    if above[j] == which { polygon[n] = p[j]; n += 1; }
+                    if above[j] == which { polygon[n] = p[j]; grown[n] = src[j]; n += 1; }
                     if above[j] != above[(j + 1) % 3] {
                         polygon[n] = hit[j];
+                        let k = (j + 1) % 3;
+                        if src[j].grained() { grown[n] = crate::grain::between(&src[j], &src[k], length(hit[j] - p[j]) / distance(p[j], p[k]), hit[j]); }
                         n += 1;
                         seam[m] = hit[j];
                         m += 1;
@@ -249,11 +257,14 @@ pub mod shaping {
                 let dst = if which { &mut cut.right } else { &mut cut.left };
                 for j in 1..n - 1 {
                     if length_squared(cross(polygon[j] - polygon[0], polygon[j + 1] - polygon[0])) < 1.0e-24 { continue; }
+                    if src[0].grained() { dst.v.extend_from_slice(&[grown[0], grown[j], grown[j + 1]]); continue; }
                     dst.tri_n(polygon[0], polygon[j], polygon[j + 1], src[0].albedo, src[0].attrs, tone);
                 }
             }
             if distance_squared(seam[0], seam[1]) > 1e-16 {
                 cut.seams.push(Scar { p: seam[0], q: seam[1], color: src[0].albedo, material: src[0].attrs });
+                grown.push(if src[0].grained() { length(cross(p[1] - p[0], p[2] - p[0])) } else { 0. });
+                sources.push(src);
             }
         }
         cut.surface_left = cut.left.v.len();
@@ -271,6 +282,7 @@ pub mod shaping {
             if used[k] { continue; }
             used[k] = true;
             let first = seams[k];
+            let mut widest = k;
             let mut chain = VecDeque::from([first.p, first.q]);
             // Every seam before k already belongs to a chain.
             while let Some(j) = (k + 1..seams.len()).find(|&j| {
@@ -285,6 +297,7 @@ pub mod shaping {
                 true
             }) {
                 used[j] = true;
+                if grown[j] > grown[widest] { widest = j; }
                 if joined(chain[chain.len() - 1], chain[0]) { break; }
             }
             if chain.len() < 3 { continue; }
@@ -292,17 +305,20 @@ pub mod shaping {
             let mut center = V3::ZERO;
             for &p in chain { center += p; }
             center /= chain.len() as f32;
-            let inner = mix_color(first.color, if first.material & 255 == STONE { 0xacbace } else { 0xf6c27a }, 0.42);
+            let stock = if grown[widest] > 0. { crate::grain::Stock::fit(sources[widest]) } else { None };
+            let (left, right) = (cut.left.v.len(), cut.right.v.len());
+            let timber = stock.is_some() && first.material & 255 != STONE;
+            let inner = if timber { 0xdfae72 } else { mix_color(first.color, if first.material & 255 == STONE { 0xacbace } else { 0xf6c27a }, 0.42) };
+            let first = Scar { material: if timber { HANDLE } else { first.material }, ..first };
             if let Some(section) = section {
                 section.cap(&mut cut, chain, center, axis, offset, inner, first.material);
-                continue;
-            }
-            for w in chain.windows(2) {
+            } else { for w in chain.windows(2) {
                 let (mut a, mut b) = (w[0], w[1]);
                 if dot(cross(a - center, b - center), axis) < 0. { std::mem::swap(&mut a, &mut b); }
                 cut.left.tri_n(center, a, b, inner, first.material, axis);
                 cut.right.tri_n(center, b, a, inner, first.material, -axis);
-            }
+            } }
+            if let Some(stock) = stock { cut.left.v[left..].iter_mut().chain(&mut cut.right.v[right..]).for_each(|v| stock.mark(v)); }
         }
         cut.seams = seams;
         cut

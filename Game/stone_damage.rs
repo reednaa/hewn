@@ -899,10 +899,11 @@ pub mod mineral {
         let mut color = shade(mix_color(first.albedo, 0xc8c9ce, 0.41), 0.79 + 0.16 * layer + 0.19 * grain);
         if grain > 0.962 { color = mix_color(color, 0xffefd0, 0.37); }
         let attrs = (first.attrs & 255) | if loose { 0 } else { r.anchor << 16 };
+        let color = crate::boulders::Rock::broken(&first, color);
         for t in triangles {
             let [p, q, s] = t.map(|p| g.world(p * g.pitch));
             if length_squared(cross(q - p, s - p)) < 1.0e-25 { continue; }
-            let tint = if r.anchor != 0 { mix_color(color, 0xc25529, grade((p + q + s) / 3.)) } else { color };
+            let tint = if r.anchor != 0 { crate::boulders::Rock::broken(&first, mix_color(color, 0xc25529, grade((p + q + s) / 3.))) } else { color };
             if loose { dst.tri_n(p, q, s, tint, attrs, out) } else { dst.tri_n(p, s, q, tint, attrs, out) }
         }
     }

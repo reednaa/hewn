@@ -6,9 +6,9 @@ fn setup(w: &mut World) -> (usize, Eye) {
     f.equip(Item::Axe).unwrap();
     let mut shape = Mesh::default();
     treeparts::record(&mut shape, 0x75a29);
-    treeparts::rod(&mut shape, -1, TreeRole::Trunk, -X * 1.5, X * 1.5, 0.135, 0.135, 10, 0x713220);
+    treeparts::rod(&mut shape, -1, TreeRole::Trunk, -X * 1.5, X * 1.5, 0.135, 0.135, 10, 0x713220, treeparts::Species::Pine);
     for (x, r) in [(-0.85, 0.017), (0., 0.03), (0.85, 0.065)] {
-        treeparts::rod(&mut shape, 0, TreeRole::Branch, X * x, X * x + Y * 0.57 + Z * 0.18, r, r * 0.65, 8, 0x713220);
+        treeparts::rod(&mut shape, 0, TreeRole::Branch, X * x, X * x + Y * 0.57 + Z * 0.18, r, r * 0.65, 8, 0x713220, treeparts::Species::Pine);
     }
     treeparts::rod(
         &mut shape,
@@ -19,8 +19,7 @@ fn setup(w: &mut World) -> (usize, Eye) {
         0.01,
         0.007,
         6,
-        0x713220,
-    );
+        0x713220, treeparts::Species::Pine);
     let p = v2(0., 11.5);
     let mut body = Downwood { id: 0x75a29, shape, ..Default::default() };
     body.pose.origin = up(p, w.floor(p) + 0.135);
@@ -171,6 +170,9 @@ fn felled_pine() {
     w.build(None).unwrap();
     let mut f = FieldRun::new(&mut w);
     f.first_tools().unwrap();
+    // Loose poles can pin a bough under the stem. Clear them away first.
+    for n in &mut f.w.survival.nodes { if n.item() == Item::Log { n.objects.clear(); } }
+    Survival::restore_world(f.w);
     let tree = f.fell(true).unwrap();
     let mut eye = f.eye;
     for _ in 0..480 {

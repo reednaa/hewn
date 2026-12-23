@@ -11,7 +11,7 @@ use super::*;
 /// Offsets, velocities and pigment are interpolated on the original skin.
 pub struct LeafShear;
 #[derive(Clone, Copy)]
-struct Sample { p: V3, n: V3, rgb: V3, state: FoliagePoint, uv: V2, at: f32, flex: f32 }
+struct Sample { p: V3, n: V3, rgb: V3, state: FoliagePoint, uv: V2, at: f32, flex: f32, kind: u32 }
 fn interpolate(a: Sample, b: Sample, limit: f32) -> Sample {
     // Always traverse a shared edge in the same order so the two
     // incident triangles meet at exactly the same material point.
@@ -21,7 +21,7 @@ fn interpolate(a: Sample, b: Sample, limit: f32) -> Sample {
     if t == 1. { return b; }
     Sample { p: blend(a.p, b.p, t), n: unit(blend(a.n, b.n, t)), rgb: blend(a.rgb, b.rgb, t),
         state: FoliagePoint { shift: blend(a.state.shift, b.state.shift, t), velocity: blend(a.state.velocity, b.state.velocity, t) },
-        uv: blend(a.uv, b.uv, t), at: limit, flex: blend(a.flex, b.flex, t) }
+        uv: blend(a.uv, b.uv, t), at: limit, flex: blend(a.flex, b.flex, t), kind: a.kind }
 }
 #[derive(Default)]
 struct Half { mesh: Mesh, values: Vec<FoliagePoint>, area: f64 }
@@ -44,7 +44,9 @@ impl Half {
             for v in corners {
                 let color = surface(hex(v.rgb), v.uv.x, v.uv.y);
                 let (p, material) = if loose { (v.p + v.state.shift, LEAF) } else { (v.p, wind(LEAF, v.flex)) };
-                self.mesh.v.push(Vertex::new(p, v.n, color, material));
+                let mut leaf = Vertex::new(p, v.n, color, material);
+                leaf.normal |= v.kind;
+                self.mesh.v.push(leaf);
                 if !loose { self.values.push(v.state); }
             }
         }
@@ -71,7 +73,7 @@ impl LeafShear {
             let tri = [0, 1, 2].map(|j| {
                 let v = &t[j];
                 Sample { p: v.pos(), n: shaping::normal(v), rgb: rgb(v.albedo), state: state[j], uv: tissue(v.albedo),
-                    at: veins.coordinate(&l, v), flex: ((v.attrs >> 8) & 255) as f32 / 255. }
+                    at: veins.coordinate(&l, v), flex: ((v.attrs >> 8) & 255) as f32 / 255., kind: v.normal & 0xff000000 }
             });
             base.clip(&tri, limit, false);
             tip.clip(&tri, limit, true);

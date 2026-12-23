@@ -2,9 +2,13 @@ use crate::math::*;
 use crate::voronoi;
 
 #[derive(Clone, Copy, Default, Debug)]
-pub struct WorldSpec { pub seed: u64 }
+pub struct WorldSpec { pub seed: u64, pub revision: i32 }
 impl WorldSpec {
-    pub const REVISION: i32 = 1;
+    /// Which generators grew a world. Damaged rock and cut soil refer to
+    /// generated triangles and columns, so a saved world keeps its own revision.
+    pub const REVISION: i32 = 2;
+    /// The faceted world of saves up to version 22.
+    pub const FACETED: i32 = 1;
     pub const EXTENT: i32 = 240;
     pub const HALF: i32 = Self::EXTENT / 2;
     pub const PAGE: i32 = 10;
@@ -57,8 +61,9 @@ pub struct WorldGenerator {
 impl std::ops::Deref for WorldGenerator { type Target = WorldSpec; fn deref(&self) -> &WorldSpec { &self.base } }
 impl WorldGenerator {
     pub const N: usize = WorldSpec::EXTENT as usize * 2 + 1;
-    pub fn new(seed: u64) -> WorldGenerator {
-        let base = WorldSpec { seed };
+    pub fn new(seed: u64) -> WorldGenerator { Self::revised(seed, WorldSpec::REVISION) }
+    pub fn revised(seed: u64, revision: i32) -> WorldGenerator {
+        let base = WorldSpec { seed, revision };
         let mut r = RNG::new(base.stream(1));
         use Region::*;
         let region = [Estuary, Highlands, Reach, Islands, Heath, Overlook][r.pick(6) as usize];

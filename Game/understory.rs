@@ -1,3 +1,4 @@
+use crate::boulders::{rock, Rock, Wear, RIVER, WEATHERED};
 pub use crate::plants::*;
 pub use crate::stone_contact::*;
 use crate::bed::Bed;
@@ -204,7 +205,7 @@ pub fn garden(w: &mut World) -> Res {
         }
         w.solid(p.xz(), s * 0.72, if s > 0.5 { s * 0.72 } else { 0. });
         if s > 0.5 { w.trunks.last_mut().unwrap().tree = -2; }
-        w.props.stone(&mut r, p - Y * 0.23 * s, v3(1., tall, 0.91) * s, c);
+        rock(&mut w.props, w.base.revision, [Rock::Sandstone, Rock::Granite, Rock::Slate][w.base.scene as usize % 3], Wear { moss: true, ..WEATHERED }, &mut r, p - Y * 0.23 * s, v3(1., tall, 0.91) * s, c);
         if r.chance(0.68) { rosette(&mut w.meadow, &w.bed, &mut r, p + X * s * 0.9, s * 0.48, 0x80a13f, 10); }
     }
     // Rocks grow later in the same random stream. Test complete plants
@@ -281,7 +282,7 @@ pub fn stones(w: &mut World) -> Res {
         let mut c = mix_color(0x725346, 0xe9cc9c, r.f());
         if r.chance(0.19) { c = 0xffebcd; }
         let start = w.props.v.len();
-        w.props.stone_as(&mut r, v3(x, h - 0.009, z), v3(1., 0.64, 0.84) * s, c, 5, 0.12, STONE);
+        rock(&mut w.props, w.base.revision, [Rock::Sandstone, Rock::Granite, Rock::Slate][w.base.scene as usize % 3], Wear { sides: 5, ..RIVER }, &mut r, v3(x, h - 0.009, z), v3(1., 0.64, 0.84) * s, c);
         w.anchor(start, v2(x, z))?;
     }
     Ok(())

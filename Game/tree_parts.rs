@@ -2,6 +2,7 @@ pub use crate::artifact::*;
 
 pub mod treeparts {
     use super::*;
+    pub use crate::grain::{Grain, Species, Stock};
     use std::sync::Arc;
 
     #[derive(Clone, Copy, Debug)]
@@ -64,9 +65,20 @@ pub mod treeparts {
         l.uid as i32
     }
     #[allow(clippy::too_many_arguments)]
-    pub fn rod(m: &mut Mesh, parent: i32, role: TreeRole, a: V3, b: V3, r0: f32, r1: f32, sides: i32, color: C) -> i32 {
+    pub fn rod(m: &mut Mesh, parent: i32, role: TreeRole, a: V3, b: V3, r0: f32, r1: f32, sides: i32, color: C, species: Species) -> i32 {
         let first = m.v.len();
         m.rod(a, b, r0, r1, sides, color, TIMBER);
+        // A leader continues the stem below it, so its bark runs on unbroken.
+        let below = m.limbs.get(parent as isize as usize).filter(|l| role != TreeRole::Branch && role != TreeRole::Root && distance_squared(l.b, a) < 1.0e-8)
+            .and_then(|l| Stock::of(m, l)).map(|s| (s.local(a).y, s.girth));
+        let (along, girth) = below.unwrap_or_else(|| (8. * random2(m.limbs.len() as i32, sides, fold(m.tree_id) ^ a.x.to_bits() ^ a.z.to_bits()), Grain::girth(r0)));
+        let stock = Stock::grown(a, b, along, species, girth);
+        let lean = (r0 - r1) / distance(a, b);
+        let side = if r1 > 0. { 6 } else { 3 };
+        for (k, v) in m.v[first..].iter_mut().enumerate() {
+            stock.mark(v);
+            if r1 == 0. || k % 9 < side { v.face(unit(stock.outward(v.pos()) + stock.y * lean)); }
+        }
         tag(m, parent, role, a, b, r0, r1, sides as u32, first)
     }
     pub fn foliage(m: &mut Mesh, parent: i32, attachment: V3, first: usize) {
@@ -155,7 +167,9 @@ pub mod treeparts {
             pub fn new(cut: Cut) -> Plane { Plane { cut, ring: vec![] } }
             fn distance(&self, p: V3) -> f32 {
                 let d = dot(p - self.cut.p, self.cut.axis);
-                if d.abs() < 1.5e-6 { 0. } else { d }
+                // A branch taken off at its base is not cut anywhere. Its ring only
+                // has to be found again after the piece was turned and moved.
+                if d.abs() < if self.cut.along == 0. { 3.0e-5 } else { 1.5e-6 } { 0. } else { d }
             }
             fn boundary(&mut self, p: V3) {
                 if self.ring.iter().any(|&q| length_squared(p - q) < 1.0e-12) { return; }
@@ -164,12 +178,11 @@ pub mod treeparts {
             fn intercept(&mut self, a: &Vertex, b: &Vertex, da: f32, db: f32) -> Vertex {
                 // Canonical order makes both windings of a shared edge agree.
                 if da > 0. { return self.intercept(b, a, db, da); }
-                let mut p = blend(point(a), point(b), da / (da - db));
+                let t = da / (da - db);
+                let mut p = blend(point(a), point(b), t);
                 p -= self.cut.axis * dot(p - self.cut.p, self.cut.axis);
                 self.boundary(p);
-                let mut q = *a;
-                q.set_pos(p);
-                q
+                crate::grain::between(a, b, t, p)
             }
             /// Every original side triangle stays a triangle or a trapezoid
             /// between parallel cuts. Ignore the temporary raster diagonal of a
@@ -225,7 +238,10 @@ pub mod treeparts {
                     out.v.extend_from_slice(v);
                     k += if capped { 9 } else { 3 };
                 }
-                self.grain(left, right)
+                let (i, j) = (left.v.len(), right.v.len());
+                if !self.grain(left, right) { return false; }
+                if let Some(stock) = Stock::of(m, l) { left.v[i..].iter_mut().chain(&mut right.v[j..]).for_each(|v| stock.mark(v)); }
+                true
             }
             fn grain(&mut self, left: &mut Mesh, right: &mut Mesh) -> bool {
                 if self.ring.len() < 3 { return false; }
@@ -356,13 +372,34 @@ pub mod treeparts {
             high.grids.push(top);
         }
         if !valid(&low) || !valid(&high) { return false; }
+        // Both sides remember the cut. The side that kept the branch's
+        // parent carries the wound; its own base becomes an open end.
+        low.scars = source.scars.clone();
+        high.scars = source.scars.clone();
+        crate::scars::keep(&mut low);
+        crate::scars::keep(&mut high);
+        let hit = source.limbs[picked as usize];
+        if t > 0. {
+            low.scars.extend(crate::scars::mark(source, &hit, cut.p, cut.axis, cut.radius, true));
+        } else if let Some(stem) = source.limbs.get(hit.parent as isize as usize) {
+            let end = matches!(hit.role, TreeRole::Trunk | TreeRole::Extension);
+            low.scars.extend(crate::scars::mark(source, stem, cut.p, cut.axis, cut.radius, end));
+        }
+        high.scars.extend(crate::scars::mark(source, &hit, cut.p, -cut.axis, cut.radius, true));
         *source = low;
         *distal = high;
         true
     }
     pub fn split(source: &mut Mesh, request: Cut, distal: &mut Mesh) -> bool {
         split_with(source, request, distal, |m, l, c, low, left, high, right| {
-            !(l.net_volume > 0.) && detail::Plane::new(c).timber(m, l, low, left, high, right)
+            if l.net_volume > 0. {
+                // Chopped timber has a surface of its own. Only its own base,
+                // where nothing is severed, can be freed without its fibres.
+                if c.along > 0. { return false; }
+                high.v.extend_from_slice(&m.v[l.first as usize..(l.first + l.count) as usize]);
+                return true;
+            }
+            detail::Plane::new(c).timber(m, l, low, left, high, right)
         }, None)
     }
     /// `split` at the limb found nearest to a surface point.
@@ -455,7 +492,8 @@ pub mod treeparts {
         a.shape = m.clone();
         for v in &mut a.shape.v {
             let n = v3((v.normal & 255) as f32, ((v.normal >> 8) & 255) as f32, ((v.normal >> 16) & 255) as f32) - 127.5;
-            *v = Vertex::new(basis.local(point(v)), unit(basis.rotate(n)), v.albedo, v.attrs);
+            v.set_pos(basis.local(point(v)));
+            v.face(unit(basis.rotate(n)));
         }
         for l in &mut a.shape.limbs { l.a = basis.local(l.a); l.b = basis.local(l.b); }
         for g in &mut a.shape.grids {

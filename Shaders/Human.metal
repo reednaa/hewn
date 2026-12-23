@@ -113,7 +113,7 @@ fragment HumanPixel humanPixel(Shell in [[stage_in]],constant U& u [[buffer(1)]]
     Hit h;
     h.p=point;h.rest=point;h.n=normalize(basis*normal);
     h.attrs=Loose;h.color=albedo;h.bary=float2(.33);h.position=in.position;h.clip=1;
-    float4 color=shadeSurface(h,u,shadow,local,fine);
+    float4 color=shadeSurface<false>(h,u,shadow,local,fine);
     if(tag>=240)color.rgb+=albedo*.26;
     return {color,projected.z/projected.w};
 }

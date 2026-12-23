@@ -1,5 +1,5 @@
 //! Hewn. The reusable simulation and Metal layer lives in `Engine`.
-pub use engine::{adaptive, contact, debris_culling, error, fracture_patch, geometry, label_cache, math, mesh, metal, profile, scheduler, shell, stone_contact, tessellation, vertex_runs, visibility, voronoi, wood_grid, work_ranges};
+pub use engine::{adaptive, contact, debris_culling, error, fracture_patch, geometry, grain, label_cache, math, mesh, metal, profile, scheduler, shell, stone_contact, tessellation, vertex_runs, visibility, voronoi, wood_grid, work_ranges};
 #[cfg(test)] mod adaptive_checks;
 pub mod ordnance;
 pub mod breach;
@@ -17,6 +17,8 @@ pub mod artifact;
 pub mod assembly;
 pub mod backdrop;
 pub mod bed;
+pub mod scars;
+pub mod boulders;
 pub mod blood;
 pub mod blood_art;
 pub mod blossoms;
@@ -99,6 +101,7 @@ pub mod plan_ui;
 pub mod pipeline;
 pub mod plant_sweep;
 pub mod plants;
+pub mod growth;
 pub mod player_physics;
 pub mod pockets;
 pub mod practice;

@@ -1,3 +1,5 @@
+use crate::boulders::{rock, Rock, RIVER};
+use crate::growth::plant;
 pub use crate::buildings::*;
 pub use crate::plants::*;
 use crate::error::Res;
@@ -5,20 +7,20 @@ use crate::wood_debris::WoodChip;
 use crate::world::World;
 
 pub fn maple(g: &mut Mesh, r: &mut RNG, p: V3, h: f32, leaves: C, detail: i32) {
-    use treeparts::rod;
+    use treeparts::{rod, Species};
     let width = h * r.range(0.022, 0.046);
     let lean = radial(r.f() * TAU) * r.range(0.013, 0.127) * h;
     let (a, b, c) = (p - Y * 0.36, p + Y * h * 0.39 + lean * 0.42, p + Y * h * 0.67 + lean);
     let bark = shade(0x644037, r.range(0.65, 1.07));
-    let lower = rod(g, -1, TreeRole::Trunk, a, b, width * 1.24, width * 0.74, 7, bark);
-    let upper = rod(g, lower, TreeRole::Trunk, b, c, width * 0.77, width * 0.54, 6, bark);
+    let lower = rod(g, -1, TreeRole::Trunk, a, b, width * 1.24, width * 0.74, 7, bark, Species::Maple);
+    let upper = rod(g, lower, TreeRole::Trunk, b, c, width * 0.77, width * 0.54, 6, bark, Species::Maple);
     if detail > 0 {
         let collar = p + Y * min(0.30, width * 1.4);
         for i in 0..5 {
             let n = radial(i as f32 * 1.26 + r.f() * 0.37);
-            rod(g, lower, TreeRole::Root, collar, p + (n * 3. - Y * 0.88) * width, width * 0.94, 0.045, 5, bark);
+            rod(g, lower, TreeRole::Root, collar, p + (n * 3. - Y * 0.88) * width, width * 0.94, 0.045, 5, bark, Species::Maple);
             let fork = p + Y * h * r.range(0.24, 0.54) + lean * 0.42;
-            rod(g, if fork.y < b.y { lower } else { upper }, TreeRole::Branch, fork, fork + (n + Y) * width * 2.28, 0.103, 0.027, 5, bark);
+            rod(g, if fork.y < b.y { lower } else { upper }, TreeRole::Branch, fork, fork + (n + Y) * width * 2.28, 0.103, 0.027, 5, bark, Species::Maple);
         }
     }
     let angle = r.f() * TAU;
@@ -33,10 +35,10 @@ pub fn maple(g: &mut Mesh, r: &mut RNG, p: V3, h: f32, leaves: C, detail: i32) {
         let tint = shade(leaves, r.range(0.79, 1.26));
         let (limb, end);
         if detail > 0 {
-            limb = rod(g, upper, TreeRole::Branch, ori, elbow, width * 0.55, width * 0.26, 5, bark);
-            end = rod(g, limb, TreeRole::Extension, elbow, q, width * 0.28, 0.027, 5, bark);
+            limb = rod(g, upper, TreeRole::Branch, ori, elbow, width * 0.55, width * 0.26, 5, bark, Species::Maple);
+            end = rod(g, limb, TreeRole::Extension, elbow, q, width * 0.28, 0.027, 5, bark, Species::Maple);
         } else {
-            limb = rod(g, upper, TreeRole::Branch, ori, q, width * 0.52, 0., 3, bark);
+            limb = rod(g, upper, TreeRole::Branch, ori, q, width * 0.52, 0., 3, bark, Species::Maple);
             end = limb;
         }
         let size = v3(rad, rad * r.range(0.76, 1.28), rad);
@@ -45,7 +47,7 @@ pub fn maple(g: &mut Mesh, r: &mut RNG, p: V3, h: f32, leaves: C, detail: i32) {
             for i in 0..5 {
                 let arm = radial(i as f32 * 2.41 + angle);
                 let tip = q + arm * rad * 0.78 + Y * rad * r.range(-0.59, 0.7);
-                let twig = rod(g, limb, TreeRole::Branch, elbow, tip, width * 0.24, 0.019, 4, bark);
+                let twig = rod(g, limb, TreeRole::Branch, elbow, tip, width * 0.24, 0.019, 4, bark, Species::Maple);
                 let tint = shade(tint, r.range(0.72, 1.17));
                 crown(g, r, tip, v3(0.64, 0.54, 0.59) * rad, tint, 26, 5, V3::ZERO, twig, tip);
             }
@@ -112,6 +114,7 @@ fn wheel_house(g: &mut Mesh, r: &mut RNG) {
     g.rod(center + Z * 0.42, center + Z * 0.74, 0.38, 0.38, 10, WOOD, WHEEL);
 }
 pub fn mill_glen(w: &mut World) -> Res {
+    let revision = w.base.revision;
     let r = &mut RNG::new(73293);
     let study = w.base.study;
     if study {
@@ -129,18 +132,18 @@ pub fn mill_glen(w: &mut World) -> Res {
         let base = v3(x, y, z);
         let evergreen = r.chance(0.31);
         let h = if evergreen { r.range(6.3, 12.) } else { r.range(5.59, 10.17) };
-        let plant = w.tree(base, h, 0.43, 0.27);
-        if evergreen { pine(plant, r, base, h, 0x245354, detail); }
+        let tree = w.tree(base, h, 0.43, 0.27);
+        if evergreen { plant(tree, revision, treeparts::Species::Pine, r, base, h, 0x245354, detail); }
         else {
             let hue = [0x904029, 0xcd4421, 0xff782e, 0xf09723, 0xfdb42e, 0xc54d28][r.pick(6) as usize];
-            maple(plant, r, base, h, hue, detail);
+            plant(tree, revision, treeparts::Species::Maple, r, base, h, hue, detail);
         }
     }
     for pos in [v2(-3.81, 10.55), v2(2.82, 12.35), v2(5.38, 3.41), v2(-6.85, 4.21), v2(-8.78, -6.23), v2(7.75, -4.19), v2(-3.47, 17.5)] {
         if w.clearing(pos) { continue; }
         let base = up(pos, w.height(pos.x, pos.y));
         let h = r.range(6.76, 9.62);
-        maple(w.tree(base, h, 0.434, 0.288), r, base, h, if pos.x < 0. { 0xee9e25 } else { 0xe14b21 }, 2);
+        plant(w.tree(base, h, 0.434, 0.288), revision, treeparts::Species::Maple, r, base, h, if pos.x < 0. { 0xee9e25 } else { 0xe14b21 }, 2);
     }
     for _ in 0..335 {
         let x = r.range(-22., 22.);
@@ -151,12 +154,12 @@ pub fn mill_glen(w: &mut World) -> Res {
         let h = w.height(x, z);
         let rad = r.range(0.16, 0.82);
         let tint = mix_color(0x614b46, 0x9e7854, r.f());
-        w.props.stone(r, v3(x, h, z), v3(rad, 0.92 * rad, 0.85 * rad), tint);
+        rock(&mut w.props, revision, Rock::Granite, RIVER, r, v3(x, h, z), v3(rad, 0.92 * rad, 0.85 * rad), tint);
     }
     for j in 0..8 {
         let j = j as f32;
         let size = v3(r.range(0.43, 0.86), 0.42, 0.525);
-        w.props.stone(r, v3(-2.21 - 0.26 * j, -0.268, 1.41 - 0.817 * j), size, 0x917358);
+        rock(&mut w.props, revision, Rock::Granite, RIVER, r, v3(-2.21 - 0.26 * j, -0.268, 1.41 - 0.817 * j), size, 0x917358);
     }
     for i in 0..3760 {
         let z = r.range(1., 19.);
@@ -177,7 +180,7 @@ pub fn mill_glen(w: &mut World) -> Res {
         // leaf a stable address in that cohort and its own material mass.
         let mut leaf = WoodChip { origin: specimen_id(0x5ea501, 1), uid: i as u32 + 1, foliage: true, settled: true, ..Default::default() };
         leaf.pose.origin = v3(x, h, z);
-        botany::leaf(&mut leaf.shape, -1, -u * 1.29, -u, u, v, s * (0.081 + 0.129 * random2(i, 31, 1)), c, r.seed, false);
+        botany::leaf(&mut leaf.shape, -1, -u * 1.29, -u, u, v, s * (0.081 + 0.129 * random2(i, 31, 1)), c, r.seed, treeparts::Species::Maple);
         let area: f32 = leaf.shape.v.chunks_exact(3).map(|t| 0.5 * length(cross(t[1].pos() - t[0].pos(), t[2].pos() - t[0].pos()))).sum();
         leaf.atoms = (0..leaf.shape.v.len() as i32 / 3).collect();
         leaf.milligrams = ((34000. * area).round() as i32).max(1);

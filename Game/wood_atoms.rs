@@ -878,6 +878,11 @@ pub mod wood {
         if !result.separated { return false; }
         let along = treeparts::projection(&source.limbs[result.limb as usize], result.hinge.p);
         let cut = treeparts::cut_at(source, result.limb, along);
-        cut.valid() && kerf::separate(source, cut, high, (result.split.row != 0).then_some(&result.split))
+        if !cut.valid() || !kerf::separate(source, cut, high, (result.split.row != 0).then_some(&result.split)) { return false; }
+        // Without a chip on the ground the fibres were pulled apart.
+        if result.removed.is_empty() {
+            for s in source.scars.iter_mut().chain(&mut high.scars).filter(|s| s.born == 0) { s.torn = true; }
+        }
+        true
     }
 }

@@ -137,6 +137,8 @@ pub mod kerf {
             pub r0: f32, pub r1: f32,
             wall: [Wall; 16],
             sides: usize,
+            /// Place of new surfaces in the stem.
+            pub stock: Option<treeparts::Stock>,
             /// Square of the radius within which no wall reaches a cell.
             core2: f32,
         }
@@ -161,8 +163,10 @@ pub mod kerf {
                     n.y = -(dot(n, b - a) + (r1 - r0) * inscribed) / (b.y - a.y);
                     *w = Wall { n, d: dot(n, a) + r0 * inscribed };
                 }
-                Solid { grid: g, a, b, r0, r1, sides, wall, core2: sq((r0.min(r1) * inscribed - 1.05).max(0.)) }
+                Solid { grid: g, a, b, r0, r1, sides, wall, stock: None, core2: sq((r0.min(r1) * inscribed - 1.05).max(0.)) }
             }
+            /// Mark the surfaces this solid exposes with their place in `m`.
+            pub fn grown(mut self, m: &Mesh, l: &TreeLimb) -> Solid<'a> { self.stock = treeparts::Stock::of(m, l); self }
             #[inline(always)] fn walls(&self) -> &[Wall] { &self.wall[..self.sides] }
             #[inline(always)] fn inner(&self, mid: V3) -> bool { distance_squared(mid.xz(), self.a.xz()) < self.core2 }
             /// Only walls crossing the source square can change its polygon.
@@ -292,7 +296,8 @@ pub mod kerf {
                     let radius = length(offset) * grid.pitch;
                     let below = blend(self.r0, self.r1, t) * grid.pitch - radius;
                     let phase = radius * 345. + 0.38 * wave(v.y * 0.067 + offset.x * 0.55 + offset.y * 0.33);
-                    let mut grain = blend(early, late, 0.58 + 0.42 * wave(phase));
+                    // Rings finer than an atom are drawn from the place in the stem.
+                    let mut grain = blend(early, late, 0.58 + if self.stock.is_some() { 0.1 } else { 0.42 * wave(phase) });
                     grain = blend(grain, sapwood, 0.41 * (1. - smooth(0.0015, 0.032, below)));
                     grain = blend(grain, bark, 0.8 * (1. - smooth(0.001, 0.007, below)));
                     hex(if axis == 1 { grain * 0.87 } else { grain })
@@ -309,7 +314,9 @@ pub mod kerf {
                 // each corner once. Only the packed normal and winding differ.
                 let vertex = |q: V3| {
                     let at = grid.world(q * grid.pitch);
-                    Vertex { x: at.x, y: at.y, z: at.z, albedo: tint(q), normal: 0, attrs: HANDLE }
+                    let mut v = Vertex { x: at.x, y: at.y, z: at.z, albedo: tint(q), normal: 0, attrs: HANDLE };
+                    if let Some(s) = &self.stock { s.mark(&mut v); }
+                    v
                 };
                 let (a, mut b) = (corner(0), corner(1));
                 let (first, mut prev) = (vertex(a), vertex(b));
@@ -321,7 +328,7 @@ pub mod kerf {
                         let emit = |out: &mut Mesh, back: bool| {
                             let normal = Vertex::encode(if back { -normal } else { normal });
                             let (q, r) = if back { (next, prev) } else { (prev, next) };
-                            out.v.extend_from_slice(&[first, q, r].map(|v| Vertex { normal, ..v }));
+                            out.v.extend_from_slice(&[first, q, r].map(|v| Vertex { normal: normal | (v.normal & 0xff000000), ..v }));
                         };
                         emit(m, reverse);
                         if let Some(other) = other.as_deref_mut() { emit(other, !reverse); }
@@ -344,11 +351,11 @@ pub mod kerf {
         /// A three-corner patch of existing bark or of a previous fracture. Keep
         /// original corner records, including colour and packed normal, wherever
         /// the lattice leaves those corners intact.
-        pub struct Skin<'a> { g: &'a WoodGrid, v: &'a [Vertex], pub p: [V3; 3], pub outward: V3 }
+        pub struct Skin<'a> { g: &'a WoodGrid, v: &'a [Vertex], pub p: [V3; 3], pub outward: V3, stock: Option<treeparts::Stock> }
         impl<'a> Skin<'a> {
-            pub fn new(g: &'a WoodGrid, v: &'a [Vertex]) -> Skin<'a> {
+            pub fn new(g: &'a WoodGrid, v: &'a [Vertex], stock: Option<treeparts::Stock>) -> Skin<'a> {
                 let p = [local(g, v[0].pos()), local(g, v[1].pos()), local(g, v[2].pos())];
-                Skin { g, v: &v[..3], p, outward: cross(p[1] - p[0], p[2] - p[0]) }
+                Skin { g, v: &v[..3], p, outward: cross(p[1] - p[0], p[2] - p[0]), stock }
             }
             /// The atom behind a triangle of a previous fracture.
             fn owner(&self) -> Option<i32> {
@@ -360,6 +367,11 @@ pub mod kerf {
                 for (p, v) in self.p.iter().zip(self.v) { if q == *p { return *v; } }
                 let mut dst = self.v[0];
                 dst.set_pos(self.g.world(q * self.g.pitch));
+                if let Some(s) = self.stock.as_ref().filter(|_| dst.grained()) {
+                    s.mark(&mut dst);
+                    // Round bark has a different normal at each corner.
+                    if self.v.iter().any(|v| v.normal & 0xffffff != dst.normal & 0xffffff) { dst.face(s.outward(dst.pos())); }
+                }
                 dst
             }
             #[inline] fn whole(&self, m: &mut Mesh) { m.v.extend_from_slice(self.v); }
@@ -624,7 +636,7 @@ pub mod kerf {
                 return l.net_volume == 0. && treeparts::detail::Plane::new(c).timber(m, l, low, a, high, b);
             };
             if !grid_matches(m, c.limb, g) { return false; }
-            let solid = Solid::new(l, g);
+            let solid = Solid::new(l, g).grown(m, l);
             let h = local(g, c.p).y;
             let level = h.round();
             let (row, layer) = (level as i32, g.layer());
@@ -634,7 +646,7 @@ pub mod kerf {
             let bark = |begin: usize, end: usize, low: &mut Mesh, high: &mut Mesh| {
                 if c.along == 0. { high.v.extend_from_slice(&m.v[begin..end]); return; }
                 for v in m.v[begin..end].chunks_exact(3) {
-                    let skin = Skin::new(g, v);
+                    let skin = Skin::new(g, v, solid.stock);
                     if let Some(id) = skin.owner().filter(|&id| g.solid(id)) {
                         let end = split.map_or(row, |s| s.height[(id % layer) as usize]);
                         skin.whole(if g.iy(id) < end { low } else { high });
@@ -742,7 +754,7 @@ pub mod kerf {
         if removed.is_empty() || !treeparts::valid(source) || !detail::grid_matches(source, limb, g)
             || g.state.size() != g.nx as usize * g.ny as usize * g.nz as usize || g.bonds.size() != g.state.size() { return None; }
         let l = source.limbs[limb as usize];
-        let solid = Section::new(&l, g);
+        let solid = Section::new(&l, g).grown(source, &l);
         let damage = detail::Damage::build(&solid, removed, source.tree_id, prior, contacts)?;
         #[derive(Clone, Default)]
         struct Patch { outer: Mesh, chips: Vec<Mesh>, capped: bool }
@@ -754,7 +766,7 @@ pub mod kerf {
             p.chips.resize_with(damage.chunks.len(), Mesh::default);
             p.outer.v.reserve(at(i + 1) - at(i) + 6 * removed.len());
             for v in source.v[at(i)..at(i + 1)].chunks_exact(3) {
-                let skin = detail::Skin::new(g, v);
+                let skin = detail::Skin::new(g, v, solid.stock);
                 p.capped |= skin.p.iter().all(|p| p.y == solid.a.y);
                 damage.transfer(&skin, &mut p.outer, &mut p.chips);
             }

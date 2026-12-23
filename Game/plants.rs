@@ -34,25 +34,25 @@ pub fn crown(g: &mut Mesh, growth: &mut RNG, p: V3, rad: V3, color: C, sprays: i
         let start = blend(attach, end, 1. - min(0.96, span)) + Y * (size * r.range(0.032, 0.16));
         let brightness = r.range(0.82, 1.18) + 0.206 * h;
         let curl = width * r.range(0.21, 0.57);
-        botany::leaf(g, parent, attach, start, end, side * width, curl, shade(color, brightness), r.seed, pine);
+        botany::leaf(g, parent, attach, start, end, side * width, curl, shade(color, brightness), r.seed, if pine { treeparts::Species::Pine } else { treeparts::Species::Maple });
     }
 }
 pub fn pine(g: &mut Mesh, r: &mut RNG, base: V3, h: f32, c: C, quality: i32) {
-    use treeparts::rod;
+    use treeparts::{rod, Species};
     let dir = radial(r.range(0., 1.45));
     let bark = shade(0x76503c, r.range(0.72, 1.1));
     let width = h * r.range(0.025, 0.039);
     let elbow = base + Y * h * 0.48 + dir * (0.035 * h);
     let peak = base + Y * h + dir * (0.121 * h);
-    let lower = rod(g, -1, TreeRole::Trunk, base - Y * width * 2.7, elbow, width * 1.32, width * 0.81, 7, bark);
-    let upper = rod(g, lower, TreeRole::Trunk, elbow, peak, width * 0.88, width * 0.05, 6, bark);
+    let lower = rod(g, -1, TreeRole::Trunk, base - Y * width * 2.7, elbow, width * 1.32, width * 0.81, 7, bark, Species::Pine);
+    let upper = rod(g, lower, TreeRole::Trunk, elbow, peak, width * 0.88, width * 0.05, 6, bark, Species::Pine);
     if quality > 1 {
         // Even the lowest reachable felling cut must leave all roots
         // attached to the stump. Establish that junction while growing.
         let collar = base + Y * min(0.30, width * 1.3);
         for i in 0..6 {
             let n = radial(i as f32 * 1.05 + r.range(-0.25, 0.25));
-            rod(g, lower, TreeRole::Root, collar, base + (n * r.range(2., 4.) - Y * 0.8) * width, width * 0.84, 0.01, 5, bark);
+            rod(g, lower, TreeRole::Root, collar, base + (n * r.range(2., 4.) - Y * 0.8) * width, width * 0.84, 0.01, 5, bark, Species::Pine);
         }
     }
     let angle = r.f() * TAU;
@@ -68,10 +68,10 @@ pub fn pine(g: &mut Mesh, r: &mut RNG, base: V3, h: f32, c: C, quality: i32) {
         let trunk = if a.y < elbow.y { lower } else { upper };
         let (limb, end);
         if quality > 0 {
-            limb = rod(g, trunk, TreeRole::Branch, a, sprout, width * (0.42 - 0.19 * f), width * 0.207, 5, bark);
-            end = rod(g, limb, TreeRole::Extension, sprout, bud, width * 0.223, width * 0.04, 4, bark);
+            limb = rod(g, trunk, TreeRole::Branch, a, sprout, width * (0.42 - 0.19 * f), width * 0.207, 5, bark, Species::Pine);
+            end = rod(g, limb, TreeRole::Extension, sprout, bud, width * 0.223, width * 0.04, 4, bark, Species::Pine);
         } else {
-            limb = rod(g, trunk, TreeRole::Branch, a, bud, width * 0.51, 0., 3, bark);
+            limb = rod(g, trunk, TreeRole::Branch, a, bud, width * 0.51, 0., 3, bark, Species::Pine);
             end = limb;
         }
         let size = r.range(0.09, 0.151) * h * (1. - 0.31 * f);

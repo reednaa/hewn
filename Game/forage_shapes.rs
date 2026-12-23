@@ -54,7 +54,7 @@ pub fn wood(a: &mut Artifact, r: &mut RNG, starter: bool, slot: i32) {
     for i in 0..sections {
         let (u, v) = (i as f32 / sections as f32, (i + 1) as f32 / sections as f32);
         let role = if pole { TreeRole::Trunk } else if i != 0 { TreeRole::Extension } else { TreeRole::Branch };
-        treeparts::rod(m, i - 1, role, center(u), center(v), radius(u), radius(v), if pole { 8 } else { 6 }, shade(bark, r.range(0.88, 1.15)));
+        treeparts::rod(m, i - 1, role, center(u), center(v), radius(u), radius(v), if pole { 8 } else { 6 }, shade(bark, r.range(0.88, 1.15)), treeparts::Species::Hazel);
     }
     // Colour at both fractures and several remaining bark fibres.
     for side in [0, 1] {
@@ -86,10 +86,10 @@ pub fn wood(a: &mut Artifact, r: &mut RNG, starter: bool, slot: i32) {
         let rise = if shoot { r.range(0.011, 0.033) } else { r.range(0.05, 0.142) };
         let tip = p + v3(side * span, rise, span * r.range(0.23, 0.977));
         let rad = radius(t) * r.range(0.195, 0.407);
-        let branch = treeparts::rod(m, parent, TreeRole::Branch, p, tip, rad, rad * 0.41, 5, shade(bark, 0.85));
+        let branch = treeparts::rod(m, parent, TreeRole::Branch, p, tip, rad, rad * 0.41, 5, shade(bark, 0.85), treeparts::Species::Hazel);
         if pole {
             let fork = tip + v3(side * span * 0.264, 0.11, span * 0.39);
-            treeparts::rod(m, branch, TreeRole::Branch, tip, fork, rad * 0.41, 0.001, 4, shade(bark, 0.73));
+            treeparts::rod(m, branch, TreeRole::Branch, tip, fork, rad * 0.41, 0.001, 4, shade(bark, 0.73), treeparts::Species::Hazel);
             let branch_tint = mix_color(tint, 0xbba53d, leaves.range(0.03, 0.45));
             spray(m, branch, p, tip, side, spread, branch_tint, &mut leaves);
         }

@@ -30,22 +30,28 @@ pub mod workshop {
             if p[0].y > p[1].y { p.swap(0, 1); }
             if p[1].y > p[2].y { p.swap(1, 2); }
             if p[0].y > p[1].y { p.swap(0, 1); }
-            let mut emit = |a: V3, b: V3, c: V3| dst.tri(a, b, c, t[0].albedo, t[0].attrs);
+            // Bent wood keeps the place it grew in, before the bend.
+            let stock = crate::grain::Stock::fit(t);
+            let bare = t[0].plain();
+            let mut emit = |[a, b, c]: [(V3, V3); 3]| {
+                dst.tri(a.1, b.1, c.1, bare.albedo, bare.attrs);
+                let first = dst.v.len() - 3;
+                if let Some(stock) = stock { for (v, (p, _)) in dst.v[first..].iter_mut().zip([a, b, c]) { v.set_grain(stock.grain(p)); } }
+            };
             if p[2].y - p[0].y <= pitch {
-                let [a, b, c] = corner.map(&mut map);
-                emit(a, b, c);
+                emit(corner.map(|p| (p, map(p))));
                 continue;
             }
             let split = blend(p[0], p[2], (p[1].y - p[0].y) / (p[2].y - p[0].y));
             for tip in [p[0], p[2]] {
                 let n = clamp(((tip.y - p[1].y).abs() / pitch).ceil() as i32, 1, 96);
-                let mut a = map(tip);
+                let mut a = (tip, map(tip));
                 let mut b = a;
                 for j in 1..=n {
                     let f = j as f32 / n as f32;
-                    let (c, d) = (map(blend(tip, p[1], f)), map(blend(tip, split, f)));
-                    emit(a, d, c);
-                    if j > 1 { emit(a, b, d); }
+                    let [c, d] = [blend(tip, p[1], f), blend(tip, split, f)].map(|p| (p, map(p)));
+                    emit([a, d, c]);
+                    if j > 1 { emit([a, b, d]); }
                     (a, b) = (c, d);
                 }
             }

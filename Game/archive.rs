@@ -6,12 +6,15 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
-pub const VERSION: i32 = 23;
+pub const VERSION: i32 = 24;
+/// The last version without a generator revision. Its worlds are all faceted.
+const UNREVISED: i32 = 23;
 pub type Bytes = Vec<u8>;
 pub const MAX_SIZE: usize = 192 * 1024 * 1024;
 /// Implicit wood columns and layers in one file, at 8 bytes each.
 const MAX_COLUMNS: usize = 32 * 1024 * 1024;
 pub const GENERATED_MAGIC: i32 = 0x48575631;
+const GENERATED_FORMAT: i32 = 1;
 const FOREARM: i32 = 0x41524d31;
 const BODY: i32 = 0x424f4459;
 const BLOOD: i32 = 0x424c4f44;
@@ -25,6 +28,14 @@ pub fn check(ok: bool) -> Res {
 pub fn world_seed(bytes: &[u8]) -> Option<u64> {
     let head = bytes.first_chunk::<16>()?;
     (head[..4] == GENERATED_MAGIC.to_le_bytes()).then(|| u64::from_le_bytes(head[8..].try_into().unwrap()))
+}
+/// Version of a save and the generator revision its world was grown with,
+/// without reading the world itself.
+pub fn vintage(bytes: &[u8]) -> Option<(i32, i32)> {
+    let start = if world_seed(bytes).is_some() { 20 } else { 4 };
+    let word = |at: usize| bytes.get(at..at + 4).map(|b| i32::from_le_bytes(b.try_into().unwrap()));
+    let version = word(start)?;
+    Some((version, if version > UNREVISED { word(start + 4)? } else { WorldSpec::FACETED }))
 }
 
 /// A plain value in the save. Reading replaces it, writing appends it.
@@ -90,6 +101,7 @@ pub struct Archive<'a> {
     pub cursor: usize,
     pub reading: bool,
     pub generated: bool,
+    /// Version of the file being read, when older than this build.
     import: Option<i32>,
     library: FastMap<u64, Option<ArtifactRef>>,
     held: FastSet<u64>,
@@ -100,6 +112,7 @@ pub struct Archive<'a> {
 }
 impl<'a> Archive<'a> {
     fn old_layout(&self)->bool {self.import.is_some_and(|v|v<22)}
+    fn unrevised(&self) -> bool { self.import.is_some_and(|v| v <= UNREVISED) }
     fn old_fracture(&self)->bool {self.import==Some(18)}
     fn old_flag(&mut self)->Res{
         let mut legacy=false;
@@ -316,7 +329,8 @@ impl<'a> Archive<'a> {
         self.list(&mut m.grids, limbs.len(), |ar, g| {
             ar.grid(g)?;
             check(uids.insert(g.uid) && limbs.iter().any(|l| l.uid == g.uid && l.role != TreeRole::Foliage))
-        })
+        })?;
+        if self.unrevised() { Ok(()) } else { crate::scars::archive(self, m) }
     }
     /// Preserve the source taper and original addresses after a split.
     /// Recreate the implicit columns before restoring the excised atoms and
@@ -561,6 +575,10 @@ impl<'a> Archive<'a> {
         let motion = &mut body.motion;
         if self.reading && !body.resting { check(motion.fit(&body.shape, body.grams))?; }
         fields!(self; motion.velocity, motion.omega, motion.quiet);
+        if !self.unrevised() {
+            fields!(self; motion.rest.center, motion.rest.tip, motion.rest.time);
+            check((0. ..1.).contains(&motion.rest.time))?;
+        }
         check(motion.quiet >= 0. && length(motion.velocity) < 500. && length(motion.omega) < 10000.)?;
         let branches = &mut motion.branches;
         let mut bent = !branches.bends.is_empty();
@@ -1112,7 +1130,7 @@ impl<'a> Archive<'a> {
         self.generated = w.terrain.is_some();
         if let Some(terrain) = &w.terrain {
             self.expect(GENERATED_MAGIC)?;
-            self.expect(WorldSpec::REVISION as i32)?;
+            self.expect(GENERATED_FORMAT)?;
             let mut seed = terrain.seed;
             fields!(self; seed);
             check(seed == terrain.seed)?;
@@ -1121,6 +1139,8 @@ impl<'a> Archive<'a> {
         let mut version = VERSION;
         fields!(self; version);
         if version != self.import.unwrap_or(VERSION) { return Err(Error(format!("World save version {version} is unsupported. Expected version {VERSION}."))); }
+        // The caller grows the world first, with the generators named by `vintage`.
+        if self.unrevised() { check(w.revision == WorldSpec::FACETED)?; } else { self.expect(w.revision)?; }
         for reference in [(WOOD_PITCH * 1.0e6).round() as i32, (mineral::PITCH * 1.0e6).round() as i32, w.scene, w.island, w.style as i32, w.study as i32] {
             self.expect(reference)?;
         }
@@ -1145,9 +1165,15 @@ impl<'a> Archive<'a> {
         self.projects(&mut w.industry)?;
         self.homesite(&mut w.home)?;
         // Charges, plates and steel fragments, since version 23.
-        if self.import.is_none() {
+        if self.import.is_none_or(|v| v >= 23) {
             self.expect(0x4f52444e)?;
             crate::ordnance::Ordnance::archive(w, self)?;
+        }
+        if !self.unrevised() {
+            self.expect(0x41474557)?; // WEGA
+            fields!(self; w.age);
+            check(w.age < 1 << 50)?;
+            w.forest.now = w.age;
         }
         self.expect(0x53574245)?;
         check(!self.reading || self.cursor == self.src.len())
@@ -1169,16 +1195,16 @@ pub fn resume(fresh: &mut World, eye: &mut Eye, time: &mut f32, bytes: &[u8]) ->
     check(bytes.len() >= 8 && bytes.len() <= MAX_SIZE)?;
     let (body, sum) = bytes.split_last_chunk().unwrap();
     check(u32::from_le_bytes(*sum) == checksum(body))?;
-    Archive::reader(body).scene(fresh, eye, time)
+    let mut reader = Archive::reader(body);
+    reader.import = vintage(bytes).map(|v| v.0).filter(|v| matches!(v, 22 | 23));
+    reader.scene(fresh, eye, time)
 }
 /// One-way import into a fresh staged world. Never change an older file
 /// in place or infer missing mineral geometry from arbitrary cell addresses.
 pub fn import_survival(w:&mut World, eye:&mut Eye,time:&mut f32,bytes:&[u8])->Res {
-    let offset=if world_seed(bytes).is_some(){20}else{4};
-    let Some(raw)=bytes.get(offset..offset+4) else{return check(false)};
-    let v=i32::from_le_bytes(raw.try_into().unwrap());
-    if v==VERSION{return resume(w,eye,time,bytes)}
-    if !matches!(v,18|19|22){return Err(Error::new(format!("No survival importer for version {v}")))}
+    let Some((v,_))=vintage(bytes) else{return check(false)};
+    if matches!(v,VERSION|22|23){return resume(w,eye,time,bytes)}
+    if !matches!(v,18|19){return Err(Error::new(format!("No survival importer for version {v}")))}
     check(bytes.len()<=MAX_SIZE)?;
     let (body,sum)=bytes.split_last_chunk().unwrap();
     check(u32::from_le_bytes(*sum)==checksum(body))?;

@@ -10,6 +10,7 @@ pub mod error;
 pub mod fracture_patch;
 pub mod frames;
 pub mod geometry;
+pub mod grain;
 pub mod label_cache;
 pub mod lattice;
 pub mod math;

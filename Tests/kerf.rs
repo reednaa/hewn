@@ -99,8 +99,8 @@ fn taper() {
     tp::record(&mut m, 1001);
     let p = v3(11.47, 1.3, 16.28);
     let q = p + v3(0.04, 1.45, -0.076);
-    tp::rod(&mut m, -1, TreeRole::Trunk, p, q, 0.156, 0.114, 7, 0x84633e);
-    tp::rod(&mut m, 0, TreeRole::Branch, blend(p, q, 0.88), q + Z * 0.52, 0.028, 0.013, 5, 0x735231);
+    tp::rod(&mut m, -1, TreeRole::Trunk, p, q, 0.156, 0.114, 7, 0x84633e, tp::Species::Pine);
+    tp::rod(&mut m, 0, TreeRole::Branch, blend(p, q, 0.88), q + Z * 0.52, 0.028, 0.013, 5, 0x735231, tp::Species::Pine);
     let untouched = m.v[m.limbs[1].first as usize..].to_vec();
     wood::activate(&mut m, 0);
     {
@@ -140,7 +140,7 @@ fn taper() {
 fn splinter() {
     let mut m = Mesh::default();
     tp::record(&mut m, 1010);
-    tp::rod(&mut m, -1, TreeRole::Branch, V3::ZERO, Y * 0.71, 0.073, 0.064, 5, 0x734532);
+    tp::rod(&mut m, -1, TreeRole::Branch, V3::ZERO, Y * 0.71, 0.073, 0.064, 5, 0x734532, tp::Species::Pine);
     let g = wood::activate(&mut m, 0);
     let center = g.cell(g.nx / 2, 16, g.nz / 2);
     let mut removed = vec![];
@@ -161,7 +161,7 @@ fn splinter() {
 fn grain() {
     let mut m = Mesh::default();
     tp::record(&mut m, 1124);
-    tp::rod(&mut m, -1, TreeRole::Trunk, V3::ZERO, Y * 0.72, 0.118, 0.106, 7, 0x723f25);
+    tp::rod(&mut m, -1, TreeRole::Trunk, V3::ZERO, Y * 0.72, 0.118, 0.106, 7, 0x723f25, tp::Species::Pine);
     let g = wood::activate(&mut m, 0);
     let (mut removed, mut contacts) = (vec![], vec![]);
     for k in -3..=3 {
@@ -205,7 +205,7 @@ fn grain() {
 fn tear(seed: u64) -> Vec<i32> {
     let (mut m, mut top) = (Mesh::default(), Mesh::default());
     tp::record(&mut m, seed);
-    tp::rod(&mut m, -1, TreeRole::Trunk, V3::ZERO, Y * 0.8, 0.08, 0.066, 9, 0x885322);
+    tp::rod(&mut m, -1, TreeRole::Trunk, V3::ZERO, Y * 0.8, 0.08, 0.066, 9, 0x885322, tp::Species::Pine);
     let original = wood::activate(&mut m, 0).clone();
     let (mass, volume) = (tp::milligrams(&m), tp::volume(&m.limbs[0]) as f64);
     let row = original.ny / 2;

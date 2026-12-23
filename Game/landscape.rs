@@ -3,11 +3,11 @@ pub use crate::world_generator::*;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
-pub struct Landscape { pub scene: i32, pub island: i32, pub study: bool, pub terrain: Option<Arc<WorldGenerator>> }
-impl Default for Landscape { fn default() -> Self { Landscape { scene: 0, island: 1, study: false, terrain: None } } }
+pub struct Landscape { pub scene: i32, pub island: i32, pub study: bool, pub revision: i32, pub terrain: Option<Arc<WorldGenerator>> }
+impl Default for Landscape { fn default() -> Self { Landscape { scene: 0, island: 1, study: false, revision: WorldSpec::REVISION, terrain: None } } }
 impl Landscape {
     pub fn generate(&mut self, seed: u64) {
-        let mut g = WorldGenerator::new(seed);
+        let mut g = WorldGenerator::revised(seed, self.revision);
         g.generate();
         self.terrain = Some(Arc::new(g));
     }

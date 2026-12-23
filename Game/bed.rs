@@ -653,6 +653,16 @@ impl Bed {
         }
         h
     }
+    /// Slope of the untouched surface over one cell.
+    pub fn slope(&self, id: i32) -> V3 {
+        let cell = &self.cells[id as usize];
+        let center = up(cell.site, cell.base);
+        let rims = self.rims.of(cell);
+        let mut a = &rims[rims.len() - 1];
+        let mut n = V3::ZERO;
+        for b in rims { n += cross(up(a.p, a.y) - center, up(b.p, b.y) - center); a = b; }
+        unit(if n.y < 0. { -n } else { n })
+    }
     pub fn add_cell(&self, mesh: &mut Mesh, id: i32) {
         let cell = &self.cells[id as usize];
         let c = cell.albedo();
@@ -662,9 +672,10 @@ impl Bed {
         let rims = self.rims.of(cell);
         let mut a = &rims[rims.len() - 1];
         let mut left = up(a.p, self.rim_height_at(cell, a, delta));
+        let smooth = (delta == 0. && self.style != BedStyle::Steps).then(|| self.slope(id));
         for b in rims {
             let right = up(b.p, self.rim_height_at(cell, b, delta));
-            mesh.tri(center, left, right, c, surface);
+            mesh.tri_n(center, left, right, c, surface, smooth.unwrap_or_else(|| face(center, left, right)));
             if self.style != BedStyle::Shared {
                 let (mut lo, mut ro) = (left, right);
                 if b.other >= 0 {

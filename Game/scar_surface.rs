@@ -234,6 +234,7 @@ impl Field {
         let mut color = shade(mix_color(first.albedo, 0xc8c9ce, 0.41), 0.87 + 0.1 * layer + 0.1 * cloud);
         if r.anchor != 0 { color = mix_color(color, 0xc25529, mineral::grade((a + b + c) / 3.)); }
         let attrs = (first.attrs & 255) | if loose { 0 } else { r.anchor << 16 };
+        let color = crate::boulders::Rock::broken(&first, color);
         dst.tri_n(a, b, c, color, attrs, g.frame.direction(n));
     }
     /// Cut one original triangle. Keeps the solid side, or the loose one.

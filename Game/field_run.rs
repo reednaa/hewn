@@ -185,20 +185,24 @@ impl<'a> FieldRun<'a> {
         let q = a + axis * min(length, distance(a, b) * 0.86);
         let angle = axis.z.atan2(axis.x) + PI * (0.5 + (pass / 3 % 2) as f32);
         let (mut best, mut eye) = (-1f32, self.eye);
-        for k in 0..30 {
-            let j = (k / 2 + pass * 3) % 15;
-            let orient = angle + PI * (k % 2) as f32 + 0.145 * (j % 5 - 2) as f32;
-            let p = q.xz() + radial(orient).xz() * (0.40 + 0.17 * (j / 5) as f32);
-            if !self.stands(p) { continue; }
-            let test = self.facing(p, 1.13, q + axis * ((pass % 3 - 1) as f32 * 0.014));
-            let hit = self.forecast(test);
-            if hit.body != index || wood::selected_limb(&body.shape, hit.face) != 0 { continue; }
-            let error = dot(hit.point - q, axis).abs();
-            let score = hit.energy / (1. + error * 23.);
-            if error > 0.115 || hit.energy < 1. || score < best { continue; }
-            eye = test;
-            best = score;
-            if best > 21. { break; }
+        // Crouch or straighten if the usual stance cannot reach the last fibres.
+        for height in [1.13, 1.36, 0.92] {
+            if best > 0. { break; }
+            for k in 0..30 {
+                let j = (k / 2 + pass * 3) % 15;
+                let orient = angle + PI * (k % 2) as f32 + 0.145 * (j % 5 - 2) as f32;
+                let p = q.xz() + radial(orient).xz() * (0.40 + 0.17 * (j / 5) as f32);
+                if !self.stands(p) { continue; }
+                let test = self.facing(p, height, q + axis * ((pass % 3 - 1) as f32 * 0.014));
+                let hit = self.forecast(test);
+                if hit.body != index || wood::selected_limb(&body.shape, hit.face) != 0 { continue; }
+                let error = dot(hit.point - q, axis).abs();
+                let score = hit.energy / (1. + error * 23.);
+                if error > 0.115 || hit.energy < 1. || score < best { continue; }
+                eye = test;
+                best = score;
+                if best > 21. { break; }
+            }
         }
         self.eye = eye;
         best > 0.

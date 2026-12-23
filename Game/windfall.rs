@@ -1,3 +1,4 @@
+use crate::growth::plant;
 pub use crate::forest::*;
 pub use crate::plants::*;
 use crate::world::World;
@@ -99,7 +100,7 @@ pub fn populate_windfall(w: &mut World) {
         treeparts::record(&mut pinewood, specimen_id((0x370000 + scene) as u64, i));
         let tint = mix_color(0x336046, if scene == 1 { 0xc28335 } else { 0x92a13f }, growth.range(0.18, 0.68));
         let height = growth.range(5.13, 6.94);
-        pine(&mut pinewood, &mut growth, V3::ZERO, height, tint, 1);
+        plant(&mut pinewood, w.base.revision, treeparts::Species::Pine, &mut growth, V3::ZERO, height, tint, 1);
         for j in (1..pinewood.limbs.len()).rev() {
             if placed.len() >= TARGET { break; }
             // Each cut also takes the limbs beyond it out of the tree.
@@ -107,6 +108,9 @@ pub fn populate_windfall(w: &mut World) {
             let mut body = Downwood::default();
             let joint = treeparts::cut_at(&pinewood, j as i32, 0.);
             if !treeparts::split(&mut pinewood, joint, &mut body.shape) { continue; }
+            // It fell long before anyone was here to see.
+            pinewood.scars.clear();
+            body.shape.scars.clear();
             let Some(spray) = Spray::describe(&body.shape) else { continue };
             for _ in 0..220 {
                 let parent = site.pick(w.forest.trees.len() as i32);

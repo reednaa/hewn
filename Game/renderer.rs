@@ -35,9 +35,9 @@ pub struct Uniforms {
     pub eye: V4, pub right: V4, pub top: V4, pub axis: V4,
     pub sun: V4, pub screen: V4, pub light_x: V4, pub light_y: V4,
     pub lights: [V3; 6],
-    pub observer: V4, pub paint: V4, pub quality: V4, pub hydro: V4, pub basin: V4,
+    pub observer: V4, pub paint: V4, pub quality: V4, pub hydro: V4, pub basin: V4, pub state: V4,
 }
-const _: () = assert!(size_of::<Uniforms>() == 304 && align_of::<Uniforms>() == 16);
+const _: () = assert!(size_of::<Uniforms>() == 320 && align_of::<Uniforms>() == 16);
 const _: () = assert!(offset_of!(Uniforms, sun) == 64 && offset_of!(Uniforms, screen) == 80 && offset_of!(Uniforms, lights) == 128);
 const _: () = assert!(offset_of!(Uniforms, observer) == 224 && offset_of!(Uniforms, quality) == 256 && offset_of!(Uniforms, basin) == 288);
 
@@ -45,7 +45,14 @@ const _: () = assert!(offset_of!(Uniforms, observer) == 224 && offset_of!(Unifor
 /// Split at fixed span boundaries, not vertex offsets. Unchanged stretches
 /// keep their GPU storage, bounds and draw order even when the prefix shrinks.
 #[derive(Default)]
-pub struct TreeBuffers { pub blocks: Vec<Geometry>, pub first_span: usize, pub count: i32, pub revision: i32 }
+pub struct TreeBuffers {
+    pub blocks: Vec<Geometry>, pub first_span: usize, pub count: i32, pub revision: i32,
+    /// Where the leaves of each tree of a block begin. Its wood comes first.
+    crowns: Vec<Vec<i32>>,
+}
+/// The part of a tree which one pipeline draws. Shadows need all of it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tissue { All, Wood, Leaves }
 impl TreeBuffers {
     pub const SPANS_PER_BLOCK: usize = 12;
     pub fn sync(&mut self, device: &DeviceRef, forest: &Forest, rooted: bool) -> Res {
@@ -53,10 +60,21 @@ impl TreeBuffers {
         let end = if rooted { forest.root_spans as usize } else { forest.spans.len() };
         let spans = &forest.spans[self.first_span..end];
         self.blocks.resize_with(spans.len().div_ceil(Self::SPANS_PER_BLOCK), Geometry::default);
+        self.crowns.resize_with(self.blocks.len(), Vec::new);
         self.count = 0;
-        for (block, spans) in self.blocks.iter_mut().zip(spans.chunks(Self::SPANS_PER_BLOCK)) {
+        let (mut sorted, mut crowns) = (Vec::new(), Vec::new());
+        for ((block, spans), old_crowns) in self.blocks.iter_mut().zip(spans.chunks(Self::SPANS_PER_BLOCK)).zip(&mut self.crowns) {
             let start = spans[0].first;
-            let src = &forest.standing.v[start as usize..spans[spans.len() - 1].end as usize];
+            sorted.clear();
+            crowns.clear();
+            for span in spans {
+                let tree = &forest.standing.v[span.first as usize..span.end as usize];
+                let leafy = |t: &&[Vertex]| t[0].attrs & 255 == LEAF && t[0].normal >> 24 & 127 != 0;
+                for t in tree.chunks_exact(3).filter(|t| !leafy(t)) { sorted.extend_from_slice(t); }
+                crowns.push(sorted.len() as i32);
+                for t in tree.chunks_exact(3).filter(leafy) { sorted.extend_from_slice(t); }
+            }
+            let src = &sorted[..];
             self.count += src.len() as i32;
             let ranges = &block.batches.groups;
             // Compare even equal-length blocks. A crack can move vertices
@@ -70,6 +88,7 @@ impl TreeBuffers {
                 });
             if same { continue; }
             block.allocate(device, src.len())?.copy_from_slice(src);
+            old_crowns.clone_from(&crowns);
             block.batches.groups.clear();
             block.batches.groups.extend(spans.iter().map(|span| {
                 let mut bounds = Bounds::default();
@@ -88,8 +107,26 @@ impl TreeBuffers {
             }
         }
     }
-    pub fn draw(&self, e: &EncoderRef, view: Option<&Frustum>, dynamic: bool) {
-        for block in &self.blocks { block.draw_with(e, view, dynamic); }
+    pub fn draw(&self, e: &EncoderRef, view: Option<&Frustum>, dynamic: bool, tissue: Tissue) {
+        for (block, crowns) in self.blocks.iter().zip(&self.crowns) {
+            if block.count == 0 { continue; }
+            e.vertex_buffer(block.vertices.as_ref(), 0, 0);
+            let (mut start, mut end) = (0, 0);
+            for (range, &crown) in block.batches.groups.iter().zip(crowns) {
+                if view.is_some_and(|v| !v.sees(&range.bounds)) || (dynamic && block.bent.iter().any(|b| b.0 == range.start)) { continue; }
+                let (lo, hi) = match tissue {
+                    Tissue::All => (range.start, range.start + range.count),
+                    Tissue::Wood => (range.start, crown),
+                    Tissue::Leaves => (crown, range.start + range.count),
+                };
+                if lo != end {
+                    if start < end { e.triangles(start as usize, (end - start) as usize); }
+                    start = lo;
+                }
+                end = hi;
+            }
+            if start < end { e.triangles(start as usize, (end - start) as usize); }
+        }
     }
 }
 
@@ -134,14 +171,14 @@ const DEPTH: MTLPixelFormat = MTLPixelFormat::Depth32Float;
 
 /// Pipelines that every configuration needs.
 struct Pipelines {
-    sky: Pipeline, surface: Pipeline, marker: Pipeline, ground: Pipeline, meadow: Pipeline, meadow_light: Pipeline,
+    sky: Pipeline, surface: Pipeline, pierced: Pipeline, marker: Pipeline, ground: Pipeline, meadow: Pipeline, meadow_light: Pipeline,
     channel: Pipeline, shadow: Pipeline, local: Pipeline, direct: Pipeline,
     terrain_depth: Option<Pipeline>,
     bright: Kernel,
     water: Option<Kernel>,
     /// Those below belong to an anti-aliasing mode and are built on first use.
     composite: Option<Pipeline>, spatial: Option<Pipeline>, temporal: Option<Pipeline>,
-    ms_terrain_depth: Option<Pipeline>, ms_sky: Option<Pipeline>, ms_surface: Option<Pipeline>,
+    ms_terrain_depth: Option<Pipeline>, ms_sky: Option<Pipeline>, ms_surface: Option<Pipeline>, ms_pierced: Option<Pipeline>,
     ms_ground: Option<Pipeline>, ms_marker: Option<Pipeline>, ms_meadow: Option<Pipeline>,
 }
 
@@ -179,6 +216,7 @@ pub struct Renderer {
     ps: Pipelines,
     shadow: Texture,
     fine: Texture,
+    leaves: Texture,
     local_shadow: Texture,
     pub shadow_dirty: bool,
     pub fixed_dirty: bool,
@@ -188,6 +226,7 @@ pub struct Renderer {
     pub terrain: Geometry, pub objects: Geometry, pub anchored: Geometry, pub moving: Geometry, pub litter: Geometry,
     pub fragments: Geometry, pub pickups: Geometry, pub structures: Geometry, pub baskets: Geometry,
     pub forest: TreeBuffers,
+    pub wounds: Geometry,
     pub downwood: TreeBuffers,
     last_structure: i32,
     last_stone: i32,
@@ -263,6 +302,30 @@ fn transient(device: &DeviceRef, w: i32, h: i32, format: MTLPixelFormat, ms: boo
     device.newTextureWithDescriptor(&td).ok_or_else(|| Error::new("Could not allocate transient render target"))
 }
 
+/// The needles and leaves of a shoot, at every size. See `drawLeaves`.
+fn draw_leaves(device: &DeviceRef, shaders: &Library, queue: &Queue) -> Res<Texture> {
+    const SIDE: i32 = 512;
+    let td = texture_descriptor(SIDE, SIDE, MTLPixelFormat::RGBA8Unorm, true);
+    td.setTextureType(MTLTextureType::Type2DArray);
+    unsafe { td.setArrayLength(12); }
+    td.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite);
+    td.setStorageMode(MTLStorageMode::Private);
+    let sheet = device.newTextureWithDescriptor(&td).ok_or_else(|| Error::new("Leaf texture allocation failed"))?;
+    let draw = kernel(device, shaders, "drawLeaves").ok_or_else(|| Error::new("drawLeaves is missing"))?;
+    let cmd = queue.commandBuffer().ok_or_else(|| Error::new("Could not draw the leaves"))?;
+    let e = cmd.computeCommandEncoder().expect("compute encoder");
+    e.setComputePipelineState(&draw);
+    unsafe { e.setTexture_atIndex(Some(&sheet), 0); }
+    for level in 0..sheet.mipmapLevelCount() {
+        e.bytes(&(level as u32), 0);
+        let side = (SIDE as usize >> level).max(1);
+        e.dispatchThreads_threadsPerThreadgroup(size(side, side, 12), size(side.min(16), side.min(16), 1));
+    }
+    e.endEncoding();
+    cmd.commit();
+    Ok(sheet)
+}
+
 struct PipelineOptions { format: MTLPixelFormat, depth: bool, samples: usize, record: bool }
 const LIT: PipelineOptions = PipelineOptions { format: HDR, depth: true, samples: 1, record: false };
 const LIT_MS: PipelineOptions = PipelineOptions { samples: 4, ..LIT };
@@ -299,7 +362,7 @@ impl Renderer {
         };
         let queue = device.newCommandQueue().ok_or_else(|| Error::new("Could not create a Metal queue"))?;
         let mut code = shader_source("World.metal")?;
-        for part in ["Pigment", "Light", "Weather", "Meadow", "Debris", "Resolve", "Ink", "Human"] {
+        for part in ["Material", "Pigment", "Light", "Weather", "Meadow", "Debris", "Resolve", "Ink", "Human"] {
             let source = shader_source(&format!("{part}.metal"))?;
             code = code.replace(&format!("#include \"{part}.metal\""), &source);
         }
@@ -322,7 +385,8 @@ impl Renderer {
             meadow: make("meadow", Some("surface"), LIT)?,
             meadow_light: make("meadowLight", None, DEPTH_ONLY)?,
             sky: make("full", Some("sky"), LIT)?,
-            surface: make("geometry", Some("surface"), LIT)?,
+            surface: make("solid", Some("surface"), LIT)?,
+            pierced: make("pierced", Some("piercedSurface"), LIT)?,
             marker: make("geometry", Some("strikeMarker"), LIT)?,
             ground: make("ground", Some("groundSurface"), LIT)?,
             channel: make("waterLevel", None, DEPTH_ONLY)?,
@@ -332,7 +396,7 @@ impl Renderer {
             terrain_depth: if water.is_some() { Some(make("geometry", None, DEPTH_ONLY)?) } else { None },
             bright: device.newComputePipelineStateWithFunction_error(&bright).map_err(|e| describe(&e))?,
             water,
-            composite: None, spatial: None, temporal: None, ms_terrain_depth: None, ms_sky: None, ms_surface: None,
+            composite: None, spatial: None, temporal: None, ms_terrain_depth: None, ms_sky: None, ms_surface: None, ms_pierced: None,
             ms_ground: None, ms_marker: None, ms_meadow: None,
         };
         let humans = HumanDraw {
@@ -353,11 +417,12 @@ impl Renderer {
             shadow: texture(&device, 2304, 2304, DEPTH, false)?,
             fine: texture(&device, 2016, 2016, DEPTH, false)?,
             local_shadow: texture(&device, 512, 512, DEPTH, false)?,
+            leaves: draw_leaves(&device, &shaders, &queue)?,
             queue, shaders, ps, less,
             shadow_dirty: true, fixed_dirty: true, culling: true, last_sun: V3::ZERO,
             flowers:None, marker_count: 0, space: false, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
             litter: Geometry::default(), fragments: Geometry::default(), pickups: Geometry::default(), structures: Geometry::default(),
-            baskets: Geometry::default(), forest: TreeBuffers::default(), downwood: TreeBuffers::default(),
+            baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), downwood: TreeBuffers::default(),
             last_structure: -1, last_stone: -1, grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
             debris, active, stem_slot: Vec::new(), water: ReflectionWindow::default(), look: 1, inspect: 0,
             stems: None, retained: None, last_grass: -1, stem_count: 0,
@@ -510,7 +575,7 @@ impl Renderer {
         // Each triangle has one material and one anchor ID.
         let flowers = &w.meadow.flowers;
         self.objects.group(Some(&mut self.anchored), &self.device, &w.props, |v| {
-            let anchor = v.attrs >> 16;
+            let anchor = v.anchor();
             if anchor == 0 { 0 } else if flowers.stem(anchor) >= 0 { -1 } else { 1 }
         })?;
         self.last_stone = w.stone_damage.revision;
@@ -628,6 +693,7 @@ impl Renderer {
         };
         refresh(&mut self.pickups, &w.survival.mesh, w.survival.revision, w.terrain.is_some())?;
         refresh(&mut self.baskets, &w.storage.mesh, w.storage.revision, false)?;
+        refresh(&mut self.wounds, &w.forest.wounds, w.forest.revision, false)?;
         refresh(&mut self.structures, &w.housing.solids, w.housing.revision, false)?;
         if self.forest.revision != w.forest.root_revision {
             self.forest.sync(device, &w.forest, true)?;
@@ -671,8 +737,9 @@ impl Renderer {
             let opaque = pass == Pass::Opaque;
             self.terrain.draw(e, view);
             self.objects.draw(e, view);
-            self.forest.draw(e, view, opaque);
-            self.downwood.draw(e, view, opaque);
+            let tissue = if opaque { Tissue::Wood } else { Tissue::All };
+            self.forest.draw(e, view, opaque, tissue);
+            self.downwood.draw(e, view, opaque, tissue);
             self.pickups.draw(e, view);
             self.structures.draw(e, None);
             self.baskets.draw(e, None);
@@ -756,7 +823,8 @@ impl Renderer {
             if ps.water.is_some() { ensure(&mut ps.ms_terrain_depth, "geometry", None, DEPTH_ONLY_MS)?; }
             ensure(&mut ps.ms_sky, "full", Some("sky"), LIT_MS)?;
             ensure(&mut self.humans.ms_surface, "humanBounds", Some("humanPixel"), LIT_MS)?;
-            ensure(&mut ps.ms_surface, "geometry", Some("surface"), LIT_MS)?;
+            ensure(&mut ps.ms_surface, "solid", Some("surface"), LIT_MS)?;
+            ensure(&mut ps.ms_pierced, "pierced", Some("piercedSurface"), LIT_MS)?;
             ensure(&mut ps.ms_marker, "geometry", Some("strikeMarker"), LIT_MS)?;
             ensure(&mut ps.ms_ground, "ground", Some("groundSurface"), LIT_MS)?;
             ensure(&mut ps.ms_meadow, "meadow", Some("surface"), LIT_MS)?;
@@ -877,6 +945,8 @@ impl Renderer {
             // Below zero there is neither a landscape nor air outside.
             paint: v4(self.look as f32, self.inspect as f32, w.meadow.clock, if w.room.is_some() { -1. } else { w.study as i32 as f32 }),
             quality: v4(self.frame.aa as f32, self.sequence as f32, 0., 0.),
+            // Steps of `Scar::STEP`, as packed in a wound.
+            state: v4((w.age / Scar::STEP & 16383) as f32, 0., 0., 0.),
             ..Uniforms::default()
         }
     }
@@ -949,6 +1019,7 @@ impl Renderer {
         } else { Frustum::new(u.eye.xyz(), u.axis.xyz(), right, top) };
         self.scene_draw(&e, Pass::Opaque, ms, self.culling.then_some(&view), mirror);
         self.humans.draw(&e, ms, false);
+        self.draw_pierced(&e, ms, self.culling.then_some(&view), mirror);
         if !mirror && self.marker_count > 0 {
             e.setRenderPipelineState(if ms { self.ps.ms_marker.as_ref().unwrap() } else { &self.ps.marker });
             e.vertex_buffer(self.moving.vertices.as_ref(), 0, 0);
@@ -958,6 +1029,29 @@ impl Renderer {
         e.setRenderPipelineState(if ms { self.ps.ms_sky.as_ref().expect("multisampled sky") } else { &self.ps.sky });
         e.triangles(0, 3);
         e.endEncoding();
+    }
+    /// Leaves and wounds, over everything they can be seen against.
+    fn draw_pierced(&self, e: &EncoderRef, ms: bool, view: Option<&Frustum>, mirror: bool) {
+        e.setRenderPipelineState(if ms { self.ps.ms_pierced.as_ref().expect("multisampled leaves") } else { &self.ps.pierced });
+        e.vertex_buffer(self.supports.as_ref(), 0, 2);
+        e.fragment_texture(Some(&self.leaves), 7);
+        let mut streams = vec![(&self.active, &self.moving)];
+        if !self.space {
+            self.forest.draw(e, view, true, Tissue::Leaves);
+            self.downwood.draw(e, view, true, Tissue::Leaves);
+            self.wounds.draw(e, None);
+            self.pickups.draw(e, view);
+            self.structures.draw(e, None);
+            self.baskets.draw(e, None);
+            self.litter.draw(e, None);
+            streams.push((&self.debris, &self.fragments));
+        }
+        for (culled, g) in streams {
+            match &g.vertices {
+                Some(v) if culled.groups != 0 => culled.draw(e, v, mirror as u32),
+                _ => g.draw(e, None),
+            }
+        }
     }
     /// Synchronous encoding for headless captures and validation.
     pub fn render(&mut self, w: &World, eye: Eye, time: f32, dst: &TextureRef, ui: Option<&Interface>) -> Res<Commands> {

@@ -34,7 +34,7 @@ impl Default for Options {
         Options {
             display: DisplaySettings::default(), explicit_size: false, explicit_aa: false, explicit_zoom: false, explicit_scale: false,
             width: 1280, height: 720, scene: 0, style: BedStyle::Voronoi as i32, frames: 0, fps: 30, benchmark: 0, live_test: 0,
-            start: 0., end: 1., look: 3, inspect: 0, island: 1, aa: AA_ULTRA,
+            start: 0., end: 1., look: 2, inspect: 0, island: 1, aa: AA_ULTRA,
             looping: false, study: false, cull: true, hud: false, tools: false, generated: false, explicit_world: false, world_seed: 0,
             sun: V3::ZERO, output: String::new(), raw: String::new(), shot: "walk".into(), report: String::new(), resume: String::new(),
             save: String::new(), save_root: "Saves".into(), previous_recipe_root: PathBuf::new(),
@@ -162,6 +162,8 @@ pub struct Session {
 }
 
 impl Session {
+    /// Folders of earlier versions this build can still open, newest first.
+    const EARLIER: [&'static str; 5] = ["v23", "v22", "v19", "v18", "v17"];
     fn save_directory(&self) -> PathBuf { self.options.save_root.join(format!("v{}", archive::VERSION)) }
     pub fn worlds(&self) -> PathBuf { self.save_directory().join("Worlds") }
     pub fn new_file(&self, seed: u64) -> PathBuf {
@@ -173,8 +175,10 @@ impl Session {
         let saved = |p: &PathBuf| p.is_file() && p.extension().is_some_and(|e| e == "hewn")
             && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("valley-"));
         // A valley last played before the format changed opens as an import.
-        [self.worlds(), self.options.save_root.join("v22/Worlds")].iter().flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten())
-            .map(|e| e.path()).filter(saved).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()).ok_or_else(|| Error::new("No saved valley yet"))
+        let newest = |folder: PathBuf| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(saved)
+            .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
+        newest(self.worlds()).or_else(|| Self::EARLIER.iter().find_map(|v| newest(self.options.save_root.join(v).join("Worlds"))))
+            .ok_or_else(|| Error::new("No saved valley yet"))
     }
     pub fn library_path(&self) -> PathBuf { self.options.save_root.join("Library.hewnrecipes") }
     pub fn save_library(&mut self, next: work::Book) -> Res {
@@ -278,6 +282,7 @@ impl Session {
         let (mut scene, mut seed) = (scene, options.world_seed);
         let data = data.filter(|d| !d.is_empty());
         if let Some(found) = data.and_then(|d| archive::world_seed(d)) { scene = 3; seed = found; }
+        if let Some((_, revision)) = data.and_then(|d| archive::vintage(d)) { next.revision = revision; }
         if scene == 3 {
             if start != 0 { fail!("Open a valley in survival"); }
             next.generate(seed);
@@ -400,7 +405,7 @@ impl Session {
         let snapshot = archive::capture(&mut self.world, self.player, self.time)?;
         let previous = if from == 3 { &snapshot } else { &self.slots.groups[0].scenes[3] };
         if !previous.is_empty() && !old.1.as_os_str().is_empty() && path.as_ref() != Some(&old.1) { archive::store(&old.1, previous)?; }
-        let import=bytes.as_ref().is_some_and(|b|b.get(20..24)!=Some(&archive::VERSION.to_le_bytes()));
+        let import=bytes.as_ref().is_some_and(|b|archive::vintage(b).is_none_or(|v|v.0!=archive::VERSION));
         self.valley_file = path.filter(|_|!import).unwrap_or_else(|| self.new_file(seed));
         self.options.world_seed = seed;
         if let Err(e) = self.load(3, bytes.as_ref(), 0, 0) {
@@ -431,9 +436,9 @@ impl Session {
     fn reload(&mut self) -> Res {
         let mut path=self.file();
         if !path.exists() && self.world.terrain.is_none() {
-            // Version 22 had the same practice modes. Older ones only import survival.
-            let survival = self.ui.survival && self.slots.mode == 0;
-            for directory in if survival { &["v22","v19","v18","v17"][..] } else { &["v22"][..] } {
+            // Practice modes began with version 22. Older files only import survival.
+            let survival = self.ui.survival && self.slots.mode==0;
+            for directory in &Self::EARLIER[..if survival { 5 } else { 2 }] {
                 let old=self.options.save_root.join(directory).join(path.file_name().unwrap());
                 if old.is_file(){path=old;break}
             }

@@ -86,11 +86,11 @@ impl FoliageContact {
                     let mut normal = shaping::normal(v);
                     if denom > 0.0001 { normal += cross(twist, normal) + cross(twist, cross(twist, normal)) / denom; }
                     else { normal = -normal; }
-                    packed = (v.normal, Some(Vertex::encode(frame.direction(unit(normal)))));
+                    packed = (v.normal, Some((v.normal & 0xff000000) | Vertex::encode(frame.direction(unit(normal)))));
                 }
                 let q = frame.point(p);
                 // Wind is already resolved in material space.
-                let attrs = if rendering { v.attrs & !0xff00 } else { v.attrs };
+                let attrs = if rendering && !v.grained() { v.attrs & !0xff00 } else { v.attrs };
                 out.v.push(Vertex { x: q.x, y: q.y, z: q.z, normal: packed.1.unwrap(), attrs, ..*v });
             }
         }

@@ -41,8 +41,8 @@ impl Rig {
 fn forked(radius: f32) -> Mesh {
     let mut m = Mesh::default();
     treeparts::record(&mut m, 0x855315);
-    treeparts::rod(&mut m, -1, TreeRole::Trunk, -Z * 0.68, Z * 0.68, 0.12, 0.12, 10, 0x725031);
-    treeparts::rod(&mut m, 0, TreeRole::Branch, V3::ZERO, X * 0.85 - Y * 0.48, radius, radius, 8, 0x78502e);
+    treeparts::rod(&mut m, -1, TreeRole::Trunk, -Z * 0.68, Z * 0.68, 0.12, 0.12, 10, 0x725031, treeparts::Species::Pine);
+    treeparts::rod(&mut m, 0, TreeRole::Branch, V3::ZERO, X * 0.85 - Y * 0.48, radius, radius, 8, 0x78502e, treeparts::Species::Pine);
     m
 }
 fn refit_limits() {
@@ -123,7 +123,7 @@ fn through_fork() {
     let mut m = forked(0.019);
     let root = m.limbs[1].b;
     let tip = root + X * 0.28 + Z * 0.24;
-    treeparts::rod(&mut m, 1, TreeRole::Extension, root, tip, 0.013, 0.01, 7, 0x78502e);
+    treeparts::rod(&mut m, 1, TreeRole::Extension, root, tip, 0.013, 0.01, 7, 0x78502e, treeparts::Species::Pine);
     let mut modes = BranchStrain::default();
     assert!(modes.fit(&m));
     assert!(modes.bends.len() == 2 && modes.bends[1].parent == 0);
@@ -168,7 +168,7 @@ fn log(id: u64, axis: V3, radius: f32, h: f32) -> Downwood {
     let mut body = Downwood { id, ..Default::default() };
     body.pose.origin = Y * h;
     treeparts::record(&mut body.shape, id);
-    treeparts::rod(&mut body.shape, -1, TreeRole::Trunk, -axis, axis, radius, radius, 12, 0x725031);
+    treeparts::rod(&mut body.shape, -1, TreeRole::Trunk, -axis, axis, radius, radius, 12, 0x725031, treeparts::Species::Pine);
     assert!(body.wake());
     body
 }
@@ -263,7 +263,7 @@ fn rooted() {
     let mut w = Rig::default();
     let mut tree = Tree { height: 3., radius: 0.17, ..Default::default() };
     treeparts::record(&mut tree.shape, 104);
-    treeparts::rod(&mut tree.shape, -1, TreeRole::Trunk, V3::ZERO, Y * 3., 0.17, 0.13, 9, 0x735334);
+    treeparts::rod(&mut tree.shape, -1, TreeRole::Trunk, V3::ZERO, Y * 3., 0.17, 0.13, 9, 0x735334, treeparts::Species::Pine);
     w.forest.trees.push(tree);
     let mut moving = log(105, Z * 0.42, 0.03, 1.4);
     moving.pose.origin.x = -1.;

@@ -54,7 +54,7 @@ impl ContactIndex {
     #[inline(always)] fn shift(&self, anchor: u32) -> f32 {
         if anchor != 0 { self.shifts.get(anchor as usize - 1).copied().unwrap_or(0.) } else { 0. }
     }
-    #[inline] pub fn offset(&self, a: &Vertex) -> f32 { self.shift(a.attrs >> 16) }
+    #[inline] pub fn offset(&self, a: &Vertex) -> f32 { self.shift(a.anchor()) }
     #[inline(always)] fn beyond(lo: V3, hi: V3) -> bool {
         let edge = (Self::N / 2) as f32;
         lo.x > edge || hi.x < -edge || lo.z > edge || hi.z < -edge
@@ -78,7 +78,7 @@ impl ContactIndex {
         for (i, t) in m.v.get(start..).unwrap_or(&[]).chunks_exact(3).enumerate() {
             let material = t[0].attrs & 255;
             if material != TIMBER && material != STONE && material != HANDLE && material != PLASTER { continue; }
-            if t[0].attrs >> 16 != 0 && !(include_anchored_stone && material == STONE) { continue; }
+            if t[0].anchor() != 0 && !(include_anchored_stone && material == STONE) { continue; }
             let (a, b, c) = (t[0].pos(), t[1].pos(), t[2].pos());
             let (lo, hi) = (vmin(a, vmin(b, c)), vmax(a, vmax(b, c)));
             if Self::beyond(lo, hi) { continue; }
@@ -102,10 +102,10 @@ impl ContactIndex {
             for run in b[groups.len() * Self::RUN..].chunks(Self::RUN) {
                 let head = &m.v[run[0] as usize];
                 let p = head.pos();
-                let mut cuboid = ContactBounds { low: p, high: p, anchor: head.attrs >> 16 };
+                let mut cuboid = ContactBounds { low: p, high: p, anchor: head.anchor() };
                 for &k in run {
                     let v = &m.v[k as usize..k as usize + 3];
-                    if v[0].attrs >> 16 != cuboid.anchor { cuboid.anchor = u32::MAX; }
+                    if v[0].anchor() != cuboid.anchor { cuboid.anchor = u32::MAX; }
                     for v in v {
                         cuboid.low = vmin(cuboid.low, v.pos());
                         cuboid.high = vmax(cuboid.high, v.pos());

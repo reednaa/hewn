@@ -19,7 +19,7 @@ fn impact(rock: bool, hard: bool) {
     }
     let mut body = Downwood { id: 0xa313, ..Default::default() };
     treeparts::record(&mut body.shape, 0x855315);
-    treeparts::rod(&mut body.shape, -1, TreeRole::Trunk, -X * 0.62, X * 0.62, 0.139, 0.118, 10, 0x725031);
+    treeparts::rod(&mut body.shape, -1, TreeRole::Trunk, -X * 0.62, X * 0.62, 0.139, 0.118, 10, 0x725031, treeparts::Species::Pine);
     body.pose.origin = up(center.xz(), top + 0.139 + if hard { 1.35 } else { 0.0001 });
     assert!(body.wake());
     if !hard { body.pose.origin.y += 0.0001 - body.motion.clearance(w, &body.pose); }

@@ -195,7 +195,7 @@ fn boards(section: &ArtifactRef, cords: &Stock, form: Form, waste: &mut Stock) -
         let start = out.shape.v.len();
         shaping::rigid(&mut out.shape, &board.shape, &shaping::along(X * x, Y));
         for v in &mut out.shape.v[start..] {
-            v.albedo = shade(v.albedo, tint);
+            v.tint(shade(v.albedo, tint));
         }
         // Narrow dark arrises mark the seams without opening a gap.
         for face in [-1., 1.] {

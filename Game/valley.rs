@@ -1,3 +1,5 @@
+use crate::boulders::{rock, Rock, RIVER, WEATHERED};
+use crate::growth::plant;
 pub use crate::world_generator::*;
 use crate::error::{fail, Res};
 use crate::hauling::Surroundings;
@@ -99,6 +101,7 @@ fn clear(trunks: &[Support], p: V2, margin: f32) -> bool { trunks.iter().all(|t|
 pub fn valley(w: &mut World) -> Res {
     let Some(terrain) = w.base.terrain.clone() else { fail!("The valley has no terrain") };
     let g = &*terrain;
+    let revision = w.base.revision;
     w.bed.open(terrain.clone());
     w.meadow.expand();
     w.housing.expanded = true;
@@ -146,29 +149,38 @@ pub fn valley(w: &mut World) -> Res {
     })?;
     work_each(&mut w.forest.trees[first_tree..], |i, tree| {
         let (mut r, broad, tint, detail) = crowns[i];
-        let grow = if broad { maple } else { pine };
-        grow(&mut tree.shape, &mut r, tree.base, tree.height, tint, detail);
+        // Firs take over from pines on the high slopes.
+        let species = if broad { treeparts::Species::Maple } else if revision != WorldSpec::FACETED && tree.base.y > 13.5 { treeparts::Species::Fir } else { treeparts::Species::Pine };
+        plant(&mut tree.shape, revision, species, &mut r, tree.base, tree.height, tint, detail);
     });
     let stones = w.props.v.len();
-    scatter(g, 65, 3, |Site { mut r, p, h, .. }| {
+    scatter(g, 65, 3, |Site { mut r, p, h, dry, .. }| {
         if !r.chance(0.12 + 0.5 * smooth(0.53, 1., g.stratum(p, h))) { return Ok(()); }
         let size = r.range(0.18, 0.8) * if h > 10. { 2.9 } else { 1. };
         if !clear(&w.trunks, p, size) { return Ok(()); }
         let base = up(p, h - 0.28 * size);
         let c = mix_color(0x6d7173, 0xf2d8ad, r.f());
+        // The bedrock changes over hundreds of metres. Beds high in the
+        // section are harder than those by the river.
+        let kind = match (g.region, g.field(p * 0.011, 131) + 0.012 * h) {
+            (Region::Highlands | Region::Overlook, f) if f > 0.42 => Rock::Slate,
+            (Region::Estuary | Region::Islands, f) if f > 0.47 => Rock::Chalk,
+            (_, f) if f > 0.5 => Rock::Sandstone,
+            _ => Rock::Granite,
+        };
         for _ in 0..1 + r.pick(4) {
             let a = size * r.range(0.54, 1.09);
             let q = base + up(r.disk() * size * 0.68, 0.);
             let first = w.props.v.len();
             let radius = v3(a, a * r.range(0.55, 1.59), a * 0.84);
             let tint = shade(c, r.range(0.83, 1.08));
-            w.props.stone(&mut r, q, radius, tint);
+            rock(&mut w.props, revision, kind, if dry < 1.5 { RIVER } else { WEATHERED }, &mut r, q, radius, tint);
             w.place_anchor(first, q.xz())?;
         }
         Ok(())
     })?;
     let mut rocks: Vec<_> = w.props.v[stones..].chunks_mut(2048).collect();
-    work_each(&mut rocks, |_, block| World::tint_stones(block, |p| w.bed.ground(p)));
+    if revision == WorldSpec::FACETED { work_each(&mut rocks, |_, block| World::tint_stones(block, |p| w.bed.ground(p))); }
     w.forest.rebuild(false);
     w.index_rocks();
     let surroundings = Surroundings::new(w);
@@ -194,7 +206,7 @@ pub fn valley(w: &mut World) -> Res {
             if ore && stratum > 0.87 {
                 let rich = std::sync::Arc::make_mut(&mut a);
                 rich.matter.ore = (rich.milligrams() as f64 * (0.45 + 0.28 * r.f() as f64)).round() as i64;
-                for v in &mut rich.shape.v { v.albedo = mix_color(v.albedo, 0xb1562b, 0.59); }
+                for v in &mut rich.shape.v { v.tint(mix_color(v.albedo, 0xb1562b, 0.59)); }
             }
             node.objects.push(a);
         }
@@ -209,8 +221,18 @@ pub fn valley(w: &mut World) -> Res {
         let mut shape = Mesh::default();
         treeparts::record(&mut shape, id);
         let height = r.range(2.6, 4.3);
-        pine(&mut shape, &mut r, -Y * (height * 0.5), height, 0x526743, 1);
+        plant(&mut shape, revision, treeparts::Species::Pine, &mut r, -Y * (height * 0.5), height, 0x526743, 1);
         let mut pose = shaping::along_ref(up(p, h), direction, Y);
+        let laid = revision > WorldSpec::FACETED;
+        if laid {
+            // Lie along the slope rather than across it.
+            let end = direction * (height * 0.5);
+            let (a, b) = (p - end.xz(), p + end.xz());
+            if !WorldSpec::inside(a, 0.) || !WorldSpec::inside(b, 0.) { return Ok(()); }
+            let (a, b) = (up(a, w.ground(a.x, a.y)), up(b, w.ground(b.x, b.y)));
+            pose = lay(w, &shape, a, b);
+            crush(w, &mut shape, &pose);
+        }
         let mut lift = f32::NEG_INFINITY;
         for v in &shape.v {
             let q = pose.point(v.pos());
@@ -223,9 +245,16 @@ pub fn valley(w: &mut World) -> Res {
         pose.origin.y += lift;
         let mut body = Downwood { id, grams: Downwood::weigh(&shape), shape, pose, ..Default::default() };
         body.resting = !body.wake();
+        if laid {
+            for _ in 0..4 { Forest::settle_leaves(w, &mut body, 1. / 120., true); }
+            // Both halves of the stem have found ground, so it has long been at rest.
+            let gap = under(w, &body.shape, &body.pose);
+            body.resting = gap.iter().all(|g| g.0 < 0.03);
+        }
         w.forest.wood.push(body);
         Ok(())
     })?;
+    w.forest.now = w.age;
     if !w.forest.wood.is_empty() { w.forest.rebuild(false); }
     w.survival.remember();
     Survival::restore_world(w);
@@ -259,4 +288,51 @@ pub fn valley(w: &mut World) -> Res {
     WaterSystem::barriers(w);
     w.spawn = SpawnResolver::find(w)?;
     Ok(())
+}
+/// The space under the bark of each half of a stem, and how far along it is.
+fn under(w: &World, shape: &Mesh, pose: &shaping::Frame) -> [(f32, f32); 2] {
+    let mut gap = [(f32::INFINITY, 0.); 2];
+    for l in shape.limbs.iter().filter(|l| l.role == TreeRole::Trunk) {
+        for v in &shape.v[l.first as usize..(l.first + l.count) as usize] {
+            let q = pose.point(v.pos());
+            let space = q.y - w.ground(q.x, q.z);
+            let half = &mut gap[(v.y > 0.) as usize];
+            if space < half.0 { *half = (space, v.y); }
+        }
+    }
+    gap
+}
+/// Lay a stem along the slope with both halves of its bark on the ground.
+fn lay(w: &World, shape: &Mesh, mut a: V3, mut b: V3) -> shaping::Frame {
+    let along = |a: V3, b: V3| shaping::along_ref((a + b) * 0.5, b - a, Y);
+    for _ in 0..5 {
+        let [(g0, y0), (g1, y1)] = under(w, shape, &along(a, b));
+        let half = length(b - a) * 0.5;
+        let (low, tilt) = if y1 - y0 > 0.3 { (g0, (g1 - g0) / (y1 - y0)) } else { (min(g0, g1), 0.) };
+        a.y -= low + tilt * (-half - y0);
+        b.y -= low + tilt * (half - y0);
+    }
+    along(a, b)
+}
+/// The boughs and roots under a stem broke off when it came down, long ago.
+fn crush(w: &World, shape: &mut Mesh, pose: &shaping::Frame) {
+    for j in (1..shape.limbs.len()).rev() {
+        // Each cut also takes the limbs beyond it off the stem.
+        let Some(&l) = shape.limbs.get(j) else { continue };
+        if !matches!(l.role, TreeRole::Branch | TreeRole::Root) || shape.limbs[l.parent as usize].role != TreeRole::Trunk { continue; }
+        let mut beyond = vec![false; shape.limbs.len()];
+        let mut below = false;
+        for (i, m) in shape.limbs.iter().enumerate().skip(j) {
+            beyond[i] = i == j || (m.parent >= 0 && beyond[m.parent as usize]);
+            if !beyond[i] || m.role == TreeRole::Foliage { continue; }
+            below |= shape.v[m.first as usize..(m.first + m.count) as usize].iter().any(|v| {
+                let q = pose.point(v.pos());
+                q.y < w.ground(q.x, q.z)
+            });
+        }
+        if !below { continue; }
+        let cut = treeparts::cut_at(shape, j as i32, 0.);
+        treeparts::split(shape, cut, &mut Mesh::default());
+    }
+    for s in &mut shape.scars { (s.torn, s.born, s.died) = (true, 1, 1); }
 }

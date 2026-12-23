@@ -133,7 +133,7 @@ impl Wildlife {
         // One candidate per patch, selected from anchored flower triangles.
         for t in w.props.v.chunks_exact(3) {
             let a = &t[0];
-            let anchor = a.attrs >> 16;
+            let anchor = a.anchor();
             let mut cell = anchor as i32 - 1;
             if cell >= 0 { cell = w.anchor_cells.get(cell as usize).copied().unwrap_or(-1); }
             let kind = a.attrs & 255;

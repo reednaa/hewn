@@ -264,7 +264,7 @@ impl Survival {
             for stone in &mut node.objects {
                 let rich = Arc::make_mut(stone);
                 rich.matter.ore = (rich.milligrams() as f64 * (0.45 + 0.28 * random2(rich.seed as i32, 2, 1) as f64)).round() as _;
-                for v in &mut rich.shape.v { v.albedo = mix_color(v.albedo, 0xcb5627, 0.65 + 0.31 * (121. * v.y + 44. * v.x).sin()); }
+                for v in &mut rich.shape.v { v.tint(mix_color(v.albedo, 0xcb5627, 0.65 + 0.31 * (121. * v.y + 44. * v.x).sin())); }
             }
         }
         self.restore(world);

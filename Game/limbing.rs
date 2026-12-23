@@ -193,6 +193,9 @@ pub struct Limbing {
     misses: usize,
     waiting: f32,
     closest: f32,
+    /// Seconds left of a side step, and whether this branch already had one.
+    aside: f32,
+    stepped: bool,
 }
 impl Limbing {
     pub fn pending(&self) -> bool {
@@ -277,6 +280,8 @@ impl Limbing {
             misses: 0,
             waiting: 0.,
             closest: f32::INFINITY,
+            aside: 0.,
+            stepped: false,
         });
         true
     }
@@ -398,10 +403,20 @@ impl Limbing {
         let delta = c.p.xz() - eye.p.xz();
         let distance = length(delta);
         let stance = Self::reach(c.p - eye.p) - 0.06;
+        if self.aside > 0. {
+            let v = v2(-delta.y, delta.x) * (0.84 / max(0.05, distance));
+            return v2(dot(v, eye.right().xz()), dot(v, cross(Y, eye.right()).xz()));
+        }
         if self.trial.is_some() || self.chop.is_some() || distance <= stance {
             return V2::ZERO;
         }
-        let v = delta * (min(0.84, (distance - stance) * 4.) / distance);
+        let mut v = delta * (min(0.84, (distance - stance) * 4.) / distance);
+        // Boughs of the same whorl can bar the straight way. Walk round them,
+        // first to one side and then further back to the other.
+        if self.waiting > 1.1 {
+            let (s, c) = if self.waiting < 2.2 { 1.25f32 } else { -1.25 }.sin_cos();
+            v = v2(v.x * c - v.y * s, v.x * s + v.y * c);
+        }
         v2(dot(v, eye.right().xz()), dot(v, cross(Y, eye.right()).xz()))
     }
     fn reach(delta: V3) -> f32 {
@@ -414,6 +429,7 @@ impl Limbing {
         self.trial = None;
         self.attempts = 0;
         self.closest = f32::INFINITY;
+        (self.aside, self.stepped) = (0., false);
         self.misses = 0;
         self.waiting = 0.;
     }
@@ -449,6 +465,10 @@ impl Limbing {
             }
             return false;
         }
+        if self.aside > 0. {
+            self.aside -= dt;
+            return true;
+        }
         self.waiting += dt;
         let Some(timber) = self.timber(&w.forest) else {
             return false;
@@ -483,7 +503,7 @@ impl Limbing {
             self.closest = length(delta.xz());
             self.waiting = 0.;
         }
-        if self.waiting > 3.5 || delta.y > 0.55 || c.p.y + c.r < w.floor(c.p.xz()) - 0.02 {
+        if self.waiting > 5. || delta.y > 0.55 || c.p.y + c.r < w.floor(c.p.xz()) - 0.02 {
             self.next(true);
             return true;
         }
@@ -523,7 +543,9 @@ impl Limbing {
         }
         if !self.on_target(w, &preview) {
             if self.misses >= MAX_MISSES {
-                self.next(true);
+                // Something stands in the way of every swing from here.
+                // Try once more from a step further round.
+                if self.stepped { self.next(true); } else { (self.aside, self.stepped, self.misses, self.waiting) = (0.8, true, 0, 0.); }
             }
             return true;
         }

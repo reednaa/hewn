@@ -248,6 +248,16 @@ impl Inventory {
         *self = next;
         true
     }
+    /// `exchange` for work done out of an open pack. The space is there, but
+    /// scattered, so everything else is laid out again around the new piece.
+    fn rearrange(&mut self, inputs: &[ArtifactRef], results: &[ArtifactRef]) -> bool {
+        let mut next = self.clone();
+        if stock_milligrams(inputs) != stock_milligrams(results) || !inputs.iter().all(|a| next.take_id(a.id).is_some_and(|old| Arc::ptr_eq(&old, a))) { return false; }
+        if results.iter().any(|a| next.external.as_ref().is_some_and(|e| overlaps(a, e))) { return false; }
+        if !append_stock(&mut next.carried, results) || !Self::fits(&next.carried) || !next.pockets.packing.repack(&next.carried) { return false; }
+        *self = next;
+        true
+    }
     pub fn can_craft(&self, item: Item) -> bool { self.reason(item, false).is_empty() }
     pub fn craft(&mut self, item: Item, manual: bool) -> bool {
         if !self.reason(item, manual).is_empty() { return false; }
@@ -262,7 +272,7 @@ impl Inventory {
             if !next.update_tool(&original, &hammer) { return false; }
             products
         } else { fabricate(item, &inputs) };
-        if products.is_empty() || !next.exchange(&inputs, &products) { return false; }
+        if products.is_empty() || !(next.exchange(&inputs, &products) || next.rearrange(&inputs, &products)) { return false; }
         next.prefer(products[0].id);
         *self = next;
         true

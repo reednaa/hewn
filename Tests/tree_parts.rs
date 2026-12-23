@@ -91,9 +91,9 @@ fn branch() {
     tp::record(&mut tree, 41);
     let p = v3(1.4, 2.2, 3.4);
     let (elbow, q) = (p + X * 0.12 + Z * 0.56, p + Z * 1.12);
-    let trunk = tp::rod(&mut tree, -1, TreeRole::Trunk, p - Y, p + Y, 0.13, 0.09, 7, 0x654332);
-    let bough = tp::rod(&mut tree, trunk, TreeRole::Branch, p, elbow, 0.036, 0.026, 5, 0x927335);
-    let shoot = tp::rod(&mut tree, bough, TreeRole::Extension, elbow, q, 0.026, 0.012, 5, 0x957135);
+    let trunk = tp::rod(&mut tree, -1, TreeRole::Trunk, p - Y, p + Y, 0.13, 0.09, 7, 0x654332, tp::Species::Pine);
+    let bough = tp::rod(&mut tree, trunk, TreeRole::Branch, p, elbow, 0.036, 0.026, 5, 0x927335, tp::Species::Pine);
+    let shoot = tp::rod(&mut tree, bough, TreeRole::Extension, elbow, q, 0.026, 0.012, 5, 0x957135, tp::Species::Pine);
     let first = tree.v.len();
     tree.sprig(q, Y * 0.32, X * 0.13, Z, 0x338c25, wind(LEAF, 0.68));
     tp::foliage(&mut tree, shoot, q, first);
@@ -140,7 +140,7 @@ fn watertight(m: &Mesh) {
 fn repeated() {
     let mut m = Mesh::default();
     tp::record(&mut m, 1702);
-    tp::rod(&mut m, -1, TreeRole::Trunk, v3(9., 2., 3.), v3(10., 8., 4.), 0.21, 0.053, 7, 0x796643);
+    tp::rod(&mut m, -1, TreeRole::Trunk, v3(9., 2., 3.), v3(10., 8., 4.), 0.21, 0.053, 7, 0x796643, tp::Species::Pine);
     for i in 0..114 {
         let hit = tp::cut_at(&m, 0, 1. / (115 - i) as f32);
         let before = m.limbs[0];

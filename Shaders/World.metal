@@ -5,7 +5,7 @@ struct U {
     float4 eye, right, top, axis;
     float4 sun, screen, lightX, lightY;
     float3 lights[6];
-    float4 observer,paint,quality,hydro,basin;
+    float4 observer,paint,quality,hydro,basin,state;
 };
 struct Vertex {
     packed_float3 p;
@@ -25,7 +25,8 @@ struct Screen {
     float4 pos [[position]];
     float2 uv;
 };
-enum Material : uint {Earth,Stone,Timber,Leaf,Grass,Petal,Plaster,Metal,Water,Snow,Lamp,Highland,Bloom,Foliage,Wheel,Fallen,Falls,Steel,Handle,Loose};
+enum Material : uint {Earth,Stone,Timber,Leaf,Grass,Petal,Plaster,Metal,Water,Snow,Lamp,Highland,Bloom,Foliage,Wheel,Fallen,Falls,Steel,Handle,Loose,Wound=23};
+constant uint Grained=1u<<16,Anchored=1u<<17;
 constant float nearZ=.045,farZ=450.;
 constexpr sampler linearClamp(coord::normalized,address::clamp_to_edge,filter::linear);
 constexpr sampler nearestClamp(coord::normalized,address::clamp_to_edge,filter::nearest);
@@ -88,6 +89,7 @@ float3 lightPos(float3 p,constant U& u){
 }
 float3 anchored(Vertex a,device const float2* support){
     float3 p=a.p;
+    if(a.normal>>31)return p;
     uint index=a.attrs>>16;
     if(index){
         float2 change=support[index-1];
@@ -130,8 +132,7 @@ float visibility(float3 p,float3 normal,constant U& u,depth2d<float> shadow){
     }
     return mix(.25*vis,1.,smoothstep(.91,1.,edge));
 }
-vertex Hit geometry(uint vid [[vertex_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],device const float2* support [[buffer(2)]]){
-    Vertex a=v[vid];
+Hit placed(uint vid,Vertex a,constant U& u,device const float2* support){
     float3 p=anchored(a,support);
     float3 n=normalize(unpack(a.normal).zyx*2.-1.);
     if((a.attrs&255)==Wheel){
@@ -141,7 +142,10 @@ vertex Hit geometry(uint vid [[vertex_id]],device const Vertex *v [[buffer(0)]],
         p.xy=rot*q+float2(1.35,1.64);
         n.xy=rot*n.xy;
     }
-    float flex=float((a.attrs>>8)&255)/255.;
+    // A wound lies in the surface it marks. Lift it just clear of that.
+    if((a.attrs&255)==Wound)p+=normalize(u.eye.xyz-p)*(.0006+.0011*length(u.eye.xyz-p));
+    bool grained=a.normal>>31;
+    float flex=grained||(a.attrs&255)==Stone?0.:float((a.attrs>>8)&255)/255.;
     if(flex>0.&&(a.attrs&255)!=Earth){
         float t=(a.attrs&255)==Leaf?u.paint.z:u.eye.w;
         float w=sin(p.x*.84+p.z*.37+t*1.51)+.48*sin(p.z*1.6+t*2.39+p.y);
@@ -154,10 +158,35 @@ vertex Hit geometry(uint vid [[vertex_id]],device const Vertex *v [[buffer(0)]],
         h.bary=chart?float2(float(chart>>4)/15.,(float(chart&15)-8.)/6.):float2(-1.,0.);
     }
     h.p=p;h.n=n;h.color=unpack(a.albedo);h.attrs=a.attrs;
+    if(grained){
+        // Place in the original stem. See Engine/grain.rs.
+        int x=int((a.attrs>>8)&1023)-512,z=int((a.albedo>>24)|((a.normal>>24)&3)<<8)-512;
+        h.rest=float3(float(x)/800.,float(a.attrs>>18)/512.,float(z)/800.);
+        h.attrs=(a.attrs&255)|Grained|((a.normal>>26)&31)<<8;
+    }else if((a.attrs&255)==Leaf||(a.attrs&255)==Fallen)h.attrs=(a.attrs&255)|((a.normal>>24)&127)<<8;
+    else if((a.attrs&255)==Stone&&a.albedo>>24)h.attrs=Stone|(a.albedo>>24)<<8|(a.attrs>>16?Anchored:0);
     h.position=project(p,u);
     h.clip=u.axis.w==1.?p.y-u.hydro.y+.01:1.;
     return h;
 }
+#define STREAM uint vid [[vertex_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],device const float2* support [[buffer(2)]]
+vertex Hit geometry(STREAM){return placed(vid,v[vid],u,support);}
+// Leaves and wounds are cut out per pixel. A pass that can discard gives up
+// the hardware's hidden surface removal, so they are drawn after the rest.
+// Both passes read the same stream and drop the triangles of the other.
+bool cutout(Vertex a){
+    uint m=a.attrs&255;
+    return m==Wound||((m==Leaf||m==Fallen)&&((a.normal>>24)&127));
+}
+vertex Hit solid(STREAM){
+    if(cutout(v[vid])){Hit h={};h.position=float4(0,0,-1,1);return h;}
+    return placed(vid,v[vid],u,support);
+}
+vertex Hit pierced(STREAM){
+    if(!cutout(v[vid])){Hit h={};h.position=float4(0,0,-1,1);return h;}
+    return placed(vid,v[vid],u,support);
+}
+#undef STREAM
 vertex Screen full(uint id [[vertex_id]]){
     float2 p=float2((id<<1)&2,id&2);
     return {float4(2.*p-1.,1,1),p*2.-1.};
@@ -240,6 +269,7 @@ float3 haze(float3 color,float3 v,float d,constant U& u){
     }
     return mix(color,mist,fog);
 }
+#include "Material.metal"
 #include "Pigment.metal"
 // Depth-tested world-space ink. Leave the visible grain and old cracks
 // under the preview, with a stronger rim and a solid contact line.
@@ -248,7 +278,7 @@ fragment float4 strikeMarker(Hit i [[stage_in]]){
     if(i.attrs==21u)return float4(1.28,1.36,1.42,.83);
     return float4(2.4,2.4,2.4,1.);
 }
-float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> local,depth2d<float> fine){
+template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> local,depth2d<float> fine,texture2d_array<float> leaves={}){
     float3 v=i.p-u.eye.xyz;
     float d=length(v);
     v/=d;
@@ -257,6 +287,60 @@ float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> loc
     if(m==20u)return float4(2.4,2.4,2.4,1.);
     if(m==21u)return float4(.93,.96,1.,1.);
     float3 albedo=i.color;
+    float gloss=0.;
+    uint kind=(m==Leaf||m==Fallen)?(i.attrs>>8)&127:0;
+    bool natural=(i.attrs&Grained)&&u.paint.y==0.;
+    bool soil=m==Earth&&u.paint.x==2.&&u.paint.y==0.;
+    bool mineral=m==Stone&&(natural||(i.attrs>>8)&255)&&u.paint.y==0.;
+    if(mineral){
+        // A loose stone keeps its own frame. Bedrock is fixed in the world.
+        uint type=natural?(i.attrs>>8)&3:((i.attrs>>8)&7)-1;
+        bool fresh=natural?(i.attrs>>10)&1:(i.attrs>>11)&1;
+        bool mossy=!natural&&((i.attrs>>12)&1);
+        float pixel=length(fwidth(i.rest))*.6;
+        Skin s=rockface(i.rest,n,type,fresh,mossy,i.color,pixel,u.hydro.x>0.||u.sun.w>0.?-99.:0.);
+        if((i.attrs&Anchored)&&!fresh)s.albedo=mix(s.albedo,float3(.50,.27,.16),oreVein(i.rest,pixel));
+        albedo=s.albedo;
+        n=relief(n,i.p,s.height);
+        gloss=s.gloss;
+        natural=true;
+    }else if(Cut&&m==Wound){
+        if(u.paint.y!=0.)discard_fragment();
+        uint3 c=uint3(round(i.color*255.));
+        Skin s=wound(i.rest-float3(0,16,0),c.b|c.g<<8|c.r<<16,(i.attrs>>8)&3,(i.attrs>>10)&7,length(fwidth(i.rest))*.6,u.state.x);
+        if(s.height<-1.)discard_fragment();
+        albedo=s.albedo;
+        n=relief(n,i.p,s.height);
+        gloss=s.gloss;
+    }else if(soil){
+        float pixel=length(fwidth(i.p))*.6;
+        float dry=i.p.y-(u.hydro.x>0.?u.hydro.y:0.);
+        Skin s=groundface(i.p,n,(i.attrs>>8)&255,i.color,pixel,dry,u.sun.w==1.);
+        albedo=s.albedo;
+        n=relief(n,i.p,s.height);
+        gloss=s.gloss;
+        natural=true;
+    }else if(natural){
+        uint species=(i.attrs>>8)&3,girth=(i.attrs>>10)&7;
+        float pixel=length(fwidth(i.rest))*.6;
+        Skin s=m==Handle?timber(i.rest,species,girth,pixel):bark(i.rest,species,girth,pixel);
+        // The mesh colour keeps age, scorching and stains.
+        albedo=m==Handle?s.albedo*mix(float3(1.),i.color/max(.05,max(i.color.r,max(i.color.g,i.color.b))),.35)
+                        :s.albedo*clamp(i.color/barkTone[species],.55,1.7);
+        n=relief(n,i.p,s.height);
+        gloss=s.gloss;
+    }
+    if(Cut&&kind&&u.paint.y==0.&&i.bary.x>=0.){
+        float3 across=dfdx(i.p);
+        Blade b=foliage(i.bary,kind,leaves);
+        // Ending here also saves the light and shadow of an empty pixel.
+        if(b.cover<.5){discard_fragment();return 0.;}
+        uint species=(kind&7)-1;
+        float3 leafy=albedo*(.60+.72*b.tone);
+        leafy=mix(leafy,leafy*(species==Maple?float3(1.13,.94,.70):float3(.92,1.05,1.10)),b.tone-.4);
+        albedo=mix(leafy,species==Maple?float3(.38,.25,.15):species==Fir?float3(.27,.225,.165):float3(.33,.245,.165),b.rib);
+        n=normalize(n+.42*clamp(b.lift,-1.,1.)*normalize(cross(n,across+1.e-6)));
+    }
     float ndl=dot(n,u.sun.xyz);
     float lit=visibility(i.p,n,u,shadow);
     lit=min(lit,detailShadow(i.p,n,u,fine));
@@ -278,14 +362,21 @@ float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> loc
         return float4(i.color*.26,1.);
     }
     if(u.paint.y==3.)return float4(n*.5+.5,1.);
-    if(u.paint.x>0.)albedo=pigment(i,m,albedo,d,ndl,u);
+    if(u.paint.x>0.&&!natural&&!kind)albedo=pigment(i,m,albedo,d,ndl,u);
+    else if(natural||kind)albedo=wetPigment(i,m,albedo,d,u);
     float skyLight=saturate(n.y*.5+.5);
     float3 ambient=mix(float3(.33,.288,.34),float3(.49,.622,.805),skyLight);
     float3 diffuse=float3(.707,.557,.318)*saturate(ndl+.12);
+    // Light under a real sky: neutral shade, warm ground bounce.
+    bool soft=u.paint.x==2.;
+    if(soft){
+        ambient=mix(float3(.285,.262,.222),float3(.455,.545,.655),skyLight);
+        diffuse=float3(.80,.675,.475)*saturate(ndl);
+    }
     if(m==Leaf||m==Petal||m==Grass){
         diffuse=float3(.75,.574,.286)*saturate(.37+ndl*.8);
     }
-    if(m==Earth||m==Stone){
+    if((m==Earth||m==Stone)&&!mineral&&!soil){
         float2 patch=floor(i.p.xz*22.)+floor(i.p.y*22.)*float2(31,17);
         float g=hash(patch);
         if(m==Stone)albedo*=1.+(g-.5)*.19*(1.-smoothstep(3.,10.,d));
@@ -322,14 +413,15 @@ float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> loc
         lit=mix(lit,smoothstep(.17,.77,lit),.42);
     }
     float3 color=albedo*(ambient+diffuse*lit);
-    color+=float3(.016,.027,.065)*(1.-lit);
+    color+=(soft?float3(.008,.011,.016):float3(.016,.027,.065))*(1.-lit);
     if(m==Steel){
         float fresnel=pow(1.-abs(dot(n,v)),3.);
         float3 bounce=reflect(v,n);
         color=albedo*(.51+.27*lit+.205*bounce.y)+float3(.5,.64,.719)*fresnel;
         color+=float3(1.,.8,.584)*pow(saturate(dot(bounce,u.sun.xyz)),22.);
     }
-    if(m==Handle)color+=albedo*.3;
+    if(m==Handle)color+=albedo*(natural?.06:.3);
+    if(gloss>0.)color+=float3(1.,.93,.8)*gloss*lit*pow(saturate(dot(reflect(v,n),u.sun.xyz)),24.);
     if(m==Loose)color+=albedo*.141;
     if(m==Lamp)color=albedo*float3(1.78,1.43,1.18);
     if(m==Bloom)color=albedo*1.16;
@@ -345,15 +437,19 @@ float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> loc
 }
 fragment float4 surface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
                         depth2d<float> fine [[texture(6)]]){
-    return shadeSurface(i,u,shadow,local,fine);
+    return shadeSurface<false>(i,u,shadow,local,fine);
+}
+fragment float4 piercedSurface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
+                        depth2d<float> fine [[texture(6)]],texture2d_array<float> leaves [[texture(7)]]){
+    return shadeSurface<true>(i,u,shadow,local,fine,leaves);
 }
 // Bed, distant ground and valley pages emit flat soil triangles in world
 // space. Interpolate only position and carry the three packed face words.
 struct Ground {
     float4 position [[position]];
     float3 p;
-    uint normal [[flat]];
-    uint albedo [[flat]];
+    float3 normal;
+    float3 color;
     uint attrs [[flat]];
     float clip [[clip_distance]];
 };
@@ -362,7 +458,7 @@ vertex Ground ground(uint vid [[vertex_id]],uint cell [[instance_id]],
     // Each intact valley fan is one instance. All other draws use cell 0.
     Vertex a=v[vid+18*cell];
     Ground h;
-    h.p=a.p; h.normal=a.normal; h.albedo=a.albedo; h.attrs=a.attrs;
+    h.p=a.p; h.normal=unpack(a.normal).zyx*2.-1.; h.color=unpack(a.albedo); h.attrs=a.attrs;
     h.position=project(h.p,u);
     h.clip=u.axis.w==1.?h.p.y-u.hydro.y+.01:1.;
     return h;
@@ -370,9 +466,9 @@ vertex Ground ground(uint vid [[vertex_id]],uint cell [[instance_id]],
 fragment float4 groundSurface(Ground i [[stage_in]],constant U& u [[buffer(1)]],depth2d<float> shadow [[texture(0)]],
                               depth2d<float> local [[texture(4)]],depth2d<float> fine [[texture(6)]]){
     Hit h;
-    h.p=h.rest=i.p; h.n=normalize(unpack(i.normal).zyx*2.-1.);
-    h.color=unpack(i.albedo); h.attrs=i.attrs; h.bary=0.;
-    return shadeSurface(h,u,shadow,local,fine);
+    h.p=h.rest=i.p; h.n=normalize(i.normal);
+    h.color=i.color; h.attrs=i.attrs; h.bary=0.;
+    return shadeSurface<false>(h,u,shadow,local,fine);
 }
 #include "Human.metal"
 float3 water(float3 scene,float3 p,float3 ray,float thickness,float2 uv,constant U& u,
@@ -406,6 +502,11 @@ float3 water(float3 scene,float3 p,float3 ray,float thickness,float2 uv,constant
         deep=mix(float3(.022,.265,.451),float3(.032,.212,.198),silt);
         if(u.basin.w==1.)deep=float3(.042,.19,.271);
     }
+    if(u.paint.x==2.){
+        // Clear water takes its colour from depth, not from dye.
+        shallow=mix(shallow,float3(dot(shallow,float3(.3,.59,.11))),.34)*.74;
+        deep=mix(deep,float3(dot(deep,float3(.3,.59,.11))),.22)*.82;
+    }
     float3 tint=mix(shallow,deep,saturate(far+(swell-.5)*.28));
     float vis=visibility(p,float3(0,1,0),u,shadow);
     vis=min(vis,detailShadow(p,float3(0,1,0),u,fine));
@@ -414,6 +515,8 @@ float3 water(float3 scene,float3 p,float3 ray,float thickness,float2 uv,constant
     if(u.sun.w==0.&&u.paint.x>0.&&thickness<7.5){
         float2 bed=q+ray.xz*thickness;
         float c=caustic(bed*2.48+float2(.32*swell+.18*small,.54*wave),time);
+        // Two drifting nets of light, so no single one reads as a pattern.
+        if(u.paint.x==2.)c=sqrt(c*caustic(bed*3.31+float2(.41*wave-7.,.23*swell),time*1.13+4.))*.62;
         float beam=c*smoothstep(.08,.75,thickness)*(1.-smoothstep(3.3,7.5,thickness));
         scene+=float3(.274,.389,.28)*beam*vis;
         tint+=float3(.069,.11,.089)*beam;
@@ -424,6 +527,7 @@ float3 water(float3 scene,float3 p,float3 ray,float thickness,float2 uv,constant
     if(u.sun.w==2.)fresnel=.29+fresnel*.937;
     col=mix(col,reflection,fresnel);
     float foam=1.-smoothstep(.01,.085,abs(thickness-.038-.25*r-.067*sin(time*1.47+q.x*1.8)));
+    if(u.paint.x==2.)foam*=smoothstep(.38,.66,noise(q*9.+float2(time*.2,-time*.13)))*.8;
     col=mix(col,float3(.96,1.,.931)*(.73+.27*vis),foam*(.44+.55*small));
     float glint=smoothstep(.802,.847,r*.8+small*.2);
     if(u.paint.x>0.&&u.sun.w==0.){

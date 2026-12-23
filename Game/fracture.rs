@@ -196,7 +196,7 @@ pub fn strike(a: &ArtifactRef, pose: Frame, h: &WoodImpact, area: f32) -> Option
             }
             let n = Vertex::encode(face(t[0].pos(), t[1].pos(), t[2].pos()));
             for v in t {
-                v.normal = n
+                v.normal = (v.normal & 0xff000000) | n
             }
         }
         after.mineral_state = None;

@@ -129,18 +129,19 @@ impl PackingLayout {
         let Some(&c) = e.shape.cells.first().filter(|_| e.at >= 0) else { return e.at };
         e.at + c % e.shape.w + (c / e.shape.w) * self.cols
     }
-    pub fn place(&mut self, a: &Artifact, basket: bool) -> bool {
+    pub fn place(&mut self, a: &Artifact, basket: bool) -> bool { self.lay(a, basket, true) }
+    /// `spread` leaves separate working pieces accessible where space permits.
+    fn lay(&mut self, a: &Artifact, basket: bool, spread: bool) -> bool {
         let mut e = PackingEntry { id: a.id, at: 0, turn: 0, shape: Default::default(), kind: a.item };
         if a.item == Item::Pack && !basket {
             e.at = Self::WORN;
             self.entries.push(e);
             return true;
         }
-        let spread = !matches!(a.item, Item::Fibre | Item::Cord | Item::Arrow | Item::Stick);
+        let spread = spread && !matches!(a.item, Item::Fibre | Item::Cord | Item::Arrow | Item::Stick);
         for turn in [0, 1] {
             e.turn = turn;
             e.shape = Self::project(a, turn);
-            // Leave separate working pieces accessible where space permits.
             for pass in 0..2 {
                 for at in 0..self.cols * self.rows {
                     e.at = at;
@@ -163,6 +164,19 @@ impl PackingLayout {
     pub fn empty_for(stock: &[ArtifactRef], basket: bool) -> PackingLayout {
         let (cols, rows, depth) = if basket { (10, 7, 400) } else if stock_count(stock, Item::Pack) != 0 { (12, 9, 340) } else { (9, 6, 240) };
         PackingLayout { cols, rows, depth, entries: Vec::new() }
+    }
+    /// Lay everything out again, the largest pieces first. Long things that
+    /// are held or slung stay where they are.
+    pub fn repack(&mut self, stock: &[ArtifactRef]) -> bool {
+        let mut out = Self::empty_for(stock, false);
+        for e in self.entries.iter().filter(|e| e.at < 0 && !matches!(e.kind, Item::Fibre | Item::Cord)) {
+            if stock.iter().any(|a| a.id == e.id) && out.fits(e) { out.entries.push(e.clone()); }
+        }
+        let mut order: Vec<_> = stock.iter().filter(|a| out.find(a.id).is_none()).collect();
+        order.sort_by_key(|a| std::cmp::Reverse(Self::project(a, 0).cells.len()));
+        if !order.into_iter().all(|a| out.lay(a, false, false)) { return false; }
+        *self = out;
+        true
     }
     /// Repack only new or invalidated shapes. Preserve gaps and stack order.
     pub fn reconcile(&mut self, stock: &[ArtifactRef], basket: bool) -> bool {

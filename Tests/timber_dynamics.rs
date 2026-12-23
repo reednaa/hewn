@@ -26,7 +26,7 @@ fn body(m: &Mesh) -> TimberDynamics {
 fn straight(base: V3, length: f32, radius: f32) -> Mesh {
     let mut m = Mesh::default();
     treeparts::record(&mut m, 457);
-    treeparts::rod(&mut m, -1, TreeRole::Trunk, base, base + Y * length, radius, radius, 8, 0x745739);
+    treeparts::rod(&mut m, -1, TreeRole::Trunk, base, base + Y * length, radius, radius, 8, 0x745739, treeparts::Species::Pine);
     m
 }
 fn inertia() {
@@ -107,7 +107,7 @@ fn notch() {
 fn refit() {
     let start = v3(1., 0.8, 4.);
     let mut m = straight(start, 1.5, 0.1);
-    treeparts::rod(&mut m, 0, TreeRole::Branch, start + Y, start + Y + X, 0.06, 0.03, 8, 0x735833);
+    treeparts::rod(&mut m, 0, TreeRole::Branch, start + Y, start + Y + X, 0.06, 0.03, 8, 0x735833, treeparts::Species::Pine);
     for limb in &mut m.limbs { limb.net_volume = treeparts::volume(limb); }
     let mut cached = body(&m);
     let f = along(v3(2., 0.75, 4.), v3(0.3, 0.7, 0.48));
@@ -162,7 +162,7 @@ fn hinge() {
     for side in [1f32, -1.] {
         let origin = v3(4., 0.72, 2.);
         let mut m = straight(origin, 3., 0.11);
-        treeparts::rod(&mut m, 0, TreeRole::Branch, origin + 2. * Y, origin + 2. * Y + side * X * 1.32, 0.137, 0.08, 7, 0x735833);
+        treeparts::rod(&mut m, 0, TreeRole::Branch, origin + 2. * Y, origin + 2. * Y + side * X * 1.32, 0.137, 0.08, 7, 0x735833, treeparts::Species::Pine);
         let mut b = body(&m);
         let mut f = Frame::default();
         let mut t = TimberTether { local: origin, anchor: origin, axis: -Z, ..Default::default() };
@@ -231,7 +231,7 @@ fn slender_branches() {
         treeparts::record(&mut m, trial + 78);
         let axis = unit(radial(r.f() * TAU) + Y * r.range(-1., 1.));
         let a = v3(4., 3., -2.);
-        treeparts::rod(&mut m, -1, TreeRole::Branch, a, a + axis * 3., 0.03, 0.015, 6, 0x7f5b30);
+        treeparts::rod(&mut m, -1, TreeRole::Branch, a, a + axis * 3., 0.03, 0.015, 6, 0x7f5b30, treeparts::Species::Pine);
         let mut b = body(&m);
         let mut pose = along(V3::ZERO, unit(radial(r.f() * TAU) + Y * r.range(-1., 1.)));
         b.omega = (radial(r.f() * TAU) + Y * r.range(-1., 1.)) * r.range(12., 19.);
@@ -356,7 +356,7 @@ fn boulder_stress() {
         let mut m = Mesh::default();
         treeparts::record(&mut m, 17466 + i);
         let (length, radius) = (r.range(0.4, 3.2), r.range(0.023, 0.22));
-        treeparts::rod(&mut m, -1, TreeRole::Trunk, -Y * (0.5 * length), Y * (0.5 * length), radius, 0.8 * radius, 9, 0x775030);
+        treeparts::rod(&mut m, -1, TreeRole::Trunk, -Y * (0.5 * length), Y * (0.5 * length), radius, 0.8 * radius, 9, 0x775030, treeparts::Species::Pine);
         let mut body = body(&m);
         let origin = up(r.disk() * (rise * 0.45), 2.4);
         let mut f = along(origin, unit(radial(r.f() * TAU) + Y * r.range(-0.27, 0.27)));

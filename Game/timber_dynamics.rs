@@ -246,19 +246,35 @@ fn turn(f: &mut Frame, change: V3) {
     f.y = cross(f.z, f.x);
 }
 
+/// Where a body was when it last really moved, and for how long since. A stem
+/// on several springy boughs can tremble within the solver's tolerance for
+/// ever, too fast to look quiet and without getting anywhere.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Rest { pub center: V3, pub tip: V3, pub time: f32 }
+impl Rest {
+    const PATIENCE: f32 = 0.6;
+    fn settled(&mut self, center: V3, tip: V3, dt: f32) -> bool {
+        if distance_squared(center, self.center) > sq(0.003) || distance_squared(tip, self.tip) > sq(0.009) { *self = Rest { center, tip, time: 0. }; }
+        self.time += dt;
+        self.time >= Self::PATIENCE
+    }
+}
+
 /// Free rotation uses the complete inertia tensor about the measured centre of
 /// mass. The mesh stays in its original coordinates. Only its frame changes.
 #[derive(Clone, Debug)]
 pub struct TimberDynamics {
     tensor: Matrix, inverse: Matrix,
     support: Vec<Sample>,
+    /// The first samples in `support` are wood. The joints of its sprays follow.
+    woody: usize,
     corners: Vec<V3>,
     bark: Bark,
     skins: Vec<Skin>,
     contacts: Vec<Contact>,
     /// The limb end farthest from the mass centre.
     tip: V3, reach2: f32, envelope: f32,
-    pub mass: f32, pub quiet: f32,
+    pub mass: f32, pub quiet: f32, pub rest: Rest,
     pub local_center: V3, pub velocity: V3, pub omega: V3,
     pub reaction: V3, pub moment: V3,
     pub angle_change: f32, pub impact_impulse: f32,
@@ -271,8 +287,8 @@ pub struct TimberDynamics {
 impl Default for TimberDynamics {
     fn default() -> Self {
         let none = TimberStrike::default();
-        TimberDynamics { tensor: Matrix::default(), inverse: Matrix::default(), support: vec![], corners: vec![], bark: Bark::default(), skins: vec![],
-            contacts: vec![], tip: V3::ZERO, reach2: 0., envelope: 0., mass: 0., quiet: 0., local_center: V3::ZERO, velocity: V3::ZERO,
+        TimberDynamics { tensor: Matrix::default(), inverse: Matrix::default(), support: vec![], woody: 0, corners: vec![], bark: Bark::default(), skins: vec![],
+            contacts: vec![], tip: V3::ZERO, reach2: 0., envelope: 0., mass: 0., quiet: 0., rest: Rest::default(), local_center: V3::ZERO, velocity: V3::ZERO,
             omega: V3::ZERO, reaction: V3::ZERO, moment: V3::ZERO, angle_change: 0., impact_impulse: 0., stone_hit: none, soil_hit: none,
             house_hit: none, timber_hit: none, house_face: -1, disturbed: false, branches: BranchStrain::default(), strikes: vec![] }
     }
@@ -298,7 +314,7 @@ impl TimberDynamics {
         let scar = old.scar.as_ref()?;
         if scar.base != base || scar.pole != limb.a || !scar.bark.matches(v) { return None; }
         let roll = 0.5 * (limb.r0 + limb.r1);
-        for s in before.support.iter().filter(|s| s.limb == old.s.limb) {
+        for s in before.support[..before.woody].iter().filter(|s| s.limb == old.s.limb) {
             let first = self.corners.len();
             self.corners.extend_from_slice(&before.corners[s.first..s.end]);
             self.support.push(Sample { roll, first, end: self.corners.len(), limb: index, ..*s });
@@ -906,6 +922,15 @@ impl TimberDynamics {
             self.rings(v, limb, i);
         }
         if self.support.is_empty() || !moments.finish(self, base) { return false; }
+        // A spray hangs from a point of the wood. Between two rings of bark a
+        // ridge can reach that point first, and has to carry the body there.
+        self.woody = self.support.len();
+        for l in shape.limbs.iter().filter(|l| l.role == TreeRole::Foliage) {
+            if self.support[self.woody..].last().is_some_and(|s| s.point == l.a && s.limb == l.parent) { continue; }
+            let first = self.corners.len();
+            self.corners.push(V3::ZERO);
+            self.support.push(Sample { point: l.a, radius: 0., roll: 0.001, first, end: first + 1, limb: l.parent });
+        }
         // Include the contact search margin for every ring, bark patch and
         // scar. The envelope remains valid under arbitrary rigid rotation.
         for s in self.support.iter().chain(self.skins.iter().map(|skin| &skin.s)) {
@@ -980,7 +1005,9 @@ impl TimberDynamics {
                 tolerance = tolerance.min(0.0001);
             }
             self.quiet = if !self.contacts.is_empty() && speed2 < tolerance { self.quiet + h } else { 0. };
-            if self.quiet >= 0.18 {
+            let still = stump.is_none() && self.rest.settled(self.center(pose), pose.point(self.local_center + self.tip), h);
+            if self.quiet >= 0.18 || still {
+                self.rest.time = 0.;
                 self.velocity = V3::ZERO;
                 self.omega = V3::ZERO;
                 self.branches.sleep();

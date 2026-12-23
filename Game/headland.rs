@@ -1,11 +1,16 @@
+use crate::boulders::{rock, Rock, Wear, RIVER, WEATHERED};
+use crate::growth::plant;
+use crate::world_generator::WorldSpec;
 pub use crate::mill::*;
 use crate::understory::skip_understory;
 use crate::world::World;
 
-fn crag(g: &mut Mesh, r: &mut RNG, p: V3, scale: V3, under: C) {
-    g.stone_as(r, p, scale, under, 7, 0.19, STONE);
+fn crag(g: &mut Mesh, revision: i32, r: &mut RNG, p: V3, scale: V3, under: C) {
+    rock(g, revision, Rock::Sandstone, Wear { skew: 0.19, moss: true, ..WEATHERED }, r, p, scale, under);
     let cap = mix_color(0x416e41, 0xabc943, r.f());
-    g.stone_as(r, p + Y * scale.y * 0.793, scale * v3(0.647, 0.208, 0.648), cap, 7, 0.12, LEAF);
+    // Moss is part of the rock's own surface from revision 2.
+    if revision == WorldSpec::FACETED { g.stone_as(r, p + Y * scale.y * 0.793, scale * v3(0.647, 0.208, 0.648), cap, 7, 0.12, LEAF); }
+    else { r.skip(2 + 7 * 7); }
     if r.chance(0.61) { skip_understory(r, false); }
 }
 /// A headland erodes along its bedding planes. Interpolate the interior
@@ -41,7 +46,7 @@ fn chalk_panel(g: &mut Mesh, a: &[V3; 8], b: &[V3; 8], base: C, cap: C) {
         prev = row;
     }
 }
-pub fn sea_arch(g: &mut Mesh) {
+pub fn sea_arch(g: &mut Mesh, revision: i32) {
     let r = &mut RNG::new(1740);
     let center = v3(-6.8, 0., -27.);
     const N: usize = 18;
@@ -79,7 +84,7 @@ pub fn sea_arch(g: &mut Mesh) {
             }
             if matches!(i, 4 | 6 | 7 | 12 | 13 | 14) {
                 let h = if i == 12 { 5.365 } else { r.range(2.64, 4.18) };
-                pine(g, r, root, h, 0x38664a, 1);
+                plant(g, revision, treeparts::Species::Pine, r, root, h, 0x38664a, 1);
             }
             // Ivy follows the actual exposed edge and the rock below it.
             // Vary the drop by ledge instead of repeating long vertical spikes.
@@ -110,7 +115,7 @@ pub fn sea_arch(g: &mut Mesh) {
         q.z -= 0.38 * front;
         let scale = v3(r.range(1.37, 2.91), h, r.range(1.62, 2.54));
         let tint = mix_color(0xc4b09b, 0xeee5ce, r.f());
-        crag(g, r, q, scale, tint);
+        crag(g, revision, r, q, scale, tint);
     }
     for i in 0..42 {
         let side = if i % 2 != 0 { -1. } else { 1. };
@@ -119,22 +124,23 @@ pub fn sea_arch(g: &mut Mesh) {
         let h = smooth(12., 5., dx) * r.range(1.9, 6.42);
         let q = center + v3(side * dx, 0.164, r.range(-2.51, 2.43));
         let tint = mix_color(0xb2a391, 0xf7e5c5, r.f());
-        crag(g, r, q, v3(size, h + 0.42, size * 0.913), tint);
+        crag(g, revision, r, q, v3(size, h + 0.42, size * 0.913), tint);
     }
 }
-pub fn wind_tree(g: &mut Mesh, ground: V3) {
+pub fn wind_tree(g: &mut Mesh, revision: i32, ground: V3) {
     let r = &mut RNG::new(9375);
     for _ in 0..11 {
         let q = r.disk() * 3.57;
         let h = 3.24 * (1. - 0.24 * length(q)) + 0.74;
         let tint = mix_color(0x9e8d77, 0xf3dab1, r.f());
-        crag(g, r, ground + up(q, -0.54), v3(1.66, h, 1.81), tint);
+        crag(g, revision, r, ground + up(q, -0.54), v3(1.66, h, 1.81), tint);
     }
-    maple(g, r, ground + Y * 2.54, 8.51, 0xf49929, 2);
-    maple(g, r, ground + Y * 1.75 + X * 1.83, 6.13, 0xed6329, 2);
+    plant(g, revision, treeparts::Species::Maple, r, ground + Y * 2.54, 8.51, 0xf49929, 2);
+    plant(g, revision, treeparts::Species::Maple, r, ground + Y * 1.75 + X * 1.83, 6.13, 0xed6329, 2);
 }
 pub fn littoral(w: &mut World) {
     let r = &mut RNG::new(20771);
+    let revision = w.base.revision;
     let (land, g) = (&w.base, &mut w.props);
     for _ in 0..37 {
         let z = r.range(-12.5, -4.32);
@@ -142,7 +148,7 @@ pub fn littoral(w: &mut World) {
         let h = r.range(0.24, 1.62);
         let size = v3(r.range(0.55, 1.32), h, 0.874);
         let tint = mix_color(0x9e8a72, 0xdbcdb1, r.f());
-        g.stone(r, v3(x, -0.208, z), size, tint);
+        rock(g, revision, Rock::Sandstone, WEATHERED, r, v3(x, -0.208, z), size, tint);
     }
     for _ in 0..182 {
         let z = r.range(-17., -1.94);
@@ -150,7 +156,7 @@ pub fn littoral(w: &mut World) {
         let y = land.height(x, z);
         let scale = r.range(0.147, 1.225);
         let c = mix_color(0x99887b, 0xffefcf, r.f());
-        g.stone(r, v3(x, y + 0.126, z), v3(1., 0.927, 1.215) * scale, c);
+        rock(g, revision, Rock::Sandstone, WEATHERED, r, v3(x, y + 0.126, z), v3(1., 0.927, 1.215) * scale, c);
     }
     for _ in 0..49 {
         let z = r.range(-17., -2.);
@@ -160,13 +166,19 @@ pub fn littoral(w: &mut World) {
         let scale = r.range(0.55, 1.52);
         let q = v3(x, y + 0.48, z);
         let tint = mix_color(0xc8ae8d, 0xf7e7bd, r.f());
-        crag(g, r, q, v3(1.08, 1.54, 1.11) * scale, tint);
-        if r.chance(0.24) { let h = r.range(1.9, 3.64); pine(g, r, q + Y * (1.43 * scale), h, 0x678438, 1); }
+        crag(g, revision, r, q, v3(1.08, 1.54, 1.11) * scale, tint);
+        if r.chance(0.24) { let h = r.range(1.9, 3.64); plant(g, revision, treeparts::Species::Pine, r, q + Y * (1.43 * scale), h, 0x678438, 1); }
     }
 }
 /// Moss lives directly on the top facets of each rock. This is useful on
 /// steep banks where an independently scaled green cap would float.
-fn moss_rock(g: &mut Mesh, r: &mut RNG, p: V3, size: V3, color: C, moss: C) {
+fn moss_rock(g: &mut Mesh, revision: i32, r: &mut RNG, p: V3, size: V3, color: C, moss: C) {
+    if revision != WorldSpec::FACETED {
+        // The older rock decides how many draws its mossy facets took.
+        let (mut own, mut old) = (r.clone(), Mesh::default());
+        moss_rock(&mut old, WorldSpec::FACETED, r, p, size, color, moss);
+        return rock(g, revision, Rock::Granite, Wear { moss: moss != 0, ..RIVER }, &mut own, p, size, color);
+    }
     let first = g.v.len();
     g.stone_as(r, p, size, color, 7, 0.142, STONE);
     if moss == 0 { return; }
@@ -187,6 +199,7 @@ fn spring_run(w: &mut World) {
         (v3(-2.01, 0.498, -6.13), 0.619), (v3(-1.91, 0.214, -5.57), 0.6), (v3(-1.84, -0.079, -4.81), 0.757),
     ];
     const LANES: i32 = 15;
+    let revision = w.base.revision;
     let (land, g) = (&w.base, &mut w.props);
     let s = &mut RNG::new(219393);
     let rock_tint = |s: &mut RNG| mix_color(0x423943, 0x97735d, s.f());
@@ -195,7 +208,7 @@ fn spring_run(w: &mut World) {
         let ((a, r0), (b, r1)) = (pair[0], pair[1]);
         let drop = a.y - b.y;
         let rapid = drop > 0.79;
-        if rapid { g.stone(s, blend(a, b, 0.13) - Y * drop * 0.67, v3(r0 * 1.39, drop * 0.704, 0.45), 0x554751); }
+        if rapid { rock(g, revision, Rock::Granite, RIVER, s, blend(a, b, 0.13) - Y * drop * 0.67, v3(r0 * 1.39, drop * 0.704, 0.45), 0x554751); }
         for lane in 0..LANES {
             let side = |k: i32| -1. + 2. * k as f32 / LANES as f32;
             let (lo, hi) = (side(lane), side(lane + 1));
@@ -228,7 +241,7 @@ fn spring_run(w: &mut World) {
                 p.y = max(land.height(p.x, p.z) - 0.068, p.y - scale * 0.76);
                 let tint = rock_tint(s);
                 let green = if s.chance(0.47) { moss(s) } else { 0 };
-                moss_rock(g, s, p, v3(1., 0.72, 1.23) * scale, tint, green);
+                moss_rock(g, revision, s, p, v3(1., 0.72, 1.23) * scale, tint, green);
             }
         }
     }
@@ -241,13 +254,14 @@ fn spring_run(w: &mut World) {
         if s.chance(0.38) {
             let tint = rock_tint(s);
             let green = moss(s);
-            moss_rock(g, s, v3(x, y - 0.115, z), v3(1.1, 0.91, 1.01) * radius, tint, green);
+            moss_rock(g, revision, s, v3(x, y - 0.115, z), v3(1.1, 0.91, 1.01) * radius, tint, green);
         } else { s.skip(1); skip_understory(s, false); }
     }
 }
 /// A mature streamside maple on a shelf of water-worn, mossy boulders.
 /// All ground in the editable strip keeps its existing planting and anchors.
 pub fn riverbend(w: &mut World) {
+    let revision = w.base.revision;
     spring_run(w);
     let r = &mut RNG::new(0xf0197);
     for _ in 0..43 {
@@ -257,7 +271,7 @@ pub fn riverbend(w: &mut World) {
         let span = r.range(0.245, 0.91) * (0.61 + 0.54 * noise(0.78 * x, z, 7));
         let moss = if h > 0.1 && r.chance(0.73) { mix_color(0x53602e, 0x777935, r.f()) } else { 0 };
         let tint = mix_color(0x664e49, 0xbb8a68, r.f());
-        moss_rock(&mut w.props, r, v3(x, h - 0.057, z), v3(1.17, 0.83, 0.943) * span, tint, moss);
+        moss_rock(&mut w.props, revision, r, v3(x, h - 0.057, z), v3(1.17, 0.83, 0.943) * span, tint, moss);
     }
     for _ in 0..46 {
         let (x, z) = (r.range(0.54, 6.8), r.range(-7.89, -3.6));
@@ -266,7 +280,7 @@ pub fn riverbend(w: &mut World) {
         skip_understory(r, false);
     }
     let p = v3(2.69, w.height(2.69, -5.47), -5.47);
-    maple(w.tree(p, 8.94, 0.66, 0.321), r, p, 8.94, 0xf2a429, 2);
+    plant(w.tree(p, 8.94, 0.66, 0.321), revision, treeparts::Species::Maple, r, p, 8.94, 0xf2a429, 2);
     let q = v3(5.56, w.height(5.56, -7.18), -7.18);
-    pine(w.tree(q, 7.4, 0.47, 0.241), r, q, 7.4, 0x355246, 1);
+    plant(w.tree(q, 7.4, 0.47, 0.241), revision, treeparts::Species::Pine, r, q, 7.4, 0x355246, 1);
 }

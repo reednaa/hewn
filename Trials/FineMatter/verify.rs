@@ -64,7 +64,7 @@ fn trial(low: f32, high: f32, sides: i32, seed: u32) -> usize {
     let mut m = Mesh::default();
     treeparts::record(&mut m, seed as u64);
     let base = v3(6.76, 1.51, 11.8);
-    treeparts::rod(&mut m, -1, TreeRole::Trunk, base, base + v3(0.19, 0.47, -0.11), low, high, sides, 0x75422a);
+    treeparts::rod(&mut m, -1, TreeRole::Trunk, base, base + v3(0.19, 0.47, -0.11), low, high, sides, 0x75422a, treeparts::Species::Pine);
     let mut g = wood::activate(&mut m, 0).clone();
     let mut dense = Dense::new(&g);
     dense.check(&g);

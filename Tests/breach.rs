@@ -162,6 +162,7 @@ fn imports(root: &std::path::Path) {
         let bytes = archive::load(&path).unwrap();
         let fresh = || {
             let mut w = Box::new(World::new());
+            w.revision = archive::vintage(&bytes).unwrap().1;
             if let Some(seed) = archive::world_seed(&bytes) { w.generate(seed); }
             w.build(None).unwrap();
             w
@@ -170,11 +171,21 @@ fn imports(root: &std::path::Path) {
         archive::import_survival(&mut w, &mut eye, &mut time, &bytes).unwrap_or_else(|e| panic!("{}: {}", path.display(), e.0));
         let chips = w.forest.debris.chips.len();
         let next = archive::capture(&mut w, eye, time).unwrap();
-        // The old body of the save is unchanged. Only the version and the new section differ.
+        // The new file names the revision of its world after the version, and every
+        // shape now lists its scars. An old world has none, so only counts differ.
         let head = if archive::world_seed(&bytes).is_some() { 24 } else { 8 };
-        let same = bytes[head..].iter().zip(&next[head..]).take_while(|(a, b)| a == b).count();
-        println!("{}: {} bytes, {} chips, first difference {} bytes before the end", path.file_name().unwrap().to_string_lossy(), bytes.len(), chips, bytes.len() - head - same);
-        assert!(bytes.len() - head - same <= 8, "{}", path.display());
+        // The new file names the revision of its world after the version.
+        let (old, new) = (&bytes[head..bytes.len() - 8], &next[head + 4..]);
+        let (mut at, mut shapes) = (0, 0);
+        for (i, byte) in old.iter().enumerate() {
+            while new[at] != *byte {
+                assert_eq!(new[at..at + 4], [0; 4], "{}: byte {i}", path.display());
+                (at, shapes) = (at + 4, shapes + 1);
+            }
+            at += 1;
+        }
+        println!("{}: {} bytes, {} chips, {} shapes without scars", path.file_name().unwrap().to_string_lossy(), bytes.len(), chips, shapes);
+        assert!(shapes > 0);
         let mut w = fresh();
         archive::resume(&mut w, &mut eye, &mut time, &next).unwrap();
         for _ in 0..30 { w.step(eye, TICK); }

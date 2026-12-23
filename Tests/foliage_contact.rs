@@ -21,7 +21,7 @@ fn shoot(radius: f32) -> Mesh {
     let mut shape = Mesh::default();
     treeparts::record(&mut shape, 991);
     let (root, butt) = (v3(0., 0.49, 0.), v3(-0.6, 0.49, 0.));
-    let woody = treeparts::rod(&mut shape, -1, TreeRole::Branch, butt, root, 0.034, radius, 6, 0x664422);
+    let woody = treeparts::rod(&mut shape, -1, TreeRole::Branch, butt, root, 0.034, radius, 6, 0x664422, treeparts::Species::Pine);
     let first = shape.v.len();
     let attrs = wind(LEAF, 0.55);
     let (left, right, tip) = (v3(0.33, 0.22, -0.14), v3(0.33, 0.22, 0.14), v3(0.69, 0.021, 0.01));

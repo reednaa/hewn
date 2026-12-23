@@ -747,6 +747,8 @@ impl Actions {
                 Archery::animate_player(w,TICK,eye);
                 continue;
             }
+            w.age += 1;
+            w.forest.now = w.age;
             if let Some(effect)=StoneDamage::advance(w) {
                 w.stone_effect(&effect);
                 w.actions.sound(Cue::Stone);
