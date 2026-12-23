@@ -32,7 +32,7 @@ impl Drill {
         let pace = w.ordnance.pace;
         w.ordnance = Ordnance::default();
         w.ordnance.pace = pace;
-        w.room = Some(Room { deck: DECK, size: HALF, air: 1. });
+        w.room = Some(Room::new(DECK, HALF));
         let (hx, hy, hz) = (HALF.x, HALF.y, HALF.z);
         let wall = |origin: V3, u: V3, v: V3, size: V2, thickness: f32, pitch: f32, color: C| {
             Plate::new(Shell::new(ShellMaterial::STEEL, Chart::Plane { origin: DECK + origin, u, v }, size, thickness, pitch, drill.seed, false, true), color)

@@ -2,6 +2,7 @@ pub use crate::housing::*;
 pub use crate::plant_sweep::*;
 pub use crate::survival::*;
 use crate::world::{forage, shaping, work, workshop, Actions, Cue, World};
+use engine::rotation::Shaft;
 use std::sync::LazyLock;
 
 /// One work site per landscape. A finished house belongs to Housing and
@@ -182,6 +183,18 @@ impl Home {
     pub fn required(&self) -> f32 { self.feed.iter().take(2).map(|a| 2.6 * a.length).sum() }
     fn hub(&self, w: &World) -> V3 { self.base(w) + Y * self.hub_height() }
     fn hub_height(&self) -> f32 { self.spindle[0].length - 0.07 }
+    /// The wheel as a shaft, the reach of its arms and the area of its vanes.
+    fn wheel(&self) -> (Shaft, f32, f32) {
+        let radius = 0.25 * (self.spindle[1].length + self.spindle[2].length);
+        let kg = |a: &ArtifactRef| a.milligrams() as f64 * 1e-6;
+        let arms: f64 = self.spindle[1..3].iter().map(|a| kg(a) * (a.length as f64).powi(2) / 12.).sum();
+        let vanes: f64 = self.spindle[3..].iter().map(|v| kg(v) * (0.6 * radius as f64).powi(2)).sum();
+        let area = self.spindle[3..].iter().map(|v| v.length * 0.074).sum();
+        (Shaft { angle: self.angle as f64, speed: self.speed as f64, ..Shaft::new(arms + vanes) }, radius, area)
+    }
+    /// Torque that two stems hold against being twisted together, and what the
+    /// dry bearing holds anyway.
+    fn twisting(&self) -> f64 { 1.5e-4 + self.feed.iter().take(2).map(|a| 408. * (a.diameter as f64).powi(3)).sum::<f64>() }
     /// Wind drives a one-way spindle. Integrate angular travel on the same
     /// fixed steps as the meadow. An idle wheel cannot bank work for later.
     pub fn advance(w: &mut World, eye: Eye, dt: f64) {
@@ -190,17 +203,23 @@ impl Home {
         const TICK: f64 = 1. / 120.;
         let mut t = w.meadow.clock;
         let hub = w.home.hub(w);
+        let air = w.medium(hub).density;
         let h = &mut w.home;
         let height = h.hub_height();
-        let radius = 0.25 * (h.spindle[1].length + h.spindle[2].length);
+        let (mut shaft, radius, area) = h.wheel();
+        let mut load = h.twisting();
         let mut left = w.meadow.remainder + dt;
         while left >= TICK - 1.0e-9 {
             left -= TICK;
             t += TICK as f32;
             let wind = length(plant_wind(hub, t, height));
-            let target = wind * if h.feed.is_empty() { 3.2 } else { 2.45 } / radius;
-            h.speed = blend(h.speed, target, TICK as f32 * 3.);
-            let travel = h.speed * TICK as f32;
+            // Vanes that already run ahead of the wind get no more push from it.
+            let push = 0.25 * air * area * radius * wind * (wind - h.speed * radius / 3.2);
+            let before = shaft.angle;
+            shaft.turn_against(push as f64, load, TICK);
+            shaft.speed = shaft.speed.max(0.);
+            let travel = max(0., (shaft.angle - before) as f32);
+            h.speed = shaft.speed as f32;
             h.angle = (h.angle + travel) % TAU;
             if h.feed.is_empty() { continue; }
             h.turns += travel / TAU;
@@ -213,6 +232,7 @@ impl Home {
                 a: stems[0].id, b: stems[1].id, out: cord.id, supplies: vec![],
             });
             h.supplies.push(cord);
+            load = h.twisting();
             if h.feed.is_empty() { h.turns = 0.; }
             if distance(eye.p, hub) < 4. { w.actions.sound(Cue::Twist); }
         }

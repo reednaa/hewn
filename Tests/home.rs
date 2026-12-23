@@ -84,7 +84,8 @@ fn play(scene: i32) {
     let mut far = builder;
     far.p.x += 10.;
     assert!(!Home::work(w, far));
-    w.step(far, 0.25);
+    // From rest the wheel waits for a gust that can twist the flax.
+    for _ in 0..24 { if w.home.turns == 0. { w.step(far, 0.25); } }
     assert!(w.home.turns > 0. && w.home.feed.len() == 4);
     let progress = w.home.turns;
     w.step(builder, 0.);

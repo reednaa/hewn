@@ -23,6 +23,7 @@ Long unbroken lengths of wood have an implicit grain profile. A cross section ga
 | Gathered objects | `artifact.rs`, `inventory.rs`, `assembly.rs` | Counts are views over particular objects. Joints keep their inputs. Bow stiffness, draw and drift use the selected limbs. |
 | Construction | `housing_stock.rs`, `housing_art.rs`, `housing_contact.rs` | Fit the actual poles, stones and bindings. Use their geometry for obstructions. Return the same objects on removal. |
 | Homesite | `home.rs`, `housing.rs` | Keep partial deliveries at the spindle. Derive the next fitting from installed and missing pieces. |
+| Machines | `machines.rs`, `motor.rs`, `winch.rs` | Every part has a mass, a material and a place on a joint. Book each joule and each gram of gas, so that fuel equals work, friction, heat and exhaust. |
 
 ## Workshop, designs and construction
 
@@ -44,7 +45,7 @@ The [USDA Wood Handbook](https://research.fs.usda.gov/download/treesearch/37427.
 
 PackingLayout in `packing.rs` rasterizes each mesh into a rotated footprint. Occupied cells share a millimetre depth budget across matching layers. Fibres and cord bundle at reduced thickness. `inventory.rs` checks weight and spatial fit during transfers. The pack, baskets and shortcuts refer to identities, and the workbench uses a separate paged list so every layer remains accessible. Loading a hand-packed arrangement validates each saved placement directly.
 
-Each landscape can hold one wind spindle. Local gust speed, arm length and load drive a one-way rotation on the meadow's 120 Hz clock. The lengths of the two stems determine the turns needed for a splice. Each completed pair passes through `workshop::twist` and enters the same stock used to fit the house. A save keeps the hardware, queued pairs, rotational progress and delivered pieces in an optional block after the inventory layout. Idle rotation earns no credit. The post has a simple collision radius. The vanes and stacked supplies are visual and have no impact response. [home.rs](Tests/home.rs) checks both ownership and shelter, moving the player between gathering stops.
+Each landscape can hold one wind spindle. The wind pushes the vanes of a shaft from [rotation.rs](Engine/rotation.rs), and twisting the fibre holds it back, so a lull lets it run down and a gust brings it up to speed. The lengths of the two stems determine the turns needed for a splice. Each completed pair passes through `workshop::twist` and enters the same stock used to fit the house. A save keeps the hardware, queued pairs, rotational progress and delivered pieces in an optional block after the inventory layout. Idle rotation earns no credit. The post has a simple collision radius. The vanes and stacked supplies are visual and have no impact response. [home.rs](Tests/home.rs) checks both ownership and shelter, moving the player between gathering stops.
 
 `panel_layout.rs` defines the rectangles that both `panel_art.rs` and `interface.rs` use. A drag records its source identity. Releasing over a destination rechecks ownership. Transfers between containers still go through the capacity and material checks in `storage.rs`. The workbench distinguishes real specimens, stand-ins and previous step references. A guide can replace a suggested piece only when the replacement fits the role. For equipment patterns the preview and the exchange use the same ordered specimens.
 
@@ -86,6 +87,20 @@ Stone and the tool share contact work. A chip leaves the same triangle skin used
 
 A shelter takes a hit through the actual fitted triangle. Its local wood solver can release part of a bearing pole. A support graph propagates the loss to other members. Freed timbers enter the same falling-body solver as a tree. Loose fittings, baskets and their contents retain the corresponding object records. [Ruin](Tests/ruin.rs) verifies all three landscapes.
 
+## Machines, gas and fire
+
+Three laws in `Engine/` know nothing about engines. [gas.rs](Engine/gas.rs) keeps a volume of mixed gas by its mass and energy, and lets it flow through an opening until the flow reaches the speed of sound. [burning.rs](Engine/burning.rs) lights a mixture at a point and moves the flame through it at the speed that its richness, heat and movement allow. [rotation.rs](Engine/rotation.rs) turns shafts, slides pistons, slips clutches and winds ropes. [laws.rs](Tests/laws.rs) checks them against textbook values.
+
+[motor.rs](Game/motor.rs) and [winch.rs](Game/winch.rs) only connect those laws. Nothing in them says when to fire, how fast to run or how strongly to pull. The handle turns the crank. The piston draws air through a throat, which lifts petrol from its jet. The spark lights what is there. The same step then explains why the engine stalls under too much load, why it never starts in a vacuum and why a thin wall bursts. [motor.rs](Tests/motor.rs) runs those cases and adds up the energy.
+
+[machine.rs](Engine/machine.rs) reads a machine: sizes, joints and closed solid parts. The model and the simulation share one list of sizes, so a longer crank in [engine.json](Art/Machines/engine.json) also changes the stroke. [Build a machine](Art/Machines/README.md) explains the format. [machines.rs](Game/machines.rs) puts them into the world. Parts block walkers, arrows and thrown stones, a turning wheel injures an arm, and a burst cylinder leaves as fragments that weigh what it weighed. [machines.rs](Tests/machines.rs) checks each of those.
+
+[materials.rs](Game/materials.rs) is the one table of substances. Contact, fracture, weight and looks all read it.
+
+[cloud.rs](Engine/cloud.rs) describes gas that can be seen, and `Shaders/Gas.metal` draws it after everything solid. `Cloud.drift` is how far the whirls have moved through the gas, not where the gas is. Burning gas also casts light on what stands near it. Frames without glowing gas, gas shade or worked metal use a shorter set of shaders. `World.focus` names what is looked at closely, and its shadows get a map of their own.
+
+`--shot engine` films the first of these machines, and `bash Trials/Machines/Film.sh` renders it. [engine_exhibit.rs](Game/engine_exhibit.rs) works the handle and the clutch and moves the camera. Everything else in the picture comes from the simulation. `--blur 12` gathers twelve moments into each frame, as an open shutter would.
+
 ## Ground and performance
 
 The default survival world spans 240 by 240 metres. [WorldGenerator](Game/world_generator.rs) supplies global climate, relief and drainage fields. [Valley](Game/valley.rs) gives specimens deterministic identities and checks dry footing, headroom and a walkable route near the origin. It leaves the original resource distribution intact. See [the field tests](Trials/Landscape/README.md).
@@ -105,10 +120,11 @@ Three [CPU replays](Trials/Contact/time.rs) of the cut and landing recorded 1,28
 ## What remains approximate
 
 - The simulation uses sectional bending and connected rigid bodies between local failures. Contacts between moving timbers use tapered axes. Standing trunks act as fixed supports. Waiting for timber to settle is still necessary before cutting it again. A calculated overload is a demand before fracture and can greatly exceed the stress the material ultimately carries.
-- Each grass blade bends in three spans. Leaves shear across the vein or tear at the stalk. A pine plate approximates a spray of needles. These are thin surfaces with one-dimensional site ranges. Petals move with their head. Individual needles, water, wildlife and distant scenery have no atom-level fracture. Small airborne fragments can pass through one another. The mower follows sampled wheel heights and has no drivetrain or wheel damage solver.
+- Each grass blade bends in three spans. Leaves shear across the vein or tear at the stalk. A pine plate approximates a spray of needles. These are thin surfaces with one-dimensional site ranges. Petals move with their head. Individual needles, water, wildlife and distant scenery have no atom-level fracture. Small airborne fragments can pass through one another. The mower follows sampled wheel heights. Its blade is a shaft with a motor that slows in thick growth and cuts badly when slow. Its wheels have no damage solver.
 - Soil uses columns. The classic bed protects some root and foundation anchors and the outer rim. The generated bed permits excavation across page edges. Overhangs, caves and freely tumbling boulders need other models. The distant scenery beyond the bed is fixed.
 - The workshop interpolates a single crack surface between sampled grain boundaries. Broad strikes use up to 22 by 22 interior samples. Guided cuts and folded or open contours use up to eight samples inward from each rim vertex. It preserves the seed, offset and measured constituents of a fragment, while detailed residual bond damage belongs to the impact solver. Knots, pores and mineral phases use effective parameters. These are approximations at millimetre scale, without laboratory calibration or a full plasticity model.
 - Free placement in a valley distinguishes resting, embedding in soil and tying a joint. The classic builder treats a grounded post as anchored. The load estimate uses discrete seats, simplified lever arms and a vertical hinge axis. Cover samples nine rays. The older fixed house remains in the staged contact studies and practice scenes. Several field guides still use dedicated assembly routines for the equipment they describe.
+- Gas in a chamber is well mixed, and a flame is a ball that the walls cut off. There are no pressure waves in the pipes. The oil film, the springs and the bending of parts have no solver of their own. Machines stand where a scene puts them. They can't be built, moved or saved yet.
 - Building support follows connections. Continuous stress in every knot and lashing remains open. Bulk wood release can round at the gram level before distributing milligrams. Leaf cuts and the timber accounting checks retain subgram remainders. Contact coefficients are experimental.
 
 ## Runtime and replay

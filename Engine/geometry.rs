@@ -15,6 +15,8 @@ pub struct Geometry {
     pub batches: Batches,
     /// Vertex intervals replaced by the dynamic geometry pass.
     pub bent: Vec<(i32, i32)>,
+    /// Some of it is a worked surface.
+    pub worked: bool,
 }
 // SAFETY: a Metal command buffer may be retained, queried for its status and
 // released on any thread. Workers fill whole pages before they are drawn.
@@ -73,9 +75,10 @@ impl Geometry {
         }
         // A generation reset may reuse an idle allocation. An ordinary
         // append only writes beyond the prefix visible to earlier commands.
-        if replace { self.count = 0; }
+        if replace { self.count = 0; self.worked = false; }
         let first = self.count as usize;
         let source = &mesh.v[first..];
+        self.worked |= has_finish(source);
         // SAFETY: no command reads past `first`, see above.
         let target = unsafe { std::slice::from_raw_parts_mut(self.vertices.as_ref().unwrap().ptr::<Vertex>().add(first), next - first) };
         copy_vertices(target, source);
@@ -85,6 +88,7 @@ impl Geometry {
     }
     pub fn set(&mut self, device: &DeviceRef, mesh: &Mesh) -> Res {
         self.count = mesh.v.len() as i32;
+        self.worked = has_finish(&mesh.v);
         if self.count != 0 {
             self.vertices = Some(Buffer::with(device, &mesh.v).ok_or_else(|| Error::new("Vertex allocation failed"))?);
         }
@@ -93,6 +97,7 @@ impl Geometry {
     /// Publish `mesh` in spatial clusters. With `anchored`, `classify`
     /// divides the triangles between both streams, see `Batches::group`.
     pub fn group(&mut self, anchored: Option<&mut Geometry>, device: &DeviceRef, mesh: &Mesh, classify: impl Fn(&Vertex) -> i32 + Sync) -> Res {
+        self.worked = has_finish(&mesh.v);
         let mut failure = None;
         let mut spare = [Vec::new(), Vec::new()];
         let mut spares = spare.each_mut().map(Some);

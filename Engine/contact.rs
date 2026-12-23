@@ -179,11 +179,11 @@ impl ContactIndex {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 #[repr(u8)]
-pub enum Impact { #[default] Flight, Soil, Rock, Tree, House, Source, Basket, Arm, Person, Fragment }
+pub enum Impact { #[default] Flight, Soil, Rock, Tree, House, Source, Basket, Arm, Person, Fragment, Machine }
 impl Impact {
     pub fn from_index(i: u32) -> Option<Impact> {
         use Impact::*;
-        [Flight, Soil, Rock, Tree, House, Source, Basket, Arm, Person, Fragment].get(i as usize).copied()
+        [Flight, Soil, Rock, Tree, House, Source, Basket, Arm, Person, Fragment, Machine].get(i as usize).copied()
     }
 }
 
@@ -202,6 +202,7 @@ pub trait ContactWorld {
     fn trace_sources(&self, _from: V3, _to: V3, _hit: &mut V3) -> bool { false }
     fn trace_storage(&self, _from: V3, _to: V3, _hit: &mut V3) -> bool { false }
     fn trace_fragments(&self, _from: V3, _to: V3, _hit: &mut V3) -> bool { false }
+    fn trace_machines(&self, _from: V3, _to: V3, _hit: &mut V3) -> bool { false }
 }
 pub fn sweep_contact<W: ContactWorld + ?Sized>(w: &W, from: V3, to: V3, hit: &mut V3) -> Impact {
     let mut kind = Impact::Flight;
@@ -219,6 +220,7 @@ pub fn sweep_contact<W: ContactWorld + ?Sized>(w: &W, from: V3, to: V3, hit: &mu
     let (m, index) = w.trees();
     if index.trace(m, from, to, &mut q) { found(q, Impact::Tree); }
     if w.trace_storage(from, to, &mut q) { found(q, Impact::Basket); }
+    if w.trace_machines(from, to, &mut q) { found(q, Impact::Machine); }
     // Short swept steps also catch steep cap edges. Refine first contact
     // against the rendered surface after bracketing a sign change.
     let n = max(1, (distance(from.xz(), to.xz()) * 48.).ceil() as i32);

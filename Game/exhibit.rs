@@ -1,4 +1,6 @@
+pub use crate::engine_exhibit::EngineExhibit;
 pub use crate::field_run::*;
+pub use crate::gas_exhibit::*;
 pub use crate::impact_study::*;
 pub use crate::walker::*;
 use crate::error::{fail, Error, Res};
@@ -7,6 +9,8 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub struct Exhibit {
     pub impact: ImpactStudy,
+    pub engine: Option<EngineExhibit>,
+    pub gas: Option<GasExhibit>,
     pub ready: bool, pub using_tool: bool, pub released: bool,
     pub count: i32, pub id: i32,
     pub elapsed: f32, pub release_time: f32,
@@ -16,7 +20,7 @@ pub struct Exhibit {
 }
 impl Default for Exhibit {
     fn default() -> Self {
-        Exhibit { impact: ImpactStudy::default(), ready: false, using_tool: false, released: false, count: 0, id: -1, elapsed: 0., release_time: -1.,
+        Exhibit { impact: ImpactStudy::default(), engine: None, gas: None, ready: false, using_tool: false, released: false, count: 0, id: -1, elapsed: 0., release_time: -1.,
             site: V3::ZERO, operator_eye: Eye::default(), visitor: Walker::default() }
     }
 }
@@ -26,11 +30,13 @@ fn swing(w: &mut World, e: Eye) -> bool {
     used
 }
 impl Exhibit {
+    /// How many moments a frame of film needs. Slow motion needs fewer.
+    pub fn shutter(&self, most: i32) -> i32 { self.engine.as_ref().map_or(most, |e| e.shutter(most)) }
     pub fn has(shot: &str) -> bool {
-        ImpactStudy::has(shot) || matches!(shot, "drop" | "practice" | "grasscut" | "bough" | "pinewind" | "fern" | "leafwalk" | "meadowwalk"
+        ImpactStudy::has(shot) || EngineExhibit::has(shot) || GasExhibit::has(shot) || matches!(shot, "drop" | "practice" | "grasscut" | "bough" | "pinewind" | "fern" | "leafwalk" | "meadowwalk"
             | "stone" | "landing" | "canopy" | "notch" | "cutaway" | "specimen" | "select" | "inspectbow" | "frame" | "roof" | "timber"
             | "buck" | "haul" | "start" | "axe" | "pick" | "bow" | "spade" | "archery" | "fell" | "mine" | "build" | "home" | "inside"
-            | "pack" | "materials" | "craft" | "fallen" | "entry" | "basket" | "store" | "notes" | "wound" | "limb")
+            | "pack" | "materials" | "craft" | "fallen" | "entry" | "basket" | "store" | "notes" | "wound" | "limb" | "slice")
     }
     /// The pine beside the outcrop in the landing regression. This selects
     /// a specimen. Its broken bonds, direction of fall and contacts are solved.
@@ -48,6 +54,8 @@ impl Exhibit {
             self.ready = true;
             return Ok(());
         }
+        if EngineExhibit::has(shot) { self.engine = Some(EngineExhibit::new(w)?); self.ready = true; return Ok(()); }
+        if GasExhibit::has(shot) { self.gas = Some(GasExhibit::new(w)); self.ready = true; return Ok(()); }
         match shot {
             "leafwalk" | "meadowwalk" => {
                 let p = if shot == "leafwalk" { v2(w.path(12.2), 12.2) } else { v2(-2.1, 10.48) };
@@ -58,6 +66,10 @@ impl Exhibit {
                 if shot == "materials" { self.operator_eye.look_at(w.survival.focus(0)); }
             }
             "wound" => self.wounded(w)?,
+            "slice" => {
+                w.bench = Some(Box::new(crate::slice_exhibit::Bench::new(w)?));
+                self.operator_eye = w.camera(0.);
+            }
             "limb" => {
                 let eye = w.camera(0.);
                 let at = eye.p.xz() + eye.forward().xz() * 1.9;
@@ -301,6 +313,8 @@ impl Exhibit {
     pub fn animate(&mut self, w: &mut World, shot: &str, t: f32, dt: f32) -> Res<Eye> {
         if !self.ready { self.start(w, shot)?; }
         if ImpactStudy::has(shot) { return Ok(self.impact.frame(w, shot, t, dt)); }
+        if let Some(e) = &mut self.engine { return e.animate(w, shot, t, dt); }
+        if let Some(gas) = self.gas { return Ok(gas.animate(w, shot, t, dt)); }
         let tick = dt as f64;
         let mut e = self.operator_eye;
         let site = self.site;
@@ -365,6 +379,12 @@ impl Exhibit {
                 let (view, wide) = s.view(t);
                 w.step(self.operator_eye, tick);
                 return Ok(watching(view, wide, w.sitter.as_ref().unwrap().focus()));
+            }
+            "slice" => {
+                let (view, wide, focus) = w.bench.as_ref().unwrap().view(t);
+                w.look = w.bench.as_ref().unwrap().look(t);
+                w.step(self.operator_eye, tick);
+                return Ok(watching(view, wide, focus));
             }
             "notch" | "fell" | "cutaway" => return Ok(self.film_cut(w, shot, t, dt)),
             "buck" => if !self.using_tool && t > 0.16 { self.using_tool = swing(w, e); },

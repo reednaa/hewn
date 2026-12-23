@@ -5,6 +5,7 @@ pub use crate::inventory::*;
 pub use crate::soil_impact::*;
 pub use crate::stone_contact::*;
 pub use crate::wood_debris::*;
+use crate::opened::{Opened, Source};
 use shaping::Frame;
 use std::mem::take;
 
@@ -1034,10 +1035,12 @@ impl Forest {
         p.pose.origin.y += p.leaves.joint_lift;
         Self::release_leaves(&mut w.forest_mut().debris, p)
     }
-    pub fn draw(&self, mesh: &mut Mesh) {
+    /// Whatever moves, except what a look has opened.
+    pub fn draw(&self, mesh: &mut Mesh, opened: &Opened) {
         self.debris.draw(mesh);
         for p in self.wood.iter().filter(|p| p.moving()) { p.wounds(self.now, mesh); }
-        for t in self.trees.iter().filter(|t| t.stir > 0.) { t.leaves.submit(mesh, &t.shape, &Frame::default(), None); }
+        let shown = |tree: usize| opened.count(Source::Wood) == 0 || !self.spans.iter().any(|s| s.tree == tree as i32 && opened.hides(Source::Wood, s.first));
+        for (_, t) in self.trees.iter().enumerate().filter(|(i, t)| t.stir > 0. && shown(*i)) { t.leaves.submit(mesh, &t.shape, &Frame::default(), None); }
         let drawn = || self.wood.iter().filter(|p| p.moving() || p.stir > 0.);
         if self.active < 4 || crate::scheduler::config().reference {
             for p in drawn() { p.submit(mesh); }

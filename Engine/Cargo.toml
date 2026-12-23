@@ -23,3 +23,18 @@ rayon-core = { workspace = true }
 name = "shell"
 path = "../Tests/shell.rs"
 harness = false
+
+[[test]]
+name = "laws"
+path = "../Tests/laws.rs"
+harness = false
+
+[[test]]
+name = "opening"
+path = "../Tests/opening.rs"
+harness = false
+
+[[test]]
+name = "slicing"
+path = "../Tests/slicing.rs"
+harness = false

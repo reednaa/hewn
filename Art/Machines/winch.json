@@ -1,0 +1,37 @@
+{
+  "name": "winch",
+  "about": "Two pairs of gears, a rope drum with a brake, two sheaves for a beam overhead and a hook. Metres, radians, game axes. The input shaft lies on the crankshaft of the engine, so both share one origin.",
+  "sizes": {
+    "input height": 0.340,
+    "first pinion teeth": 15,
+    "first wheel teeth": 60,
+    "first module": 0.004,
+    "second pinion teeth": 14,
+    "second wheel teeth": 56,
+    "second module": 0.005,
+    "counter x": 0.150,
+    "drum x": 0.325,
+    "drum radius": 0.092,
+    "drum length": 0.240,
+    "drum z": -0.640,
+    "flange radius": 0.135,
+    "brake radius": 0.125,
+    "rope radius": 0.008,
+    "sheave radius": 0.092,
+    "sheave height": 4.000,
+    "near sheave x": 0.525,
+    "far sheave x": 1.250,
+    "eye bolt seat": 0.200,
+    "brake travel": 0.004
+  },
+  "joints": [
+    { "name": "frame", "kind": "fixed" },
+    { "name": "input", "kind": "turn", "at": [0, 0.340, -0.380], "axis": [0, 0, -1] },
+    { "name": "counter", "kind": "turn", "at": [0.150, 0.340, -0.420], "axis": [0, 0, 1] },
+    { "name": "drum", "kind": "turn", "at": [0.325, 0.340, -0.640], "axis": [0, 0, -1] },
+    { "name": "brake", "kind": "slide", "at": [0.325, 0.215, -0.800], "axis": [0, 1, 0] },
+    { "name": "near sheave", "kind": "turn", "at": [0.525, 4.000, -0.640], "axis": [0, 0, -1] },
+    { "name": "far sheave", "kind": "turn", "at": [1.250, 4.000, -0.640], "axis": [0, 0, -1] },
+    { "name": "hook", "kind": "free", "at": [1.350, 0.900, -0.640] }
+  ]
+}

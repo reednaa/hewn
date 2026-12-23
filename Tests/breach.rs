@@ -31,7 +31,7 @@ fn run(drill: Drill, print: bool) -> (World, Outcome) {
     let r = Outcome { wounds: o.wounds.len(), joules, blood: w.body.blood, tally: o.tally(0), worst, digest };
     if print {
         println!("{:4.1} mm {:.2} kg {:5.1} cm {:8}: {:4} pieces, {:3} lodged, wounds {:3} {:6.0} J {:?}, air {:.0} %, longest tick {:.0} ms", drill.thickness * 1e3, drill.charge, drill.distance * 100., if drill.grenade { "grenade" } else { "rocket" },
-            o.swarm.all.len(), o.swarm.all.iter().filter(|f| matches!(f.state, State::Lodged { .. })).count(), r.wounds, r.joules, r.tally, w.room.unwrap().air * 100., r.worst);
+            o.swarm.all.len(), o.swarm.all.iter().filter(|f| matches!(f.state, State::Lodged { .. })).count(), r.wounds, r.joules, r.tally, w.room.unwrap().air() * 100., r.worst);
     }
     (w, r)
 }
@@ -267,7 +267,7 @@ fn laws() {
     let eye = Drill::default().stage(&mut w);
     for _ in 0..360 { w.step(eye, TICK); }
     let before = w.body.breath;
-    w.room.as_mut().unwrap().air = 0.02;
+    w.room.as_mut().unwrap().fill(0.02);
     for _ in 0..600 { w.step(eye, TICK); }
     println!("breath {before:.2} in air, {:.2} after five seconds without", w.body.breath);
     assert!(before > 0.95 && w.body.breath < 0.4);

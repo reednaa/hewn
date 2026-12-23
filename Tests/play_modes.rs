@@ -78,7 +78,7 @@ fn exercise(g: &mut Game, mode: usize, play: &PlayMode) {
         hewn::breach::key(w, R);
         for _ in 0..360 { w.step(*eye, 1. / 120.); }
         assert!(w.ordnance.last_burst > 0. && w.ordnance.plates[0].shell.area() < ATTACHED);
-        assert!(!w.body.wounds.is_empty() && w.room.unwrap().air < 1.);
+        assert!(!w.body.wounds.is_empty() && w.room.unwrap().air() < 0.999);
         println!("  Hull breach, {} pieces of steel, {} wounds", w.ordnance.swarm.all.len(), w.body.wounds.len());
         // The same key sets the scene up again.
         hewn::breach::key(w, R);

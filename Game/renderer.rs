@@ -1,12 +1,13 @@
 pub use crate::debris_culling::*;
 pub use crate::distant_ground::*;
-pub use crate::frame_upload::*;
+pub use crate::gas_draw::*;
 pub use crate::geometry::*;
 pub use crate::hud::*;
 pub use crate::human_draw::*;
 pub use crate::reflection::*;
 pub use crate::valley_draw::*;
 use crate::error::{Error, Res, fail};
+use crate::opened::{Opened, Source};
 use crate::metal::{Buffer, Commands, CommandsRef, Compute, DepthState, Device, DeviceRef, Draw, EncoderRef, Kernel, Library, Pipeline, Queue,
     Texture, TextureRef, done, function, kernel, ns_string, shader_source, size};
 use crate::work_ranges::{Shared, work_ranges};
@@ -15,6 +16,7 @@ use objc2::{AnyThread, Message};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace};
 use objc2_foundation::{NSDictionary, NSError, NSString};
 use objc2_metal::*;
+use std::borrow::Cow;
 use std::mem::{offset_of, take};
 use std::ptr::NonNull;
 use std::sync::OnceLock;
@@ -36,8 +38,11 @@ pub struct Uniforms {
     pub sun: V4, pub screen: V4, pub light_x: V4, pub light_y: V4,
     pub lights: [V3; 6],
     pub observer: V4, pub paint: V4, pub quality: V4, pub hydro: V4, pub basin: V4, pub state: V4,
+    /// Centre of the close shadow map and of the gas shadows, and one over their radius. Zero without one.
+    pub focus: V4, pub veil: V4,
+    pub lamps: [HotSpot; LAMPS],
 }
-const _: () = assert!(size_of::<Uniforms>() == 320 && align_of::<Uniforms>() == 16);
+const _: () = assert!(size_of::<Uniforms>() == 736 && align_of::<Uniforms>() == 16);
 const _: () = assert!(offset_of!(Uniforms, sun) == 64 && offset_of!(Uniforms, screen) == 80 && offset_of!(Uniforms, lights) == 128);
 const _: () = assert!(offset_of!(Uniforms, observer) == 224 && offset_of!(Uniforms, quality) == 256 && offset_of!(Uniforms, basin) == 288);
 
@@ -49,6 +54,8 @@ pub struct TreeBuffers {
     pub blocks: Vec<Geometry>, pub first_span: usize, pub count: i32, pub revision: i32,
     /// Where the leaves of each tree of a block begin. Its wood comes first.
     crowns: Vec<Vec<i32>>,
+    /// Block and start of the trees that a look has opened.
+    opened: Vec<(usize, i32)>,
 }
 /// The part of a tree which one pipeline draws. Shadows need all of it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -98,22 +105,26 @@ impl TreeBuffers {
         }
         Ok(())
     }
-    pub fn pose(&mut self, forest: &Forest) {
+    pub fn pose(&mut self, forest: &Forest, opened: &Opened) {
         let mut spans = forest.spans[self.first_span.min(forest.spans.len())..].iter();
-        for block in &mut self.blocks {
+        self.opened.clear();
+        for (i, block) in self.blocks.iter_mut().enumerate() {
             block.bent.clear();
             for range in &block.batches.groups {
-                if forest.stirring(spans.next().unwrap()) { block.bent.push((range.start, range.start + range.count)); }
+                let span = spans.next().unwrap();
+                if opened.hides(Source::Wood, span.first) { self.opened.push((i, range.start)); }
+                if forest.stirring(span) { block.bent.push((range.start, range.start + range.count)); }
             }
         }
     }
     pub fn draw(&self, e: &EncoderRef, view: Option<&Frustum>, dynamic: bool, tissue: Tissue) {
-        for (block, crowns) in self.blocks.iter().zip(&self.crowns) {
+        for (i, (block, crowns)) in self.blocks.iter().zip(&self.crowns).enumerate() {
             if block.count == 0 { continue; }
             e.vertex_buffer(block.vertices.as_ref(), 0, 0);
             let (mut start, mut end) = (0, 0);
             for (range, &crown) in block.batches.groups.iter().zip(crowns) {
-                if view.is_some_and(|v| !v.sees(&range.bounds)) || (dynamic && block.bent.iter().any(|b| b.0 == range.start)) { continue; }
+                if view.is_some_and(|v| !v.sees(&range.bounds)) || (dynamic && block.bent.iter().any(|b| b.0 == range.start))
+                    || self.opened.contains(&(i, range.start)) { continue; }
                 let (lo, hi) = match tissue {
                     Tissue::All => (range.start, range.start + range.count),
                     Tissue::Wood => (range.start, crown),
@@ -157,6 +168,8 @@ pub struct Targets {
     pub ms_color: Option<Texture>,
     pub ms_depth: Option<Texture>,
     pub finished: Option<Texture>,
+    /// Gas over the scene, and what a reflection of gas needs. Made for the first cloud.
+    pub gas: Option<Texture>, mirror_solid: Option<Texture>,
     pub history: [Option<Texture>; 2],
 }
 impl Targets {
@@ -171,15 +184,16 @@ const DEPTH: MTLPixelFormat = MTLPixelFormat::Depth32Float;
 
 /// Pipelines that every configuration needs.
 struct Pipelines {
-    sky: Pipeline, surface: Pipeline, pierced: Pipeline, marker: Pipeline, ground: Pipeline, meadow: Pipeline, meadow_light: Pipeline,
-    channel: Pipeline, shadow: Pipeline, local: Pipeline, direct: Pipeline,
+    surface: Lit, pierced: Lit, ground: Lit, meadow: Lit,
+    sky: Pipeline, marker: Pipeline, meadow_light: Pipeline,
+    channel: Pipeline, shadow: Pipeline, local: Pipeline, close: Pipeline, direct: Pipeline,
     terrain_depth: Option<Pipeline>,
-    bright: Kernel,
+    bright: Kernel, bright_gas: Kernel,
     water: Option<Kernel>,
     /// Those below belong to an anti-aliasing mode and are built on first use.
-    composite: Option<Pipeline>, spatial: Option<Pipeline>, temporal: Option<Pipeline>,
-    ms_terrain_depth: Option<Pipeline>, ms_sky: Option<Pipeline>, ms_surface: Option<Pipeline>, ms_pierced: Option<Pipeline>,
-    ms_ground: Option<Pipeline>, ms_marker: Option<Pipeline>, ms_meadow: Option<Pipeline>,
+    direct_gas: Option<Pipeline>, composite: Option<Pipeline>, composite_gas: Option<Pipeline>, spatial: Option<Pipeline>, temporal: Option<Pipeline>,
+    ms_terrain_depth: Option<Pipeline>, ms_sky: Option<Pipeline>, ms_marker: Option<Pipeline>,
+    ms_surface: Option<Lit>, ms_pierced: Option<Lit>, ms_ground: Option<Lit>, ms_meadow: Option<Lit>,
 }
 
 /// One water tick can be projected by several frames in flight.
@@ -200,6 +214,7 @@ pub struct Renderer {
     space: bool,
     marker_count: usize,
     pub valley_draw: ValleyDraw,
+    pub gas: GasDraw,
     river_uploads: [RiverUpload; 2],
     river_indices: Buffer,
     wet_cells: Vec<i32>,
@@ -219,6 +234,9 @@ pub struct Renderer {
     leaves: Texture,
     grid: Texture,
     local_shadow: Texture,
+    /// Sun depth close around the focus of the simulation. Made on first use.
+    close_shadow: Option<Texture>,
+    parts: Option<Buffer>,
     pub shadow_dirty: bool,
     pub fixed_dirty: bool,
     pub culling: bool,
@@ -228,6 +246,8 @@ pub struct Renderer {
     pub fragments: Geometry, pub pickups: Geometry, pub structures: Geometry, pub baskets: Geometry,
     pub forest: TreeBuffers,
     pub wounds: Geometry,
+    /// Scenery that a look has opened.
+    pub opened: Geometry,
     pub downwood: TreeBuffers,
     last_structure: i32,
     last_stone: i32,
@@ -346,6 +366,7 @@ fn draw_leaves(device: &DeviceRef, shaders: &Library, queue: &Queue) -> Res<Text
     Ok(sheet)
 }
 
+#[derive(Clone, Copy)]
 struct PipelineOptions { format: MTLPixelFormat, depth: bool, samples: usize, record: bool }
 const LIT: PipelineOptions = PipelineOptions { format: HDR, depth: true, samples: 1, record: false };
 const LIT_MS: PipelineOptions = PipelineOptions { samples: 4, ..LIT };
@@ -367,11 +388,26 @@ fn pipeline(device: &DeviceRef, shaders: &Library, vertex: &str, fragment: Optio
             a.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
             a.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
         }
+        // What the gas lets through is in alpha, so clouds are laid far to near.
+        if matches!(fragment, Some("gasPixel" | "gasDepth")) {
+            let a = d.colorAttachments().objectAtIndexedSubscript(0);
+            let shade = fragment == Some("gasDepth");
+            let behind = if shade { MTLBlendFactor::One } else { MTLBlendFactor::SourceAlpha };
+            a.setBlendingEnabled(true);
+            a.setSourceRGBBlendFactor(MTLBlendFactor::One);
+            a.setDestinationRGBBlendFactor(behind);
+            a.setSourceAlphaBlendFactor(MTLBlendFactor::Zero);
+            a.setDestinationAlphaBlendFactor(behind);
+        }
         if o.record { d.colorAttachments().objectAtIndexedSubscript(1).setPixelFormat(HDR); }
         d.setRasterSampleCount(o.samples);
     }
     if o.depth { d.setDepthAttachmentPixelFormat(DEPTH); }
     device.newRenderPipelineStateWithDescriptor_error(&d).map_err(|e| describe(&e))
+}
+fn lit(device: &DeviceRef, shaders: &Library, vertex: &str, fragment: &str, o: PipelineOptions) -> Res<Lit> {
+    let make = |fragment: &str| pipeline(device, shaders, vertex, Some(fragment), o);
+    Ok(Lit { plain: make(fragment)?, warm: make(&format!("{fragment}Warm"))? })
 }
 
 impl Renderer {
@@ -382,12 +418,13 @@ impl Renderer {
         };
         let queue = device.newCommandQueue().ok_or_else(|| Error::new("Could not create a Metal queue"))?;
         let mut code = shader_source("World.metal")?;
-        for part in ["Material", "Pigment", "Light", "Weather", "Meadow", "Debris", "Resolve", "Ink", "Human"] {
+        for part in ["Material", "Pigment", "Light", "Weather", "Meadow", "Debris", "Resolve", "Ink", "Human", "Finish", "Gas"] {
             let source = shader_source(&format!("{part}.metal"))?;
             code = code.replace(&format!("#include \"{part}.metal\""), &source);
         }
         let shaders = device.newLibraryWithSource_options_error(&NSString::from_str(&code), None).map_err(|e| describe(&e))?;
         let make = |vertex: &str, fragment: Option<&str>, o| pipeline(&device, &shaders, vertex, fragment, o);
+        let both = |vertex: &str, fragment: &str| lit(&device, &shaders, vertex, fragment, LIT);
         let mut hud = HUD::default();
         hud.init(&device, &shaders)?;
         let mut debris = DebrisCulling::default();
@@ -400,53 +437,60 @@ impl Renderer {
         // Adjacent triangles of one water cell share the two diagonal corners.
         let river_indices = Buffer::with(&device, &[0u16, 1, 2, 0, 2, 5]).ok_or_else(|| Error::new("Water index allocation failed"))?;
         let water = kernel(&device, &shaders, "findWater");
-        let bright = function(&shaders, "extractLight").ok_or_else(|| Error::new("extractLight is missing"))?;
+        let bright = |name: &str| -> Res<Kernel> {
+            let f = function(&shaders, name).ok_or_else(|| Error::new(format!("{name} is missing")))?;
+            device.newComputePipelineStateWithFunction_error(&f).map_err(|e| describe(&e))
+        };
         let ps = Pipelines {
-            meadow: make("meadow", Some("plainSurface"), LIT)?,
+            meadow: both("meadow", "plainSurface")?,
             meadow_light: make("meadowLight", None, DEPTH_ONLY)?,
             sky: make("full", Some("sky"), LIT)?,
-            surface: make("solid", Some("surface"), LIT)?,
-            pierced: make("pierced", Some("piercedSurface"), LIT)?,
+            surface: both("solid", "surface")?,
+            pierced: both("pierced", "piercedSurface")?,
             marker: make("geometry", Some("strikeMarker"), LIT)?,
-            ground: make("ground", Some("groundSurface"), LIT)?,
+            ground: both("ground", "groundSurface")?,
             channel: make("waterLevel", None, DEPTH_ONLY)?,
             shadow: make("lightSpace", None, DEPTH_ONLY)?,
             local: make("nearSpace", None, DEPTH_ONLY)?,
+            close: make("closeSpace", None, DEPTH_ONLY)?,
             direct: make("full", Some("composite"), FINAL)?,
             terrain_depth: if water.is_some() { Some(make("geometry", None, DEPTH_ONLY)?) } else { None },
-            bright: device.newComputePipelineStateWithFunction_error(&bright).map_err(|e| describe(&e))?,
+            bright: bright("extractLight")?, bright_gas: bright("extractFlame")?,
             water,
-            composite: None, spatial: None, temporal: None, ms_terrain_depth: None, ms_sky: None, ms_surface: None, ms_pierced: None,
+            direct_gas: None, composite: None, composite_gas: None, spatial: None, temporal: None, ms_terrain_depth: None, ms_sky: None, ms_surface: None, ms_pierced: None,
             ms_ground: None, ms_marker: None, ms_meadow: None,
         };
         crate::skin::ready()?;
         crate::body_plan::ready()?;
         let humans = HumanDraw {
-            surface: Some(make("humanBounds", Some("humanPixel"), LIT)?),
-            skin: Some(make("skinned", Some("plainSurface"), LIT)?),
+            surface: Some(both("humanBounds", "humanPixel")?),
+            skin: Some(both("skinned", "plainSurface")?),
             skin_depth: Some(make("skinnedShadow", None, DEPTH_ONLY)?),
+            skin_close: Some(make("skinnedClose", None, DEPTH_ONLY)?),
             ..HumanDraw::default()
         };
         let ds = MTLDepthStencilDescriptor::new();
         ds.setDepthCompareFunction(MTLCompareFunction::LessEqual);
         ds.setDepthWriteEnabled(true);
+        let gas = GasDraw::new(&device, &queue, &shaders, make("gasBounds", Some("gasPixel"), FLAT)?, make("gasShade", Some("gasDepth"), FLAT)?,
+            texture(&device, GasDraw::VEIL, GasDraw::VEIL, HDR, false)?)?;
         let less = device.newDepthStencilStateWithDescriptor(&ds).ok_or_else(|| Error::new("Depth state unavailable"))?;
         Ok(Renderer {
-            humans, valley_draw: ValleyDraw::default(),
+            humans, valley_draw: ValleyDraw::default(), gas,
             river_uploads: Default::default(), river_indices, wet_cells: Vec::new(), river_targets: Vec::new(),
             level_revision: -1, river_camera: Camera::default(),
             river_offset: V2::ZERO, river_level: 0., river_tiles: Vec::new(),
             hud,
             shadow: texture(&device, 2304, 2304, DEPTH, false)?,
             fine: texture(&device, 2016, 2016, DEPTH, false)?,
-            local_shadow: texture(&device, 512, 512, DEPTH, false)?,
+            local_shadow: texture(&device, 512, 512, DEPTH, false)?, close_shadow: None, parts: None,
             leaves: draw_leaves(&device, &shaders, &queue)?,
             grid: draw_grid(&device, &shaders, &queue)?,
             queue, shaders, ps, less,
             shadow_dirty: true, fixed_dirty: true, culling: true, last_sun: V3::ZERO,
             flowers:None, marker_count: 0, space: false, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
             litter: Geometry::default(), fragments: Geometry::default(), pickups: Geometry::default(), structures: Geometry::default(),
-            baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), downwood: TreeBuffers::default(),
+            baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), opened: Geometry::default(), downwood: TreeBuffers::default(),
             last_structure: -1, last_stone: -1, grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
             debris, active, stem_slot: Vec::new(), water: ReflectionWindow::default(), look: 1, inspect: 0,
             stems: None, retained: None, last_grass: -1, stem_count: 0,
@@ -595,14 +639,15 @@ impl Renderer {
         Ok(())
     }
     fn sync_mineral(&mut self, w: &World) -> Res {
-        if self.last_stone == w.stone_damage.revision { return Ok(()); }
+        let stamp = w.opened.stamp(Source::Props, w.stone_damage.revision);
+        if self.last_stone == stamp { return Ok(()); }
         // Each triangle has one material and one anchor ID.
         let flowers = &w.meadow.flowers;
-        self.objects.group(Some(&mut self.anchored), &self.device, &w.props, |v| {
+        self.objects.group(Some(&mut self.anchored), &self.device, &w.opened.rest(Source::Props, &w.props), |v| {
             let anchor = v.anchor();
             if anchor == 0 { 0 } else if flowers.stem(anchor) >= 0 { -1 } else { 1 }
         })?;
-        self.last_stone = w.stone_damage.revision;
+        self.last_stone = stamp;
         self.fixed_dirty = true;
         self.shadow_dirty = true;
         Ok(())
@@ -707,18 +752,21 @@ impl Renderer {
         let device = &self.device;
         self.litter.append(device, &w.litter.mesh, w.litter.revision, upload.submitted.as_ref())?;
         let mut fixed = false;
-        let mut refresh = |g: &mut Geometry, mesh: &Mesh, revision: i32, spread: bool| -> Res {
+        let mut refresh = |g: &mut Geometry, mesh: &Mesh, revision: i32, spread: bool, source: Option<Source>| -> Res {
+            let revision = source.map_or(revision, |s| w.opened.stamp(s, revision));
             if g.revision == revision { return Ok(()); }
+            let mesh = &*source.map_or(Cow::Borrowed(mesh), |s| w.opened.rest(s, mesh));
             if spread { g.group(None, device, mesh, |_| 0)?; }
             else { g.batches.groups.clear(); g.set(device, mesh)?; }
             g.revision = revision;
             fixed = true;
             Ok(())
         };
-        refresh(&mut self.pickups, &w.survival.mesh, w.survival.revision, w.terrain.is_some())?;
-        refresh(&mut self.baskets, &w.storage.mesh, w.storage.revision, false)?;
-        refresh(&mut self.wounds, &w.forest.wounds, w.forest.revision, false)?;
-        refresh(&mut self.structures, &w.housing.solids, w.housing.revision, false)?;
+        refresh(&mut self.pickups, &w.survival.mesh, w.survival.revision, w.terrain.is_some(), Some(Source::Loose))?;
+        refresh(&mut self.baskets, &w.storage.mesh, w.storage.revision, false, Some(Source::Baskets))?;
+        refresh(&mut self.wounds, &w.forest.wounds, w.forest.revision, false, None)?;
+        refresh(&mut self.structures, &w.housing.solids, w.housing.revision, false, Some(Source::Houses))?;
+        refresh(&mut self.opened, &w.opened.mesh, w.opened.revision, false, None)?;
         if self.forest.revision != w.forest.root_revision {
             self.forest.sync(device, &w.forest, true)?;
             self.forest.revision = w.forest.root_revision;
@@ -732,8 +780,8 @@ impl Renderer {
         self.fixed_dirty |= fixed;
         // Suppress the still copy of a touched crown while its actual
         // bent vertices are submitted through the dynamic geometry pass.
-        self.forest.pose(&w.forest);
-        self.downwood.pose(&w.forest);
+        self.forest.pose(&w.forest, &w.opened);
+        self.downwood.pose(&w.forest, &w.opened);
         self.fragments.append(device, &w.forest.debris.landed, w.forest.debris.generation, upload.submitted.as_ref())?;
         upload.meadow(device, &w.meadow, &self.stem_slot)?;
         upload.ground(device, w)?;
@@ -767,14 +815,16 @@ impl Renderer {
             self.pickups.draw(e, view);
             self.structures.draw(e, None);
             self.baskets.draw(e, None);
+            self.opened.draw(e, None);
         }
         if pass == Pass::Static { return; }
         // The soil mesh has one colour and normal per face. Keep the full
         // vertex path for inspection and the unculled comparison renderer.
         let flat = pass == Pass::Opaque && self.inspect == 0 && self.culling;
-        if flat { e.setRenderPipelineState(if ms { self.ps.ms_ground.as_ref().unwrap() } else { &self.ps.ground }); }
+        let warm = self.humans.warm;
+        if flat { e.setRenderPipelineState(if ms { self.ps.ms_ground.as_ref().unwrap() } else { &self.ps.ground }.pick(warm)); }
         self.draw_ground(e, view, flat);
-        if flat { e.setRenderPipelineState(if ms { self.ps.ms_surface.as_ref().unwrap() } else { &self.ps.surface }); }
+        if flat { e.setRenderPipelineState(if ms { self.ps.ms_surface.as_ref().unwrap() } else { &self.ps.surface }.pick(warm)); }
         e.vertex_buffer(self.anchors.as_ref(), 0, 2);
         // Anchored objects move with excavations and can leave their
         // original bounds. Keep the entire set for the editable sun map.
@@ -792,7 +842,7 @@ impl Renderer {
         }
         if self.stem_count == 0 { return; }
         e.setRenderPipelineState(if pass == Pass::Editable { &self.ps.meadow_light }
-            else if ms { self.ps.ms_meadow.as_ref().expect("multisampled meadow") } else { &self.ps.meadow });
+            else { if ms { self.ps.ms_meadow.as_ref().expect("multisampled meadow") } else { &self.ps.meadow }.pick(warm) });
         e.vertex_buffer(self.stems.as_ref(), 0, 0);
         e.vertex_buffer(self.retained.as_ref(), 0, 3);
         let draw = |first: i32, count: i32| {
@@ -842,22 +892,28 @@ impl Renderer {
             if slot.is_none() { *slot = Some(pipeline(device, shaders, vertex, fragment, o)?); }
             Ok(())
         };
+        let both = |slot: &mut Option<Lit>, vertex: &str, fragment: &str| -> Res {
+            if slot.is_none() { *slot = Some(lit(device, shaders, vertex, fragment, LIT_MS)?); }
+            Ok(())
+        };
         if next.multisample() {
             if !device.supportsTextureSampleCount(4) { fail!("4x MSAA unavailable"); }
             if ps.water.is_some() { ensure(&mut ps.ms_terrain_depth, "geometry", None, DEPTH_ONLY_MS)?; }
             ensure(&mut ps.ms_sky, "full", Some("sky"), LIT_MS)?;
-            ensure(&mut self.humans.ms_surface, "humanBounds", Some("humanPixel"), LIT_MS)?;
-            ensure(&mut self.humans.ms_skin, "skinned", Some("plainSurface"), LIT_MS)?;
-            ensure(&mut ps.ms_surface, "solid", Some("surface"), LIT_MS)?;
-            ensure(&mut ps.ms_pierced, "pierced", Some("piercedSurface"), LIT_MS)?;
+            both(&mut self.humans.ms_surface, "humanBounds", "humanPixel")?;
+            both(&mut self.humans.ms_skin, "skinned", "plainSurface")?;
+            both(&mut ps.ms_surface, "solid", "surface")?;
+            both(&mut ps.ms_pierced, "pierced", "piercedSurface")?;
             ensure(&mut ps.ms_marker, "geometry", Some("strikeMarker"), LIT_MS)?;
-            ensure(&mut ps.ms_ground, "ground", Some("groundSurface"), LIT_MS)?;
-            ensure(&mut ps.ms_meadow, "meadow", Some("plainSurface"), LIT_MS)?;
+            both(&mut ps.ms_ground, "ground", "groundSurface")?;
+            both(&mut ps.ms_meadow, "meadow", "plainSurface")?;
             next.ms_color = Some(transient(device, w, h, HDR, true)?);
             next.ms_depth = Some(transient(device, w, h, DEPTH, true)?);
         }
-        if !next.direct() {
+        if next.direct() { ensure(&mut ps.direct_gas, "full", Some("compositeGas"), FINAL)?; }
+        else {
             ensure(&mut ps.composite, "full", Some("composite"), FLAT)?;
+            ensure(&mut ps.composite_gas, "full", Some("compositeGas"), FLAT)?;
             next.finished = Some(texture(device, w, h, HDR, false)?);
             if next.temporal() {
                 ensure(&mut ps.temporal, "full", Some("temporalResolve"), PipelineOptions { record: true, ..FINAL })?;
@@ -962,6 +1018,7 @@ impl Renderer {
         let f = 1. / (0.5 * eye.fov * PI / 180.).tan();
         let lx = unit(cross(Y, w.sun));
         let ly = cross(w.sun, lx);
+        let (lamps, count) = lamps(&w.glows, eye.p, eye.forward());
         Uniforms {
             eye: vec4(eye.p, time), right: vec4(eye.right(), f * height as f32 / width as f32), top: vec4(eye.top(), f), axis: vec4(eye.forward(), 0.),
             sun: vec4(w.sun, w.scene as f32), screen: v4(world_width as f32, world_height as f32, 0., 0.),
@@ -971,7 +1028,8 @@ impl Renderer {
             paint: v4(self.look as f32, self.inspect as f32, w.meadow.clock, if w.room.is_some() { -1. } else { w.study as i32 as f32 }),
             quality: v4(self.frame.aa as f32, self.sequence as f32, 0., 0.),
             // Steps of `Scar::STEP`, as packed in a wound.
-            state: v4((w.age / Scar::STEP & 16383) as f32, 0., 0., 0.),
+            state: v4((w.age / Scar::STEP & 16383) as f32, count as f32, min(w.parts.len(), 255) as f32, 0.),
+            focus: w.focus.filter(|f| f.1 > 0.).map_or(V4::splat(0.), |(at, r)| vec4(at, 1. / r)), veil: self.gas.veil, lamps,
             ..Uniforms::default()
         }
     }
@@ -987,6 +1045,7 @@ impl Renderer {
         let e = encoder(cmd, &rp, ns_string!("Water occluders"));
         e.vertex_bytes(u, 1);
         e.vertex_buffer(self.supports.as_ref(), 0, 2);
+        e.vertex_buffer(self.parts.as_ref(), 0, 5);
         e.setDepthStencilState(Some(&self.less));
         e.setRenderPipelineState(if ms { &self.ps.ms_terrain_depth } else { &self.ps.terrain_depth }.as_ref().expect("terrain depth pipeline"));
         let camera = Frustum::new(u.eye.xyz(), u.axis.xyz(), u.right.xyz() * u.right.w, u.top.xyz() * u.top.w);
@@ -1007,21 +1066,36 @@ impl Renderer {
         e.fragment_texture(Some(&self.shadow), 0);
         e.fragment_texture(Some(&self.fine), 6);
         e.fragment_texture(Some(&self.local_shadow), 4);
-        e.fragment_texture(Some(&self.grid), 8);
+        e.fragment_texture(Some(self.close_shadow.as_ref().unwrap_or(&self.local_shadow)), 8);
+        e.fragment_texture(Some(&self.gas.depth), 9);
+        e.fragment_texture(Some(&self.grid), 12);
+    }
+    /// The gas over the scene, or over its reflection.
+    fn draw_gas(&self, cmd: &CommandsRef, u: &Uniforms, mirror: bool, valley: bool) {
+        let f = &self.frame;
+        let rp = MTLRenderPassDescriptor::renderPassDescriptor();
+        let a = attachment(&rp, 0, if mirror { f.reflection.as_deref() } else { f.gas.as_deref() });
+        if mirror { a.setLoadAction(MTLLoadAction::Load); }
+        else {
+            a.setLoadAction(MTLLoadAction::Clear);
+            a.setClearColor(MTLClearColor { red: 0., green: 0., blue: 0., alpha: 1. });
+        }
+        let e = encoder(cmd, &rp, if mirror { ns_string!("Reflected gas") } else { ns_string!("Gas") });
+        if mirror && self.water.ready { e.setScissorRect(self.water.rect); }
+        let depth = if mirror { f.mirror_solid.as_deref() } else { f.depth.as_deref() };
+        self.shadows(&e);
+        e.fragment_texture(depth, 2);
+        e.fragment_texture(if valley && !mirror { f.river.as_deref() } else { depth }, 7);
+        self.gas.draw(&e, u);
+        e.endEncoding();
     }
     fn draw_scene(&self, cmd: &CommandsRef, u: &Uniforms, mirror: bool) {
-        let mut u = *u;
-        if mirror {
-            u.eye.y = 2. * u.hydro.y - u.eye.y;
-            u.top.y *= -1.;
-            u.axis.y *= -1.;
-            u.axis.w = 1.;
-        }
         let f = &self.frame;
-        let rp = depth_pass(if mirror { f.mirror_depth.as_deref() } else { f.depth.as_deref() });
+        let gas = self.gas.count > 0;
+        let rp = depth_pass(if !mirror { f.depth.as_deref() } else if gas { f.mirror_solid.as_deref() } else { f.mirror_depth.as_deref() });
         let a = attachment(&rp, 0, if mirror { f.reflection.as_deref() } else { f.color.as_deref() });
         let d = rp.depthAttachment();
-        if mirror { d.setStoreAction(MTLStoreAction::DontCare); }
+        if mirror && !gas { d.setStoreAction(MTLStoreAction::DontCare); }
         let ms = !mirror && f.multisample();
         if ms {
             a.setTexture(f.ms_color.as_deref());
@@ -1033,11 +1107,12 @@ impl Renderer {
         }
         let e = encoder(cmd, &rp, if mirror { ns_string!("Reflection") } else { ns_string!("Opaque") });
         if mirror && self.water.ready { e.setScissorRect(self.water.rect); }
-        e.vertex_bytes(&u, 1);
-        e.fragment_bytes(&u, 1);
+        e.vertex_bytes(u, 1);
+        e.fragment_bytes(u, 1);
+        e.vertex_buffer(self.parts.as_ref(), 0, 5);
         self.shadows(&e);
         e.setDepthStencilState(Some(&self.less));
-        e.setRenderPipelineState(if ms { self.ps.ms_surface.as_ref().expect("multisampled surface") } else { &self.ps.surface });
+        e.setRenderPipelineState(if ms { self.ps.ms_surface.as_ref().expect("multisampled surface") } else { &self.ps.surface }.pick(self.humans.warm));
         let (right, top) = (u.right.xyz() * u.right.w, u.top.xyz() * u.top.w);
         let view = if mirror {
             // The vertex shader clips the mirrored scene at the water level.
@@ -1058,7 +1133,7 @@ impl Renderer {
     }
     /// Leaves and wounds, over everything they can be seen against.
     fn draw_pierced(&self, e: &EncoderRef, ms: bool, view: Option<&Frustum>, mirror: bool) {
-        e.setRenderPipelineState(if ms { self.ps.ms_pierced.as_ref().expect("multisampled leaves") } else { &self.ps.pierced });
+        e.setRenderPipelineState(if ms { self.ps.ms_pierced.as_ref().expect("multisampled leaves") } else { &self.ps.pierced }.pick(self.humans.warm));
         e.vertex_buffer(self.supports.as_ref(), 0, 2);
         e.fragment_texture(Some(&self.leaves), 7);
         let mut streams = vec![(&self.active, &self.moving)];
@@ -1069,6 +1144,7 @@ impl Renderer {
             self.pickups.draw(e, view);
             self.structures.draw(e, None);
             self.baskets.draw(e, None);
+            self.opened.draw(e, None);
             self.litter.draw(e, None);
             streams.push((&self.debris, &self.fragments));
         }
@@ -1099,6 +1175,14 @@ impl Renderer {
         self.sync(w, upload)?;
         let eye = w.viewpoint(player);
         self.focus_ground(w, eye.p)?;
+        self.gas.prepare(&self.device, if self.inspect == 0 { &w.clouds } else { &[] }, upload, eye.p)?;
+        self.parts = Some(parts(&self.device, &w.parts, upload)?);
+        let FrameSize { world_width, world_height, .. } = self.frame.size;
+        if self.gas.count != 0 && self.frame.gas.is_none() {
+            self.frame.gas = Some(texture(&self.device, world_width, world_height, HDR, false)?);
+            self.frame.mirror_solid = Some(texture(&self.device, world_width / 2, world_height / 2, DEPTH, false)?);
+        }
+        if w.focus.is_some() && self.close_shadow.is_none() { self.close_shadow = Some(texture(&self.device, 2048, 2048, DEPTH, false)?); }
         self.moving.count=crate::flower_compute::upload(&mut self.flowers,&self.device,cmd,upload,w)? as i32;
         self.space = w.room.is_some();
         self.marker_count = w.aim.marks.v.len();
@@ -1108,6 +1192,9 @@ impl Renderer {
         self.humans.prepare(&self.device, w, upload, eye.p, self.culling.then_some(&person_view))?;
         drop(_upload);
         if self.humans.count != 0 { u.observer.w = 1.; }
+        if u.observer.w == 0. { u.focus = V4::splat(0.); }
+        let streams = [&self.objects, &self.anchored, &self.structures, &self.pickups, &self.baskets, &self.litter, &self.fragments];
+        self.humans.warm = u.state.y > 0. || u.veil.w > 0. || u.focus.w > 0. || has_finish(&w.moving.v) || streams.iter().any(|g| g.worked);
         if self.temporal() {
             let p = &self.previous;
             if self.sequence != 0 && (distance(eye.p, p.eye.xyz()) > 1. || dot(eye.forward(), p.axis.xyz()) < 0.92
@@ -1166,17 +1253,41 @@ impl Renderer {
             }
             self.humans.draw(&e, false, true, false);
             e.endEncoding();
+            if u.focus.w != 0. {
+                let e = encoder(cmd, &depth_pass(self.close_shadow.as_deref()), ns_string!("Close shadows"));
+                e.setDepthStencilState(Some(&self.less));
+                e.setRenderPipelineState(&self.ps.close);
+                // What stands far off towards the sun still casts its shadow here.
+                e.setDepthClipMode(MTLDepthClipMode::Clamp);
+                e.vertex_bytes(&u, 1);
+                e.setDepthBias_slopeScale_clamp(0., 1., 0.0005);
+                self.moving.draw(&e, None);
+                self.humans.cast_close(&e);
+                e.endEncoding();
+            }
         }
-        if self.inspect == 0 && self.water.visible() && (!valley || !self.wet_cells.is_empty()) { self.draw_scene(cmd, &u, true); }
+        let gas = self.gas.count > 0;
+        if gas { self.gas.cast(cmd, &u); }
+        if self.inspect == 0 && self.water.visible() && (!valley || !self.wet_cells.is_empty()) {
+            let mut below = u;
+            below.eye.y = 2. * u.hydro.y - u.eye.y;
+            below.top.y *= -1.;
+            below.axis.y *= -1.;
+            below.axis.w = 1.;
+            self.draw_scene(cmd, &below, true);
+            if gas { self.draw_gas(cmd, &below, true, valley); }
+        }
         self.draw_scene(cmd, &u, false);
+        if gas { self.draw_gas(cmd, &u, false, valley); }
         let glow = self.frame.glow.as_ref().unwrap();
         if self.look >= 2 && self.inspect == 0 {
             let compute = cmd.computeCommandEncoder().expect("compute encoder");
             compute.setLabel(Some(ns_string!("Highlights")));
-            compute.setComputePipelineState(&self.ps.bright);
+            compute.setComputePipelineState(if gas { &self.ps.bright_gas } else { &self.ps.bright });
             unsafe {
                 compute.setTexture_atIndex(self.frame.color.as_deref(), 0);
                 compute.setTexture_atIndex(Some(glow), 1);
+                if gas { compute.setTexture_atIndex(self.frame.gas.as_deref(), 2); }
             }
             compute.dispatchThreads_threadsPerThreadgroup(size(glow.width(), glow.height(), 1), size(8, 8, 1));
             compute.endEncoding();
@@ -1194,7 +1305,13 @@ impl Renderer {
         let rp = MTLRenderPassDescriptor::renderPassDescriptor();
         attachment(&rp, 0, if direct { Some(dst) } else { f.finished.as_deref() });
         let e = encoder(cmd, &rp, ns_string!("Water and finish"));
-        e.setRenderPipelineState(if direct { &self.ps.direct } else { self.ps.composite.as_ref().expect("composite pipeline") });
+        let state = match (direct, gas) {
+            (true, false) => Some(&self.ps.direct),
+            (true, true) => self.ps.direct_gas.as_ref(),
+            (false, false) => self.ps.composite.as_ref(),
+            (false, true) => self.ps.composite_gas.as_ref(),
+        };
+        e.setRenderPipelineState(state.expect("composite pipeline"));
         e.fragment_bytes(&u, 1);
         self.shadows(&e);
         e.fragment_texture(f.color.as_deref(), 1);
@@ -1202,6 +1319,7 @@ impl Renderer {
         e.fragment_texture(river, 7);
         e.fragment_texture(f.reflection.as_deref(), 3);
         e.fragment_texture(Some(glow), 5);
+        if gas { e.fragment_texture(f.gas.as_deref(), 10); }
         e.triangles(0, 3);
         if direct && let Some(cards) = &cards { self.hud.draw(&e, cards); }
         e.endEncoding();

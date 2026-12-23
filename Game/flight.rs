@@ -19,6 +19,7 @@ impl FreeImpact {
         if normal <= 0.001 { return 0.; }
         if hit.surface==Impact::Person{return w.injure(&hit)}
         if hit.surface==Impact::Fragment{return crate::fracture::fragment(w,&hit,area)}
+        if hit.surface == Impact::Machine { return crate::machines::Machines::struck(w, &hit); }
         if hit.surface == Impact::Rock && hit.material == STONE {
             let driver = if hard { StoneDriver::Axe } else { StoneDriver::Timber };
             return w.strike_stone(&StoneStrike { face: hit.face, point: hit.point, motion: hit.motion, energy: hit.energy, area, driver }).work;
@@ -49,7 +50,7 @@ impl FreeImpact {
         let Some(mut object) = source.object.clone() else { return false };
         if (object.item!=Item::Stone || object.matter.iron>0 || object.matter.slag>0 || object.shape.v.len()>12288)
             && crate::fracture::loose(w,&source,&object,&WoodImpact{face:hit.face-source.first,..hit.clone()},(hit.span*hit.thickness).max(0.0001)){return true}
-        if hit.material == STONE || hit.material == STEEL {
+        if matches!(hit.material, STONE | STEEL | FINISH) {
             let local = shaping::inverse_point(&source.pose, hit.point);
             if let Some(change) = MineralFracture::cut(&object, &source.pose, local, hit.normal, hit.motion, hit.energy * 0.17, StoneDriver::Axe) {
                 object = change.remnant.clone();
@@ -230,7 +231,7 @@ impl Thrown {
             let closing = self.velocity - drift;
             let approach = max(0., -dot(closing, n));
             let sample = self.skin.samples.iter().position(|&p| p == hit.tool_point);
-            let stone = sample.is_some_and(|i| matches!(self.materials[i], STONE | STEEL));
+            let stone = sample.is_some_and(|i| matches!(self.materials[i], STONE | STEEL | FINISH));
             let normal_energy = 0.5 * kg * sq(approach);
             hit.energy = 0.5 * kg * length_squared(closing);
             hit.momentum = kg * approach;

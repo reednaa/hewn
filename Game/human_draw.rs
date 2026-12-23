@@ -7,6 +7,12 @@ use crate::human_voxels::anatomy::{HumanVoxels, Layer};
 use crate::skin::{Bone, Skin, BONES, CROWN, REGIONS};
 use std::collections::BTreeMap;
 
+/// Two pipelines for lit surfaces. The warm one also knows worked surfaces,
+/// light from hot things, the shade of gas and the close shadow map.
+pub struct Lit { pub plain: Pipeline, pub warm: Pipeline }
+impl Lit {
+    pub fn pick(&self, warm: bool) -> &Pipeline { if warm { &self.warm } else { &self.plain } }
+}
 #[derive(Clone, Copy, Debug, Default)]
 #[repr(C)]
 pub struct Instance { pub origin: V4, pub x: V4, pub y: V4, pub z: V4, pub extent: V4, pub phase: V4, pub fill: V4, pub chambers: V4 }
@@ -42,11 +48,15 @@ pub struct HumanDraw {
     pub count: i32,
     pub calls: i32,
     pub bytes: usize,
-    pub surface: Option<Pipeline>,
-    pub ms_surface: Option<Pipeline>,
-    pub skin: Option<Pipeline>,
-    pub ms_skin: Option<Pipeline>,
+    pub surface: Option<Lit>,
+    pub ms_surface: Option<Lit>,
+    pub skin: Option<Lit>,
+    pub ms_skin: Option<Lit>,
+    /// Which of the two pipelines of a `Lit` this frame needs.
+    pub warm: bool,
     pub skin_depth: Option<Pipeline>,
+    /// The same for the close shadow map.
+    pub skin_close: Option<Pipeline>,
     pub models: Vec<Model>,
     pub coats: BTreeMap<Vec<u32>, Coat>,
     pub worn: Vec<Worn>,
@@ -219,10 +229,14 @@ let mut mark = 0xcbf2_9ce4_8422_2325u64;
         Ok(())
     }
     pub fn draw(&self, e: &EncoderRef, ms: bool, shadow: bool, mirror: bool) {
+        let lit = if ms { &self.ms_skin } else { &self.skin };
+        self.draw_as(e, if shadow { self.skin_depth.as_ref() } else { lit.as_ref().map(|s| s.pick(self.warm)) }, ms, shadow, mirror);
+    }
+    pub fn cast_close(&self, e: &EncoderRef) { self.draw_as(e, self.skin_close.as_ref(), false, true, false); }
+    fn draw_as(&self, e: &EncoderRef, skin: Option<&Pipeline>, ms: bool, shadow: bool, mirror: bool) {
         if self.count == 0 { return; }
         if !self.worn.is_empty() {
-            let state = if shadow { &self.skin_depth } else if ms { &self.ms_skin } else { &self.skin };
-            e.setRenderPipelineState(state.as_ref().expect("skin pipeline"));
+            e.setRenderPipelineState(skin.expect("skin pipeline"));
             for (i, w) in self.worn.iter().enumerate() {
                 if w.hidden && !shadow && !mirror { continue; }
                 let m = &self.models[w.model];
@@ -235,7 +249,7 @@ let mut mark = 0xcbf2_9ce4_8422_2325u64;
         }
         if shadow || mirror || self.batches.values().all(|b| b.instances.is_empty()) { return; }
         let state = if ms { &self.ms_surface } else { &self.surface };
-        e.setRenderPipelineState(state.as_ref().expect("player pipeline"));
+        e.setRenderPipelineState(state.as_ref().expect("player pipeline").pick(self.warm));
         for b in self.batches.values() {
             if b.instances.is_empty() { continue; }
             e.vertex_buffer(self.poses.as_ref(), b.offset, 3);

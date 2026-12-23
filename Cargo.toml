@@ -467,3 +467,18 @@ path = "Trials/Contact/scar.rs"
 [[example]]
 name = "awake_probe"
 path = "Trials/Performance/awake_probe.rs"
+
+[[test]]
+name = "motor"
+path = "Tests/motor.rs"
+harness = false
+
+[[test]]
+name = "opened"
+path = "Tests/opened.rs"
+harness = false
+
+[[test]]
+name = "machines"
+path = "Tests/machines.rs"
+harness = false

@@ -56,8 +56,9 @@ app: all
 	cp Game/Info.plist $(APP)/Contents/Info.plist
 	cp Game/Hewn.icns $(APP)/Contents/Resources/
 	cp Shaders/*.metal $(APP)/Contents/Resources/Shaders/
-	mkdir -p $(APP)/Contents/Resources/Assets/Body
+	mkdir -p $(APP)/Contents/Resources/Assets/Body $(APP)/Contents/Resources/Assets/Machines
 	cp Assets/Body/* $(APP)/Contents/Resources/Assets/Body/
+	cp Assets/Machines/* $(APP)/Contents/Resources/Assets/Machines/
 	codesign --force --sign - $(APP)
 	codesign --verify --strict $(APP)
 

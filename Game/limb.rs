@@ -2,9 +2,12 @@
 //! `Art/Body` bakes it. The drawn skin and the tissue an arrow meets come from
 //! one asset and bend through one function, `Plan::bend`. A hit runs that
 //! function backwards, so the two cannot drift apart at a joint.
-use crate::error::{fail, FastMap, Res};
+use crate::error::{fail, Res};
 use crate::math::*;
 use crate::mesh::{Mesh, Vertex};
+use crate::opening::{self, Matter, Opened, Zone};
+use crate::shaping::shaping::{inverse_point, Frame};
+use crate::slicing::{Fill, Gap, Inside};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const NONE: u8 = 0;
@@ -697,23 +700,18 @@ impl Arm {
 /// The skin with its wounds, in the rest pose. Rebuilt only when a wound
 /// changes. Posing it is a separate, cheap step.
 #[derive(Default)]
-pub struct Surface { pub points: Vec<V3>, bends: Vec<Bends>, colors: Vec<C>, wet: Vec<u8>, pub tris: Vec<[u32; 3]>, pub rim: Vec<u32>, pub inner: usize,
-    /// Edges of the torn skin.
-    pub seam: Vec<[u32; 2]>,
-    /// Rings of torn skin or wound that found no partner. Should be none.
-    pub loose: usize }
+pub struct Surface { open: Opened, bends: Vec<Bends>, colors: Vec<C>, wet: Vec<u8> }
+impl std::ops::Deref for Surface { type Target = Opened; fn deref(&self) -> &Opened { &self.open } }
 
-/// Grid of the wound field, and the share of missing tissue it is cut at.
+/// Grid of the wound, and the share of missing tissue it is cut at.
 const GRID: f32 = 0.002;
 const BLUR: f32 = 0.0036;
 const LEVEL: f32 = 0.42;
 type Key = [i32; 3];
-struct Field<'a> { plan: &'a Plan, arm: &'a Arm, share: FastMap<Key, f32> }
-impl Field<'_> {
-    fn at(k: Key) -> V3 { v3(k[0] as f32, k[1] as f32, k[2] as f32) * GRID }
-    fn node(&mut self, k: Key) -> f32 {
-        if let Some(&f) = self.share.get(&k) { return f; }
-        let (p, n) = (Self::at(k), (BLUR / self.plan.cell).ceil() as i32);
+struct Torn<'a> { plan: &'a Plan, arm: &'a Arm }
+impl Matter for Torn<'_> {
+    fn gone(&self, p: V3) -> f32 {
+        let n = (BLUR / self.plan.cell).ceil() as i32;
         let (mut gone, mut all) = (0., 0.);
         // Reach a little farther when a corner lies outside the skin.
         for reach in [1., 1.7] {
@@ -726,252 +724,43 @@ impl Field<'_> {
             } } }
             if all > 0.8 { break; }
         }
-        let f = if all > 0. { gone / all } else { 0. } - LEVEL;
-        self.share.insert(k, f);
-        f
+        if all > 0. { gone / all - LEVEL } else { -LEVEL }
     }
-    /// Linear inside each of six tetrahedra per cube, like the cavity itself.
-    fn sample(&mut self, p: V3) -> f32 {
-        let q = p / GRID;
-        let k = [q.x.floor() as i32, q.y.floor() as i32, q.z.floor() as i32];
-        let f = [q.x - k[0] as f32, q.y - k[1] as f32, q.z - k[2] as f32];
-        let mut order = [0, 1, 2];
-        order.sort_by(|&a, &b| f[b].total_cmp(&f[a]));
-        let mut c = k;
-        let mut value = self.node(c) * (1. - f[order[0]]);
-        for i in 0..3 {
-            c[order[i]] += 1;
-            value += self.node(c) * (f[order[i]] - if i < 2 { f[order[i + 1]] } else { 0. });
+    fn wall(&self, p: V3, into: V3) -> Fill {
+        let (plan, arm) = (self.plan, self.arm);
+        let id = [0.0012, 0.002, 0.003, 0.0045].iter().find_map(|&r| plan.address(p + into * r).filter(|&id| !arm.open(id)));
+        let kind = id.map_or(NONE, |id| plan.kind(id));
+        let wound = [0.001, 0.002, 0.003, 0.004].iter().find_map(|&r| plan.address(p - into * r).and_then(|id| arm.open.get(&id))).map(|&w| &arm.wounds[w as usize]);
+        let mut c = mix_color(COLORS[kind as usize], 0x7a1512, if kind == BONE || kind == TENDON { 0.16 } else { 0.30 } + 0.25 * noise(p.x * 420. + p.y * 230., p.z * 420. - p.y * 310., 5));
+        let mut wet = 225.;
+        if let Some(w) = wound {
+            // It dries and clots, then fills with new red tissue.
+            c = mix_color(c, 0x4a100e, 0.55 * w.clot as f32);
+            c = mix_color(c, 0xa8443c, 0.6 * smooth(0.05, 0.6, w.progress as f32));
+            wet -= 120. * w.clot as f32;
         }
-        value
+        Fill { color: c, attrs: FLESH | (wet as u32) << 8 }
     }
 }
 
 impl Surface {
     pub fn build(plan: &Plan, arm: &Arm) -> Surface {
-        let mut s = Surface::default();
-        let mut field = Field { plan, arm, share: FastMap::default() };
-        let bin = |p: V3| [(p.x / 0.008).floor() as i32, (p.y / 0.008).floor() as i32, (p.z / 0.008).floor() as i32];
-        let mut zone: FastMap<Key, bool> = FastMap::default();
-        for w in &arm.wounds {
-            for &c in &w.cells {
-                let (b, open) = (bin(plan.site(c)), arm.open(c));
-                for x in -1..=1 { for y in -1..=1 { for z in -1..=1 { *zone.entry([b[0] + x, b[1] + y, b[2] + z]).or_insert(false) |= open; } } }
-            }
-        }
+        let zone = Zone::new(GRID, arm.wounds.iter().flat_map(|w| &w.cells).map(|&c| (plan.site(c), arm.open(c))));
+        let gone: Vec<V3> = arm.open.keys().map(|&c| plan.site(c)).collect();
+        let open = opening::open(&plan.skin, &plan.tris, &Torn { plan, arm }, &zone, &gone);
         let marks: Vec<Mark> = arm.wounds.iter().map(|w| Mark::new(plan, arm, w)).collect();
-        let mut points = plan.skin.clone();
-        let mut tints = plan.tint.clone();
-        let mut split: FastMap<(u32, u32), u32> = FastMap::default();
-        // Edges that may be split: those of every face near a wound, and all
-        // that come of splitting them. A near face may split any of its sides,
-        // so it always halves its longest. A far one only follows its
-        // neighbour's edge. Either way the lengths fall and the work ends.
-        let mut soft: std::collections::HashSet<(u32, u32)> = Default::default();
-        let key = |a: u32, b: u32| (a.min(b), a.max(b));
-        let mut work: Vec<([u32; 3], bool)> = Vec::with_capacity(plan.tris.len());
-        for &t in &plan.tris {
-            let v = t.map(|i| plan.skin[i as usize]);
-            let (lo, hi) = (bin(vmin(vmin(v[0], v[1]), v[2])), bin(vmax(vmax(v[0], v[1]), v[2])));
-            let near = !zone.is_empty() && (lo[0]..=hi[0]).any(|x| (lo[1]..=hi[1]).any(|y| (lo[2]..=hi[2]).any(|z| zone.contains_key(&[x, y, z]))));
-            if near { for i in 0..3 { soft.insert(key(t[i], t[(i + 1) % 3])); } }
-            work.push((t, near));
+        let (mut colors, mut wet) = (Vec::with_capacity(open.points.len()), Vec::with_capacity(open.points.len()));
+        for (i, (&p, o)) in open.points[..open.first].iter().zip(&open.origins).enumerate() {
+            let tone = |shift: u32| ((o.mean(|k| (plan.tint[k as usize] >> shift & 255) as f32) + 0.5) as u32) << shift;
+            let mut c = if i < plan.tint.len() { plan.tint[i] } else { tone(0) | tone(8) | tone(16) };
+            let mut w = 40;
+            if !marks.is_empty() && zone.near(p) { for m in &marks { m.paint(p, &mut c, &mut w); } }
+            colors.push(c);
+            wet.push(w);
         }
-        let mut fine = Vec::new();
-        // Split long edges near a wound. The choice belongs to the edge, so
-        // the two triangles that share it always agree.
-        while let Some((t, near)) = work.pop() {
-            let cut = |points: &[V3], a: u32, b: u32| distance_squared(points[a as usize], points[b as usize]) > sq(0.0022) && soft.contains(&key(a, b));
-            let long = (0..3).filter(|&i| cut(&points, t[i], t[(i + 1) % 3]))
-                .max_by(|&i, &j| {
-                    let l = |i: usize| distance_squared(points[t[i] as usize], points[t[(i + 1) % 3] as usize]);
-                    l(i).total_cmp(&l(j)).then((t[i] + t[(i + 1) % 3]).cmp(&(t[j] + t[(j + 1) % 3])))
-                });
-            let Some(i) = long else { fine.push(t); continue };
-            let (a, b, c) = (t[i], t[(i + 1) % 3], t[(i + 2) % 3]);
-            let m = *split.entry((a.min(b), a.max(b))).or_insert_with(|| {
-                points.push((points[a as usize] + points[b as usize]) * 0.5);
-                tints.push(mix_color(tints[a as usize], tints[b as usize], 0.5));
-                points.len() as u32 - 1
-            });
-            soft.insert(key(a, m));
-            soft.insert(key(m, b));
-            if near { soft.insert(key(m, c)); }
-            work.push(([a, m, c], near));
-            work.push(([m, b, c], near));
-        }
-        let mut value: FastMap<u32, f32> = FastMap::default();
-        let mut torn: FastMap<(u32, u32), u32> = FastMap::default();
-        for t in fine {
-            let near = t.iter().any(|&i| zone.get(&bin(points[i as usize])) == Some(&true));
-            if !near { s.tris.push(t); continue; }
-            let f = t.map(|i| *value.entry(i).or_insert_with(|| field.sample(points[i as usize])));
-            if f.iter().all(|&f| f <= 0.) { s.tris.push(t); continue; }
-            let mut ring = Vec::with_capacity(4);
-            let mut across = Vec::with_capacity(2);
-            for i in 0..3 {
-                let j = (i + 1) % 3;
-                if f[i] <= 0. { ring.push(t[i]); }
-                if (f[i] <= 0.) != (f[j] <= 0.) {
-                    let (a, b, fa, fb) = if t[i] < t[j] { (t[i], t[j], f[i], f[j]) } else { (t[j], t[i], f[j], f[i]) };
-                    let id = *torn.entry((a, b)).or_insert_with(|| {
-                        let u = clamp(fa / (fa - fb), 0.02, 0.98);
-                        points.push(blend(points[a as usize], points[b as usize], u));
-                        tints.push(mix_color(tints[a as usize], tints[b as usize], u));
-                        points.len() as u32 - 1
-                    });
-                    ring.push(id);
-                    across.push(id);
-                }
-            }
-            if let [a, b] = across[..] { s.seam.push([a, b]); }
-            for i in 2..ring.len() { s.tris.push([ring[0], ring[i - 1], ring[i]]); }
-        }
-        s.rim = torn.into_values().collect();
-        s.rim.sort_unstable();
-        let mut wet = vec![40u8; points.len()];
-        for (i, &p) in points.iter().enumerate() {
-            if marks.is_empty() || !zone.contains_key(&bin(p)) { continue; }
-            for m in &marks { m.paint(p, &mut tints[i], &mut wet[i]); }
-        }
-        s.points = points;
-        s.colors = tints;
-        s.wet = wet;
-        s.inner = s.tris.len();
-        s.cavity(plan, arm, &mut field, &zone);
-        s.bends = s.points.iter().map(|&p| plan.bends(p)).collect();
-        s
-    }
-    /// The faces inside a wound, cut from the same field as the skin's edge.
-    fn cavity(&mut self, plan: &Plan, arm: &Arm, field: &mut Field, zone: &FastMap<Key, bool>) {
-        if arm.open.is_empty() { return; }
-        let bin = |p: V3| [(p.x / 0.008).floor() as i32, (p.y / 0.008).floor() as i32, (p.z / 0.008).floor() as i32];
-        let shell = Shell::new(plan, zone);
-        let mut cubes: BTreeSet<Key> = BTreeSet::new();
-        for &c in arm.open.keys() {
-            let q = plan.site(c) / GRID;
-            for x in -3..=2 { for y in -3..=2 { for z in -3..=2 { cubes.insert([q.x.floor() as i32 + x, q.y.floor() as i32 + y, q.z.floor() as i32 + z]); } } }
-        }
-        let mut depth: FastMap<Key, f32> = FastMap::default();
-        let mut corner: FastMap<(Key, Key), u32> = FastMap::default();
-        let mut trim: FastMap<[(Key, Key); 2], u32> = FastMap::default();
-        let mut lips: Vec<[u32; 2]> = Vec::new();
-        const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
-        for cube in cubes {
-            for order in ORDERS {
-                let mut k = [cube; 4];
-                for i in 0..3 { k[i + 1] = k[i]; k[i + 1][order[i]] += 1; }
-                let f = k.map(|k| field.node(k));
-                let inside = f.iter().filter(|&&f| f > 0.).count();
-                if inside == 0 || inside == 4 { continue; }
-                let d = k.map(|k| *depth.entry(k).or_insert_with(|| shell.depth(Field::at(k))));
-                // Corners of the cut, each with its depth below the skin.
-                let (mut void, mut solid): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
-                for i in 0..4 { if f[i] > 0. { void.push(i) } else { solid.push(i) } }
-                let mut ring: Vec<(V3, f32, (Key, Key))> = Vec::new();
-                let mut edge = |a: usize, b: usize| {
-                    let (a, b) = if k[a] < k[b] { (a, b) } else { (b, a) };
-                    let u = f[a] / (f[a] - f[b]);
-                    ring.push((blend(Field::at(k[a]), Field::at(k[b]), u), blend(d[a], d[b], u), (k[a], k[b])));
-                };
-                match void.len() {
-                    1 => for &b in &solid { edge(void[0], b); },
-                    3 => for &a in &void { edge(a, solid[0]); },
-                    _ => { edge(void[0], solid[0]); edge(void[0], solid[1]); edge(void[1], solid[1]); edge(void[1], solid[0]); }
-                }
-                let toward = Field::at(k[void[0]]) - Field::at(k[solid[0]]);
-                if dot(cross(ring[1].0 - ring[0].0, ring[2].0 - ring[0].0), toward) < 0. { ring.reverse(); }
-                // Trim what would stand out of the skin.
-                let (mut face, mut lip): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
-                for i in 0..ring.len() {
-                    let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-                    if a.1 >= 0. { face.push(*corner.entry(a.2).or_insert_with(|| { self.points.push(a.0); self.points.len() as u32 - 1 })); }
-                    if (a.1 >= 0.) != (b.1 >= 0.) {
-                        // The neighbour across this face finds the same point.
-                        let id = *trim.entry(if a.2 < b.2 { [a.2, b.2] } else { [b.2, a.2] }).or_insert_with(|| {
-                            self.points.push(blend(a.0, b.0, a.1 / (a.1 - b.1)));
-                            self.points.len() as u32 - 1
-                        });
-                        face.push(id);
-                        lip.push(id);
-                    }
-                }
-                if let [a, b] = lip[..] { if a != b { lips.push([a, b]); } }
-                for i in 2..face.len() { self.tris.push([face[0], face[i - 1], face[i]]); }
-            }
-        }
-        self.weld(lips);
-        let first = self.colors.len();
-        for i in first..self.points.len() {
-            let p = self.points[i];
-            // Look away from the void for the tissue this face belongs to.
-            let g = v3(field.sample(p + X * 0.001) - field.sample(p - X * 0.001), field.sample(p + Y * 0.001) - field.sample(p - Y * 0.001), field.sample(p + Z * 0.001) - field.sample(p - Z * 0.001));
-            let into = -unit(g);
-            let id = [0.0012, 0.002, 0.003, 0.0045].iter().find_map(|&r| plan.address(p + into * r).filter(|&id| !arm.open(id)));
-            let kind = id.map_or(NONE, |id| plan.kind(id));
-            let wound = [0.001, 0.002, 0.003, 0.004].iter().find_map(|&r| plan.address(p - into * r).and_then(|id| arm.open.get(&id))).map(|&w| &arm.wounds[w as usize]);
-            let mut c = mix_color(COLORS[kind as usize], 0x7a1512, if kind == BONE || kind == TENDON { 0.16 } else { 0.30 } + 0.25 * noise(p.x * 420. + p.y * 230., p.z * 420. - p.y * 310., 5));
-            let mut wet = 225.;
-            if let Some(w) = wound {
-                // It dries and clots, then fills with new red tissue.
-                c = mix_color(c, 0x4a100e, 0.55 * w.clot as f32);
-                c = mix_color(c, 0xa8443c, 0.6 * smooth(0.05, 0.6, w.progress as f32));
-                wet -= 120. * w.clot as f32;
-            }
-            self.colors.push(c);
-            self.wet.push(wet as u8);
-        }
-        debug_assert!(self.points.iter().skip(first).all(|&p| zone.contains_key(&bin(p))));
-    }
-    /// Join the wound to the torn skin with faces that use the points of both,
-    /// so the two are one surface and no pose can part them.
-    fn weld(&mut self, lips: Vec<[u32; 2]>) {
-        let (skin, wound) = (loops(&self.seam), loops(&lips));
-        let mut taken = vec![false; wound.len()];
-        for a in &skin {
-            let gap = |b: &[u32]| a.iter().map(|&i| b.iter().map(|&j| distance(self.points[i as usize], self.points[j as usize])).fold(1., min)).sum::<f32>() / a.len() as f32;
-            let Some((g, k)) = (0..wound.len()).filter(|&k| !taken[k]).map(|k| (gap(&wound[k]), k)).min_by(|a, b| a.0.total_cmp(&b.0)) else { self.cap(a); continue };
-            if g > 0.003 { self.cap(a); continue; }
-            taken[k] = true;
-            self.zip(a, &wound[k]);
-        }
-        for (ring, taken) in wound.iter().zip(taken) { if !taken { self.cap(ring); } }
-    }
-    /// Close a speck that only one of the two surfaces shows. Anything larger
-    /// is a mistake and stays open to be counted.
-    fn cap(&mut self, ring: &[u32]) {
-        let at = |i: u32| self.points[i as usize];
-        if ring.iter().any(|&i| distance(at(i), at(ring[0])) > 0.004) { self.loose += 1; return; }
-        let along = |a: u32, b: u32| self.tris.iter().any(|t| (0..3).any(|k| t[k] == a && t[(k + 1) % 3] == b));
-        let same = along(ring[0], ring[1]);
-        for i in 2..ring.len() { self.tris.push(if same { [ring[0], ring[i], ring[i - 1]] } else { [ring[0], ring[i - 1], ring[i]] }); }
-    }
-    fn zip(&mut self, a: &[u32], b: &[u32]) {
-        let at = |i: u32| self.points[i as usize];
-        // Start both rings side by side and run them the same way around.
-        let start = (0..b.len()).min_by(|&i, &j| distance(at(b[i]), at(a[0])).total_cmp(&distance(at(b[j]), at(a[0])))).unwrap();
-        let area = |l: &[u32]| (0..l.len()).fold(V3::ZERO, |n, i| n + cross(at(l[i]) - at(l[0]), at(l[(i + 1) % l.len()]) - at(l[0])));
-        let way = if dot(area(a), area(b)) < 0. { b.len() - 1 } else { 1 };
-        let b: Vec<u32> = (0..b.len()).map(|i| b[(start + i * way) % b.len()]).collect();
-        // The cheapest strip between the rings, by the length of its rungs.
-        let (n, m) = (a.len(), b.len());
-        let rung = |i: usize, j: usize| distance(at(a[i % n]), at(b[j % m]));
-        let mut cost = vec![f32::MAX; (n + 1) * (m + 1)];
-        cost[0] = 0.;
-        for i in 0..=n { for j in 0..=m {
-            if i + j == 0 { continue; }
-            let from = min(if i > 0 { cost[(i - 1) * (m + 1) + j] } else { f32::MAX }, if j > 0 { cost[i * (m + 1) + j - 1] } else { f32::MAX });
-            cost[i * (m + 1) + j] = from + rung(i, j);
-        } }
-        let (mut i, mut j, mut strip) = (n, m, Vec::new());
-        while i + j > 0 {
-            let back = i > 0 && (j == 0 || cost[(i - 1) * (m + 1) + j] <= cost[i * (m + 1) + j - 1]);
-            if back { strip.push([a[i % n], a[i - 1], b[j % m]]); i -= 1; } else { strip.push([b[j - 1], b[j % m], a[i % n]]); j -= 1; }
-        }
-        // Face the same way as the skin, whose own faces run along `a`.
-        let along = |t: &[u32; 3]| (0..3).any(|k| t[k] == a[0] && t[(k + 1) % 3] == a[1 % n]);
-        if self.tris[..self.inner].iter().any(along) == strip.iter().any(along) { for t in &mut strip { t.swap(0, 1); } }
-        self.tris.extend(strip);
+        for f in &open.wall { colors.push(f.color); wet.push((f.attrs >> 8) as u8); }
+        let bends = open.points.iter().map(|&p| plan.bends(p)).collect();
+        Surface { open, bends, colors, wet }
     }
     /// Points of the surface in a pose, before anything is placed in the world.
     pub fn posed(&self, plan: &Plan, pose: &[f32; JOINTS]) -> Vec<V3> {
@@ -997,79 +786,56 @@ impl Surface {
     }
 }
 
-/// Follow edges from end to end into closed rings.
-fn loops(edges: &[[u32; 2]]) -> Vec<Vec<u32>> {
-    let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for &[a, b] in edges { next.entry(a).or_default().push(b); next.entry(b).or_default().push(a); }
-    let mut out = Vec::new();
-    while let Some(&first) = next.keys().next() {
-        let (mut ring, mut at) = (vec![first], first);
-        while let Some(to) = next.get_mut(&at).and_then(|n| n.pop()) {
-            if next[&at].is_empty() { next.remove(&at); }
-            if let Some(n) = next.get_mut(&to) {
-                if let Some(k) = n.iter().position(|&x| x == at) { n.swap_remove(k); }
-                if n.is_empty() { next.remove(&to); }
-            }
-            if to == first { break; }
-            ring.push(to);
-            at = to;
+/// The tissue that a cut through the resting body lays open. `place` is where
+/// the body stands.
+pub struct Flesh<'a> { pub plan: &'a Plan, pub arm: &'a Arm, pub place: Frame }
+impl Flesh<'_> {
+    /// The tissue and structure that fill most of the space around a point, so
+    /// that borders run smoothly and the cells themselves don't show. The skin
+    /// already goes around every wound, so what is gone is only passed over.
+    fn tissue(&self, p: V3) -> Option<(u8, usize, f32)> {
+        let plan = self.plan;
+        let q = (p - plan.low) / plan.cell;
+        let k = v3(q.x.floor(), q.y.floor(), q.z.floor());
+        let f = q - k;
+        let weigh = |f: f32| [0.5 * (1. - f) * (1. - f), 0.75 - (f - 0.5) * (f - 0.5), 0.5 * f * f];
+        let (a, b, c) = (weigh(f.x), weigh(f.y), weigh(f.z));
+        let mut found = [(0u8, 0usize, 0f32); 27];
+        let (mut n, mut all) = (0, 0.);
+        for i in 0..27 {
+            let (x, y, z) = (i % 3, i / 3 % 3, i / 9);
+            let Some(id) = plan.address(plan.low + (k + v3(x as f32, y as f32, z as f32) - 0.5) * plan.cell).filter(|&id| !self.arm.open(id)) else { continue };
+            let (kind, owner, w) = (plan.kind(id), plan.owner(id), a[x] * b[y] * c[z]);
+            all += w;
+            if let Some(e) = found[..n].iter_mut().find(|e| (e.0, e.1) == (kind, owner)) { e.2 += w; } else { found[n] = (kind, owner, w); n += 1; }
         }
-        next.remove(&first).filter(|n| !n.is_empty()).map(|n| next.insert(first, n));
-        if ring.len() > 2 { out.push(ring); }
-    }
-    out
-}
-
-/// Signed depth below the resting skin, near a wound.
-struct Shell { tris: Vec<[V3; 3]>, bins: FastMap<Key, Vec<u32>> }
-impl Shell {
-    const BIN: f32 = 0.008;
-    fn bin(p: V3) -> Key { [(p.x / Self::BIN).floor() as i32, (p.y / Self::BIN).floor() as i32, (p.z / Self::BIN).floor() as i32] }
-    fn new(plan: &Plan, zone: &FastMap<Key, bool>) -> Shell {
-        let mut s = Shell { tris: Vec::new(), bins: FastMap::default() };
-        for t in &plan.tris {
-            let v = t.map(|i| plan.skin[i as usize]);
-            let (a, b) = (Self::bin(vmin(vmin(v[0], v[1]), v[2])), Self::bin(vmax(vmax(v[0], v[1]), v[2])));
-            let mut keys = Vec::new();
-            for x in a[0]..=b[0] { for y in a[1]..=b[1] { for z in a[2]..=b[2] { if zone.contains_key(&[x, y, z]) { keys.push([x, y, z]); } } } }
-            if keys.is_empty() { continue; }
-            for k in keys { s.bins.entry(k).or_default().push(s.tris.len() as u32); }
-            s.tris.push(v);
-        }
-        s
-    }
-    fn depth(&self, p: V3) -> f32 {
-        let (k, mut best, mut side) = (Self::bin(p), f32::MAX, 1.);
-        for x in -1..=1 { for y in -1..=1 { for z in -1..=1 {
-            for &t in self.bins.get(&[k[0] + x, k[1] + y, k[2] + z]).into_iter().flatten() {
-                let [a, b, c] = self.tris[t as usize];
-                let q = nearest(p, a, b, c);
-                let (d, s) = (distance(p, q), dot(p - q, face(a, b, c)));
-                // At a shared edge, trust the face that looks at the point.
-                if d < best - 1e-6 || (d < best + 1e-6 && s.abs() > f32::abs(side)) { best = d; side = s; }
-            }
-        } } }
-        if best == f32::MAX { Self::BIN } else if side > 0. { -best } else { best }
+        found[..n].iter().copied().max_by(|a, b| a.2.total_cmp(&b.2)).map(|(kind, owner, w)| (kind, owner, w / all))
     }
 }
-fn nearest(p: V3, a: V3, b: V3, c: V3) -> V3 {
-    let (ab, ac, ap) = (b - a, c - a, p - a);
-    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
-    if d1 <= 0. && d2 <= 0. { return a; }
-    let bp = p - b;
-    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
-    if d3 >= 0. && d4 <= d3 { return b; }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0. && d1 >= 0. && d3 <= 0. { return a + ab * (d1 / (d1 - d3)); }
-    let cp = p - c;
-    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
-    if d6 >= 0. && d5 <= d6 { return c; }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0. && d2 >= 0. && d6 <= 0. { return a + ac * (d2 / (d2 - d6)); }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0. && d4 - d3 >= 0. && d5 - d6 >= 0. { return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6))); }
-    let n = 1. / (va + vb + vc);
-    a + ab * (vb * n) + ac * (vc * n)
+impl Inside for Flesh<'_> {
+    fn fill(&self, p: V3) -> Option<Fill> {
+        let q = inverse_point(&self.place, p);
+        let Some((kind, owner, share)) = self.tissue(q) else {
+            // The body has no tissue of its own here yet.
+            return Some(Fill { color: COLORS[SKIN as usize], attrs: FLESH | 90 << 8 });
+        };
+        let grain = noise(q.x * 620. + q.y * 90., q.z * 620. - q.y * 70., owner as u32);
+        let mut c = COLORS[kind as usize];
+        match kind {
+            // A pale sheath parts each muscle from the next.
+            MUSCLE => { c = mix_color(shade(c, 0.86 + 0.3 * grain), 0xd8b9a4, 0.7 * (1. - smooth(0.42, 0.72, share))); }
+            BONE => {
+                // Dense outside, a sponge full of marrow inside.
+                let deep = [X, -X, Y, -Y, Z, -Z].iter().all(|&d| self.plan.address(q + d * 0.0034).is_some_and(|id| self.plan.kind(id) == BONE));
+                if deep { c = mix_color(0xc9705a, 0xe2b488, smooth(0.35, 0.7, noise(q.x * 900. + q.y * 500., q.z * 900. - q.y * 430., 8))); }
+            }
+            _ => c = shade(c, 0.93 + 0.14 * grain),
+        }
+        // Each tissue has its own sheen, which also keeps the borders sharp.
+        Some(Fill { color: c, attrs: FLESH | (150 + 6 * kind as u32) << 8 })
+    }
+    fn detail(&self) -> f32 { 0.7 * self.plan.cell }
+    fn gap(&self, _: &[Vertex]) -> Gap { Gap::Straight }
 }
 
 /// What a wound leaves on the skin around it: a flush, then a scar.

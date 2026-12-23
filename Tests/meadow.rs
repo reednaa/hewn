@@ -16,6 +16,7 @@ fn main() {
     let pass = |m: &mut Meadow, height: f32, powered: bool| {
         m.mower.primed = false;
         m.mower.powered = powered;
+        m.mower.speed = if powered { Mower::SPEED } else { 0. };
         m.mower.clearance = height;
         let before = m.cuts;
         let mut eye = Eye::new(v3(0., 1.58, 6.38), 0., -1.02);

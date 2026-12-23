@@ -2,6 +2,7 @@ pub use crate::shaping::*;
 
 pub mod work {
     use crate::error::FastMap;
+    use crate::materials;
     use crate::shaping::cells;
     pub use crate::shaping::shaping::*;
     use crate::shaping::*;
@@ -12,24 +13,26 @@ pub mod work {
     pub struct Material { pub kind: Substance, pub density: f32, pub hardness: f32, pub fracture_energy: f32, pub friction: f32, pub modulus: f32 }
     pub fn material(a: &Artifact) -> Material {
         let kind = cells::kind(a);
-        let make = |density, hardness, fracture_energy, friction, modulus| Material { kind, density, hardness, fracture_energy, friction, modulus };
+        let make = |s: &materials::Substance| Material { kind, density: s.density, hardness: s.hardness, fracture_energy: s.fracture_energy, friction: s.friction, modulus: s.modulus };
         match kind {
             Substance::Iron => {
                 let hot = smooth(500., 1100., a.matter.temperature);
                 let carbon = saturate(100. * a.matter.carbon as f32 / max(1, a.milligrams()) as f32);
-                make(7850., 1.6e8 * (1. - 0.8 * hot) * (1. + 0.45 * carbon), 18000. * (1. + 0.45 * hot - 0.35 * carbon), 0.47, 200.0e9 * (1. - 0.5 * hot))
+                let m = make(&materials::IRON);
+                Material { hardness: m.hardness * (1. - 0.8 * hot) * (1. + 0.45 * carbon), fracture_energy: m.fracture_energy * (1. + 0.45 * hot - 0.35 * carbon), modulus: m.modulus * (1. - 0.5 * hot), ..m }
             }
-            Substance::Rock => make(2500., 6.0e7, 1260., 0.61, 60.0e9),
-            Substance::Ore => make(3900., 7.0e7, 1480., 0.61, 80.0e9),
-            Substance::Slag => make(2800., 4.0e7, 860., 0.59, 48.0e9),
-            Substance::Charcoal => make(290., 1.2e6, 125., 0.52, 1.0e9),
+            Substance::Rock => make(&materials::ROCK),
+            Substance::Ore => make(&materials::ORE),
+            Substance::Slag => make(&materials::SLAG),
+            Substance::Charcoal => make(&materials::CHARCOAL),
             Substance::Wood => {
                 let (wood, pine) = (crate::world::treeparts::timber(&a.shape), crate::world::treeparts::Species::Pine.wood());
-                make(420. * wood.density / pine.density, 4.0e6 * wood.strength, 460. * wood.strength, 0.48, 9.0e9 * wood.modulus / pine.modulus)
+                let m = make(&materials::WOOD);
+                Material { density: m.density * wood.density / pine.density, hardness: m.hardness * wood.strength, fracture_energy: m.fracture_energy * wood.strength, modulus: m.modulus * wood.modulus / pine.modulus, ..m }
             }
-            Substance::Plant => make(220., 2.0e5, 280., 0.72, 1.0e9),
-            Substance::Cord => make(360., 3.0e5, 560., 0.72, 1.4e9),
-            Substance::Mixed => make(0., 0., 0., 0.5, 0.),
+            Substance::Plant => make(&materials::PLANT),
+            Substance::Cord => make(&materials::CORD),
+            Substance::Mixed => Material { kind, density: 0., hardness: 0., fracture_energy: 0., friction: 0.5, modulus: 0. },
         }
     }
     #[derive(Clone, Copy, Debug)]

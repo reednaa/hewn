@@ -489,6 +489,20 @@ impl World {
             self.debris_hits(dt, &contacts, |w, _, j| w.housing.release.falling.chips[i].velocity += j / mass);
         }
     }
+    /// A wheel, a rod or a load on a rope hits whoever is in its way.
+    pub fn machine_contact(&mut self, dt: f32) {
+        if self.machines.all.is_empty() || !self.body.active { return; }
+        let mut people = vec![];
+        self.each_body(|id, body| people.push((id, body.pose[anatomy::HIPS].origin, body.drift)));
+        for (person, hips, drift) in people {
+            let sweeps = self.machines.sweeps(hips, REACH.sqrt());
+            let contacts: Vec<_> = sweeps.iter().enumerate().map(|(k, &(p, v, mass, _, _))| Bump { p, v, mass, radius: 0., limb: k as i32, person, drift }).collect();
+            self.debris_hits(dt, &contacts, |w, bump, j| {
+                let (_, _, _, machine, part) = sweeps[bump.limb as usize];
+                w.machines.recoil(machine, part, bump.p, j);
+            });
+        }
+    }
     /// A splinter of wood or stone in the air is as real as a falling tree.
     pub(crate) fn chip_contact(&mut self, dt: f32) {
         if self.forest.debris.airborne().is_empty() { return; }

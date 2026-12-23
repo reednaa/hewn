@@ -257,8 +257,8 @@ impl<'a> Archive<'a> {
         let m = &mut w.meadow;
         self.expect(m.stems.len() as i32)?;
         let before = self.reading.then(|| m.total());
-        fields!(self; m.clock, m.remainder, m.random.seed, m.cuts, m.mower.clearance, m.mower.equipped);
-        check((0..=1000000).contains(&m.cuts) && m.clock >= 0. && m.remainder.abs() < 0.02 && (0.04..=0.24).contains(&m.mower.clearance))?;
+        fields!(self; m.clock, m.remainder, m.random.seed, m.cuts, m.mower.clearance, m.mower.equipped, m.mower.speed);
+        check((0..=1000000).contains(&m.cuts) && m.clock >= 0. && m.remainder.abs() < 0.02 && (0.04..=0.24).contains(&m.mower.clearance) && (0. ..=Mower::SPEED).contains(&m.mower.speed))?;
         for cut in &mut m.retained { fields!(self; *cut); check(within(&[*cut], 1.))?; }
         m.archive(self)?;
         let stems = m.stems.len() as i32;
@@ -288,7 +288,7 @@ impl<'a> Archive<'a> {
                 Vertex { x: f32::from_bits(word(0)), y: f32::from_bits(word(1)), z: f32::from_bits(word(2)), albedo: word(3), normal: word(4), attrs: word(5) }
             }));
             // A NaN fails the comparison as well.
-            check(m.v.iter().all(|v| length_squared(v.pos()) < 4.0e6 && v.attrs & 255 <= LOOSE))?;
+            check(m.v.iter().all(|v| length_squared(v.pos()) < 4.0e6 && (v.attrs & 255 <= LOOSE || v.attrs & 255 == FINISH)))?;
         } else {
             check(n + self.out.len() < MAX_SIZE)?;
             self.out.extend_from_slice(crate::mesh::vertex_bytes(&m.v));
@@ -807,7 +807,8 @@ impl<'a> Archive<'a> {
         })
     }
     fn shaft(&mut self, sh: &mut Shaft, body: &anatomy::Human, arm: &Forearm, party:&crate::party::Party) -> Res {
-        let mut kind = sh.impact as u8;
+        // Machines aren't saved. An arrow that struck one falls to the ground.
+        let mut kind = if sh.impact == Impact::Machine { Impact::Flight } else { sh.impact } as u8;
         fields!(self; sh.point, sh.velocity, kind, sh.time, sh.drag);
         let mut object = (!self.reading).then(|| sh.object.clone());
         self.specimen(&mut object)?;

@@ -623,6 +623,12 @@ impl Actions {
                     else if change.work > 0. { "Stone cracked".into() } else { "Glancing blow".into() };
                 return w.actions.flash_for(text, 1.3);
             }
+            Impact::Machine => {
+                let spent = crate::machines::Machines::struck(w, &impact);
+                let hardness = crate::materials::STEEL_BAR.hardness;
+                Self::abrade(w, &load, &impact, hardness, load.normal - spent);
+                return w.actions.sound(Cue::Stone);
+            }
             Impact::Soil => {
                 let strike = TimberStrike { point: impact.point, normal: impact.normal, joules: load.normal, impulse: impact.momentum, ..Default::default() };
                 let amount = press_soil(&mut w.bed, &strike, load.area, impact.edge.xz() * impact.span);
@@ -787,6 +793,7 @@ impl Actions {
             }
             w.falling_contact(TICK);
             w.chip_contact(TICK);
+            w.machine_contact(TICK);
             Forest::tick(w, TICK);
             w.finish_timber();
             Airborne::step(w, TICK);
@@ -842,6 +849,7 @@ impl Actions {
         }
         if w.arm.active && !striking { gear::forearm(mesh, &w.arm); }
         if let Some(s) = &w.sitter { s.draw(mesh); }
+        if let Some(b) = &w.bench { b.draw(w.look, mesh); }
         if w.body.active { anatomy::Figure::new(mesh, &w.body).moving(); }
         if w.party.active==0 {own.airborne.draw(mesh);}
         own.haul.draw(mesh, inv);

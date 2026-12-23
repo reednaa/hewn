@@ -65,7 +65,7 @@ impl Grain {
 impl Vertex {
     #[inline(always)] pub fn grained(&self) -> bool { self.normal >> 31 != 0 }
     /// Handle of the soil column that supports this vertex, or zero.
-    #[inline(always)] pub fn anchor(&self) -> u32 { if self.grained() { 0 } else { self.attrs >> 16 } }
+    #[inline(always)] pub fn anchor(&self) -> u32 { if self.grained() || self.attrs & 255 == FINISH { 0 } else { self.attrs >> 16 } }
     #[inline] pub fn grain(&self) -> Option<Grain> {
         if !self.grained() { return None; }
         let x = ((self.attrs >> 8) & 1023) as f32 - 512.;
