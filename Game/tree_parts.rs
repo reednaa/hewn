@@ -71,11 +71,12 @@ pub mod treeparts {
     pub fn tag(m: &mut Mesh, parent: i32, role: TreeRole, a: V3, b: V3, r0: f32, r1: f32, sides: u32, first: usize) -> i32 {
         if m.tree_id == 0 { return -1; }
         let mut l = TreeLimb { a, b, r0, r1, sides, role, parent, first: first as u32,
-            count: (m.v.len() - first) as u32, uid: m.limbs.len() as u32, ..Default::default() };
+            count: (m.v.len() - first) as u32, uid: m.limbs.last().map_or(0, |l| l.uid + 1), ..Default::default() };
         if parent >= 0 { l.attach = saturate(projection(&m.limbs[parent as usize], a)); }
         l.grams = weight(m, &l);
+        // A plant that lost limbs keeps the ids of the others, so an id is no index.
         m.limbs.push(l);
-        l.uid as i32
+        m.limbs.len() as i32 - 1
     }
     #[allow(clippy::too_many_arguments)]
     pub fn rod(m: &mut Mesh, parent: i32, role: TreeRole, a: V3, b: V3, r0: f32, r1: f32, sides: i32, color: C, species: Species) -> i32 {

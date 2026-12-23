@@ -50,7 +50,17 @@ fn crown(g: &mut Mesh, r: &mut RNG, base: V3, h: f32, tint: C, q: usize, k: &Hab
     }).collect();
     let sides = [6, 9, 13][q];
     let bark = |t: f32| shade(mix_color(k.bark[0], k.bark[1], smooth(0., 0.35, t)), tone);
+    let first = g.v.len();
     let trunk = stem(g, -1, TreeRole::Trunk, &points, sides, bark, k.species);
+    // One tone runs up the whole trunk, so no joint shows as a band.
+    let count = (g.v.len() - first) / (points.len() - 1);
+    for (i, part) in g.v[first..].chunks_exact_mut(count).enumerate() {
+        let (a, b) = (points[i].0, points[i + 1].0);
+        for v in part {
+            let t = saturate(dot(v.pos() - a, b - a) / distance_squared(a, b));
+            v.tint(bark((i as f32 + t.round()) / (points.len() - 1) as f32));
+        }
+    }
     if q > 0 { roots(g, r, trunk[0], base, width, [0, 4, 6][q], bark(0.), k.species); }
     let small = clamp(h / 5.5, 0.35, 1.);
     let size = [1.65, 1.15, 0.85][q] * small;

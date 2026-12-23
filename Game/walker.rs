@@ -16,11 +16,12 @@ impl World {
         const LEGS: f32 = 0.42;
         let floor = self.floor(p);
         let mut held = 0.;
-        for n in self.survival.nodes.iter().filter(|n| !n.dropped && distance_squared(n.p.xz(), p) < 1.) {
+        for n in self.survival.nodes.iter().filter(|n| !n.dropped && distance_squared(n.p.xz(), p) < 1. && (n.p.y - floor).abs() < 1.) {
             // A cane that arches back to the ground is a snare. A reed gives way.
             held += n.objects.iter().filter(|a| a.item == Item::Fibre && a.curve > 0.09 && a.length > 0.6).count() as f32 * 0.16;
         }
-        for t in &self.forest.trees {
+        // No low limb reaches farther than this from its tree.
+        for t in self.plots.standing(p, 20., self.forest.trees.len()).into_iter().flat_map(|r| &self.forest.trees[r]) {
             if distance_squared(t.base.xz(), p) > sq(0.7 * t.height + 1.) { continue; }
             for l in t.shape.limbs.iter().filter(|l| l.role != TreeRole::Trunk && l.role != TreeRole::Root && l.role != TreeRole::Foliage) {
                 if min(l.a.y, l.b.y) > floor + 1.1 || max(l.a.y, l.b.y) < floor + 0.1 { continue; }

@@ -1154,8 +1154,11 @@ impl Renderer {
     }
     /// Hand over the blades that were planted since the last time, bin by bin.
     fn plant_blades(&mut self, w: &World) -> Res {
-        let (m, first) = (&w.meadow, self.stem_count);
+        let m = &w.meadow;
         let total = m.stems.len();
+        // Another meadow, which is not a longer version of the last one.
+        if total < self.stem_count { (self.stem_count, self.stems) = (0, None); self.grass_batches.groups.clear(); }
+        let first = self.stem_count;
         self.stem_slot.resize(total, 0);
         if total == first { return Ok(()); }
         let bytes = total * size_of::<Stem>();
@@ -1236,7 +1239,7 @@ impl Renderer {
         self.litter = Geometry::default();
         self.last_structure = -1;
         for t in [&mut self.forest, &mut self.downwood] { *t = TreeBuffers { revision: -1, ..TreeBuffers::default() }; }
-        for g in [&mut self.fragments, &mut self.structures, &mut self.baskets] { g.revision = -1; }
+        for g in [&mut self.fragments, &mut self.structures, &mut self.baskets, &mut self.wounds] { g.revision = -1; }
         self.terrain.group(None, &self.device, &w.land, |_| 0)?;
         self.last_stone = -1;
         self.last_pickups = -1;
@@ -1376,6 +1379,8 @@ impl Renderer {
             self.draw_trees(e, trees, Tissue::Leaves, ms);
             self.wounds.draw(e, None);
             self.draw_pickups(e, view, ms, true);
+            // The classic coast has trees among its scenery.
+            if self.frame.river.is_none() { for r in &self.rocks { r.fixed.draw(e, view); } }
             self.structures.draw(e, None);
             self.baskets.draw(e, None);
             self.litter.draw(e, None);

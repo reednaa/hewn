@@ -1210,6 +1210,8 @@ impl<'a> Archive<'a> {
                     let t = i / n / TILE * side + i % n / TILE;
                     moved[t / 8] |= 1 << (t % 8);
                 }
+                // A sleeper can owe what its neighbours sent, though its own cells stand still.
+                for (t, slept) in f.slept.iter().enumerate() { if slept[1] < WaterSystem::NEVER { moved[t / 8] |= 1 << (t % 8); } }
             }
             for m in &mut moved { fields!(self; *m); }
             f.calm.fill(0);

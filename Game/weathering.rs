@@ -129,7 +129,9 @@ const BUD: f32 = 240.;
 /// Hazel and willow live on in the ground. One that lost wood grows it again.
 fn sprouts(w: &World, k: usize) -> bool {
     let t = &w.forest.trees[k];
-    t.cut.changed && !t.falling() && t.shape.decay < 13 && matches!(t.shape.limbs.first().map(|l| (l.role, treeparts::species(&t.shape, l))), Some((TreeRole::Trunk, Species::Hazel | Species::Willow)))
+    // Under water it drowns, and rots like any other.
+    let drowned = w.terrain.is_some() && w.water.height(t.base.xz()) > w.ground(t.base.x, t.base.z) + 0.3;
+    !drowned && t.cut.changed && !t.falling() && t.shape.decay < 13 && matches!(t.shape.limbs.first().map(|l| (l.role, treeparts::species(&t.shape, l))), Some((TreeRole::Trunk, Species::Hazel | Species::Willow)))
 }
 /// Lengthen the shortest shoot, or start another. The shoots are wood like
 /// any other: they can be broken off, and then grow once more.
@@ -137,8 +139,6 @@ fn sprout(w: &mut World, k: usize) -> bool {
     const MOST: usize = 7;
     const TALL: f32 = 1.3;
     let t = &w.forest.trees[k];
-    let p = t.base.xz();
-    if w.terrain.is_some() && w.water.height(p) > w.ground(p.x, p.y) + 0.3 { return false; }
     let limbs = &t.shape.limbs;
     let wood = |l: &TreeLimb| l.role == TreeRole::Branch;
     let stems = limbs.iter().filter(|l| wood(l) && l.parent == 0).count();
@@ -151,7 +151,8 @@ fn sprout(w: &mut World, k: usize) -> bool {
         let (mut at, mut length) = (i, 0.);
         loop {
             let l = &limbs[at];
-            if l.r0 > woodland::SHOOT { return None; }
+            // A stem that grew with the plant goes on in an extension.
+            if l.r0 > woodland::SHOOT || !wood(l) || limbs.iter().any(|c| c.role == TreeRole::Extension && c.parent == at as i32) { return None; }
             length += distance(l.a, l.b);
             if l.parent == 0 { break; }
             at = l.parent as usize;

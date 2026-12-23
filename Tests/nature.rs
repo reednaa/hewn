@@ -148,6 +148,8 @@ fn coppice() {
         t.shape.scars.clear();
         (t.cut.changed, t.leaves, t.stir) = (true, Default::default(), 0.);
     }
+    // Limbs lost from the middle leave gaps in the ids.
+    w.forest.trees[hazel[0]].shape.limbs[0].uid = 40;
     w.forest.trees[hazel[1]].shape.decay = 200;
     w.forest.rebuild(true);
     let wood = |w: &World, k: usize| w.forest.trees[k].shape.limbs.iter().filter(|l| l.role == TreeRole::Branch).count();

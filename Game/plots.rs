@@ -64,6 +64,13 @@ impl Plots {
         (i(q.y) * self.across + i(q.x)) as usize
     }
     pub fn is_grown(&self, p: V2) -> bool { !self.used() || self.done[self.at(p)] }
+    /// Where in the forest the plants stand whose limbs may reach a circle.
+    pub fn standing(&self, p: V2, reach: f32, all: usize) -> Vec<std::ops::Range<usize>> {
+        if !self.used() { return vec![0..all]; }
+        let i = |v: f32| (((v + self.half) / SIDE as f32).floor() as i32).clamp(0, self.across - 1);
+        let (x, z) = (i(p.x - reach)..=i(p.x + reach), i(p.y - reach)..=i(p.y + reach));
+        z.flat_map(|z| x.clone().map(move |x| (z * self.across + x) as usize)).filter(|&k| self.awake(k)).map(|k| self.range(k)).collect()
+    }
     /// Bare and sleeping plots that a circle touches, the nearest first.
     fn missing(&self, p: V2, reach: f32) -> Vec<i32> {
         let i = |v: f32| (((v + self.half) / SIDE as f32).floor() as i32).clamp(0, self.across - 1);
@@ -166,6 +173,7 @@ impl Plots {
         let ahead = |v: V3| 2. * dt * length(v);
         let mut out: Vec<(V2, f32)> = w.forest.wood.iter().filter(|b| b.moving()).map(|b| (b.motion.center(&b.pose).xz(), 14.)).collect();
         out.extend(w.actions.bow.shafts.iter().filter(|s| s.impact == Impact::Flight).map(|s| (s.point.xz(), 6. + ahead(s.velocity))));
+        out.extend(w.actions.airborne.moving.iter().map(|b| (b.pose.origin.xz(), 6. + ahead(b.velocity))));
         out.extend(w.ordnance.munitions.iter().map(|m| (m.pose.origin.xz(), 6. + ahead(m.v))));
         out.extend(w.ordnance.swarm.all.iter().filter(|f| f.flying()).map(|f| (f.pose.origin.xz(), 6. + ahead(f.v))));
         out
