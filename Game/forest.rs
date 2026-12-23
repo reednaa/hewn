@@ -144,6 +144,8 @@ pub struct ForestSpan { pub first: i32, pub end: i32, pub tree: i32, pub body: i
 #[derive(Clone, Copy, Debug)]
 pub struct ForestHit { pub body: i32, pub tree: i32, pub face: i32, pub location: V3, pub plane: treeparts::Cut }
 impl Default for ForestHit { fn default() -> Self { ForestHit { body: -1, tree: -1, face: -1, location: V3::ZERO, plane: Default::default() } } }
+/// What became of wood that was bent by hand.
+pub enum Snap { Held, Cracked, Broken(Option<Box<Downwood>>) }
 #[derive(Clone, Copy, Debug)]
 pub struct ForestDamage {
     pub p: V3, pub energy: f32,
@@ -468,6 +470,48 @@ impl Forest {
         }
         self.rebuild(rooted);
         true
+    }
+    /// Bend one limb of a standing tree or a resting timber with two hands. A
+    /// piece broken off a tree is returned, since the hands are holding it.
+    pub fn snap(&mut self, tree: Option<usize>, body: Option<usize>, grip: &wood::bending::Grip) -> Snap {
+        let result = if let Some(i) = tree {
+            let t = &mut self.trees[i];
+            let role = t.shape.limbs[grip.limb as usize].role;
+            let broken = wood::bending::wrench(&mut t.shape, grip);
+            if broken.cut.failed == 0 { return Snap::Held; }
+            t.cut.changed = true;
+            if broken.cut.separated {
+                let mut loose = Downwood::default();
+                if wood::detach(&mut t.shape, &broken.cut, &mut loose.shape) {
+                    loose.id = Self::cut_id(&mut self.cuts, t.shape.tree_id);
+                    loose.grams = Downwood::weigh(&loose.shape);
+                    if !t.leaves.points.is_empty() { t.leaves.fit(&t.shape); }
+                    if t.leaves.points.is_empty() { t.stir = 0.; }
+                    if role == TreeRole::Trunk { (t.cut.felled, t.cut.pivot, t.cut.radius) = (true, broken.cut.hinge.p, broken.cut.hinge.radius); }
+                    crate::scars::settle(&mut loose.shape, self.now, false);
+                    Snap::Broken(Some(Box::new(loose)))
+                } else { broken.rollback(&mut t.shape); return Snap::Held; }
+            } else { Snap::Cracked }
+        } else {
+            let Some(i) = body else { return Snap::Held };
+            let mut p = std::mem::take(&mut self.wood[i]);
+            let broken = wood::bending::wrench(&mut p.shape, grip);
+            let mut freed = vec![];
+            let result = if broken.cut.failed == 0 { Snap::Held } else {
+                if !broken.cut.separated {
+                    // A cracked piece is still the same object.
+                    if let Some(r) = &mut p.record { std::sync::Arc::make_mut(r).shape = p.shape.clone(); }
+                    Snap::Cracked
+                }
+                else if p.wake() && self.divide(&mut p, &broken.cut, &mut freed) { p.record = None; p.id = Self::cut_id(&mut self.cuts, p.shape.tree_id); Snap::Broken(None) }
+                else { broken.rollback(&mut p.shape); Snap::Held }
+            };
+            self.wood[i] = p;
+            self.wood.extend(freed);
+            result
+        };
+        self.rebuild(true);
+        result
     }
     /// `attachment` receives the pose of the record in the hand.
     pub fn pick(&mut self, body: i32, inv: &mut Inventory, attachment: Option<&mut Frame>) -> bool {

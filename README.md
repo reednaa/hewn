@@ -51,6 +51,10 @@ Choose **First Aid → Make Bandage** with two pieces of fibre and one cord, or 
 
 **Hold Pressure** controls an opening for up to 15 seconds. Applying a bandage takes two seconds and fitting a splint takes three. Stay in reach until the action finishes. Anyone close enough can remove a treatment if they have room to carry it. Dressings wear as they absorb blood. Splints support an injured limb. Controlled minor wounds and lost blood recover over minutes of active play, twice as quickly while still. Severe damage persists. A player who cannot move can choose **Respawn Empty-Handed…**. Their gear, logbook, dressings and embedded arrows stay where they fell.
 
+### Break wood by hand
+
+Thin wood needs no axe. Aim at a bush stem, a bough, a sapling or a stick within reach and **hold E** to bend it until it snaps. The prompt appears only where two hands stand a chance, up to about 3 cm for green wood. Oak holds longer than willow, and rotten wood gives way sooner. Keep pulling if the fibres start to tear. A crack stays in the wood even if you let go. A stick broken off a plant goes into your pack if there is room.
+
 ### Remove branches
 
 Equip an axe with **2** and let the fallen wood settle. Aim at a side branch and **hold E** to cut just that branch, or aim at the trunk to work along the tree. The white outline shows the stem to keep and the rings mark the cuts. Release **E** once the bar fills. A quick tap still picks up or hauls the wood.

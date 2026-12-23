@@ -44,7 +44,8 @@ pub fn dress(m: &Mesh, now: u64, out: &mut Mesh, place: impl Fn(i32, V3) -> V3, 
             if dot(n, axis) < if s.end { 0.25 } else { 0.05 } { return; }
             for v in t {
                 let d = v.pos() - center;
-                let q = v3(dot(d, x), dot(d, y) + 16., dot(d, z));
+                // A wound is small, so it uses finer steps up the stem.
+                let q = v3(dot(d, x), dot(d, y) * 4. + 16., dot(d, z));
                 let mut w = Vertex { albedo: word, attrs: WOUND, normal: 0, ..*v };
                 w.set_pos(place(limb, v.pos()));
                 w.normal = Vertex::encode(turn(limb, v.normal_vector()));

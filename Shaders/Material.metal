@@ -1,6 +1,9 @@
 // Naturalistic surfaces, drawn from material coordinates. Every feature fades
 // to its mean as it approaches the size of a pixel, so nothing shimmers.
-enum Species : uint {Pine,Maple,Fir,Hazel};
+enum Species : uint {Pine,Maple,Fir,Hazel,Birch,Oak,Willow,Juniper};
+// The species of a grained surface, as `placed` packs it.
+uint speciesOf(uint attrs){return ((attrs>>8)&3)|((attrs>>13)&1)<<2;}
+bool broadleaved(uint species){return species!=Pine&&species!=Fir&&species!=Juniper;}
 struct Skin { float3 albedo; float height; float gloss; };
 
 float hash3(float3 p){
@@ -41,7 +44,8 @@ float3 relief(float3 n,float3 p,float h){
     float limit=1.6*abs(det)/max(1.e-9,length(slope));
     return normalize(abs(det)*n-slope*min(1.,limit));
 }
-constant float3 barkTone[4]={float3(118,80,60)/255.,float3(100,64,55)/255.,float3(84,57,55)/255.,float3(148,84,46)/255.};
+constant float3 barkTone[8]={float3(118,80,60)/255.,float3(100,64,55)/255.,float3(84,57,55)/255.,float3(148,84,46)/255.,
+    float3(205,200,188)/255.,float3(102,87,70)/255.,float3(118,106,83)/255.,float3(122,90,69)/255.};
 Skin bark(float3 g,uint species,uint girth,float pixel){
     float r=length(g.xz);
     float size=.012*exp2(float(girth));
@@ -103,6 +107,52 @@ Skin bark(float3 g,uint species,uint girth,float pixel){
         s.albedo*=1.-.3*line+.13*blister;
         s.height=.0016*blister-.0007*line;
         s.gloss=.25*blister;
+    }else if(species==Birch){
+        // White paper that peels sideways, short dark pores, and black
+        // cracked plates where an old stem has outgrown its paper.
+        float old=smoothstep(2.3,4.3,float(girth));
+        float turns=max(5.,round(6.2831853*size/.05));
+        float2 q=float2(theta*turns,g.y);
+        float pore=smoothstep(.70,.80,noise(float2(q.x*1.7,g.y*95.)))*smoothstep(.35,.6,noise(float2(q.x*.8+9.,g.y*13.)));
+        pore*=resolve(.010,pixel);
+        float curl=smoothstep(.62,.74,noise(float2(q.x*.7+31.,g.y*24.)))*resolve(.03,pixel);
+        float2 c=plates(float2(theta*turns+.6*noise(q*float2(2.,9.)),g.y/.11),turns,.95);
+        float scar=old*smoothstep(.60,.74,noise3(g*float3(6.,2.6,6.)+5.)+.12*(c.x-.5));
+        float young=1.-smoothstep(.4,2.,float(girth));
+        s.albedo=mix(float3(.80,.78,.73),float3(.93,.91,.87),broad);
+        s.albedo=mix(s.albedo,float3(.86,.69,.55),.55*curl);
+        s.albedo=mix(s.albedo,float3(.43,.27,.20),.85*young);
+        s.albedo=mix(s.albedo,float3(.20,.18,.17),.80*pore);
+        s.albedo=mix(s.albedo,mix(float3(.13,.115,.105),float3(.33,.30,.27),smoothstep(.04,.4,c.x)),scar);
+        s.height=.0011*curl-.0008*pore+.012*scar*smoothstep(.02,.35,c.x);
+        s.gloss=.10*(1.-scar);
+    }else if(species==Oak||species==Willow){
+        // Oak splits into short, deep blocks. Willow ridges cross in a net.
+        bool oak=species==Oak;
+        float width=clamp(size*(oak?.19:.22),.007,oak?.042:.05);
+        float turns=max(6.,round(6.2831853*size/width));
+        float slant=oak?0.:1.1*(noise3(g*float3(5.,2.2,5.))-.5);
+        float2 q=float2(theta*turns+slant+.7*noise(float2(theta*turns*.6,g.y*(oak?7.:4.))),g.y/(width*(oak?3.4:5.5)));
+        float2 c=plates(q,turns,.9);
+        float old=smoothstep(1.4,3.6,float(girth));
+        float seen=resolve(width*.6,pixel);
+        float crack=mix(.34,1.-smoothstep(.03,.36,c.x),seen)*old;
+        float moss=smoothstep(.57,.72,noise3(g*float3(5.,3.,5.)+17.))*old;
+        s.albedo=oak?mix(float3(.42,.375,.32),float3(.555,.51,.45),broad):mix(float3(.47,.43,.35),float3(.60,.56,.46),broad);
+        s.albedo*=.92+.17*mix(.5,c.y,seen);
+        s.albedo=mix(s.albedo,float3(.40,.45,.27),(oak?.45:.30)*moss);
+        s.albedo=mix(s.albedo,float3(.20,.165,.13),crack*.80);
+        s.height=width*(oak?-.34:-.26)*crack;
+    }else if(species==Juniper){
+        // Long red-brown strings that lift away from the stem.
+        float turns=max(7.,round(6.2831853*size/.009));
+        float2 q=float2(theta*turns+1.4*noise(float2(theta*turns*.3,g.y*6.)),g.y/.12);
+        float2 c=plates(q,turns,.95);
+        float seen=resolve(.006,pixel);
+        float gap=mix(.35,1.-smoothstep(.02,.40,c.x),seen);
+        s.albedo=mix(float3(.46,.33,.25),float3(.60,.47,.38),mix(.5,c.y,seen)*.7+broad*.3);
+        s.albedo=mix(s.albedo,float3(.24,.15,.11),.7*gap);
+        s.height=.0026*(1.-gap)*seen;
     }else{
         float line=smoothstep(.66,.76,noise(float2(theta*19.,g.y*260.)))*resolve(.004,pixel);
         s.albedo=mix(float3(.47,.32,.21),float3(.60,.435,.29),broad)*(1.+.22*line);
@@ -119,25 +169,25 @@ Skin timber(float3 g,uint species,uint girth,float pixel){
     float r=length(g.xz);
     float size=.012*exp2(float(girth));
     float wander=noise3(float3(g.x*7.,g.y*1.1,g.z*7.));
-    float span=species==Pine?.0056:species==Fir?.0047:species==Maple?.0036:.0024;
+    float span=species==Pine?.0056:species==Fir?.0047:species==Maple?.0036:species==Birch?.0032:species==Oak?.0029:species==Willow?.0068:species==Juniper?.0013:.0024;
     float phase=(r+.011*(wander-.5)*smoothstep(0.,.03,r))/span;
     float year=floor(phase),t=phase-year;
     float seen=resolve(span,pixel);
     float vigor=.7+.6*hash(float2(year,float(species)));
     float late=smoothstep(.42,.90,t)*(1.-smoothstep(.93,1.,t));
     late=mix(.33,late*vigor,seen);
-    float3 early=species==Maple?float3(.925,.82,.665):species==Fir?float3(.93,.845,.68):species==Pine?float3(.945,.80,.545):float3(.90,.77,.58);
-    float3 dark=species==Maple?float3(.79,.625,.45):species==Fir?float3(.765,.58,.38):species==Pine?float3(.775,.49,.245):float3(.70,.52,.35);
+    float3 early=species==Maple?float3(.925,.82,.665):species==Fir?float3(.93,.845,.68):species==Pine?float3(.945,.80,.545):species==Birch?float3(.93,.85,.72):species==Oak?float3(.83,.67,.47):species==Willow?float3(.93,.82,.70):species==Juniper?float3(.90,.69,.52):float3(.90,.77,.58);
+    float3 dark=species==Maple?float3(.79,.625,.45):species==Fir?float3(.765,.58,.38):species==Pine?float3(.775,.49,.245):species==Birch?float3(.83,.70,.53):species==Oak?float3(.60,.43,.27):species==Willow?float3(.79,.62,.48):species==Juniper?float3(.64,.38,.27):float3(.70,.52,.35);
     Skin s;
-    s.albedo=mix(early,dark,late*(species==Maple?.5:.78));
+    s.albedo=mix(early,dark,late*(species==Maple||species==Birch||species==Willow?.5:.78));
     // Heartwood darkens slowly from the pith outward.
     float heart=1.-smoothstep(.34,.50,r/size+.10*(wander-.5));
-    s.albedo*=mix(1.,.86,heart*(species==Pine?1.:.45))*float3(1.,1.-.035*heart,1.-.10*heart);
+    s.albedo*=mix(1.,.86,heart*(species==Pine||species==Juniper?1.:species==Oak?1.5:.45))*float3(1.,1.-.035*heart,1.-.10*heart);
     float theta=atan2(g.z,g.x);
     float fibre=noise(float2(theta*max(r,.012)*1300.+year*7.,g.y*17.));
     s.albedo*=1.+.13*(fibre-.5)*resolve(.0016,pixel);
     float ray=smoothstep(.80,.93,noise(float2(theta*46.,year*.3+g.y*28.)));
-    s.albedo*=1.+.055*ray*resolve(.003,pixel)*(species==Maple?1.8:1.);
+    s.albedo*=1.+.055*ray*resolve(.003,pixel)*(species==Oak?3.2:species==Maple?1.8:1.);
     s.albedo=mix(s.albedo,float3(.36,.21,.12),1.-smoothstep(.0008,.003,r));
     s.height=.00025*late*seen;
     s.gloss=.05;
@@ -146,7 +196,7 @@ Skin timber(float3 g,uint species,uint girth,float pixel){
 // What a lost branch left behind. `q` is the place in the wound's own axes:
 // for a side wound y runs up the stem and z around it, for an end x and z are
 // the stem's own. See Scar::word for the packing. A height below -1 is outside.
-float3 barkMean(uint species){return species==Maple?float3(.46,.425,.38):species==Fir?float3(.45,.43,.40):float3(.50,.35,.26);}
+float3 barkMean(uint species){return species==Maple?float3(.46,.425,.38):species==Fir?float3(.45,.43,.40):species==Birch?float3(.80,.78,.73):species==Oak?float3(.44,.40,.34):species==Willow?float3(.50,.46,.38):float3(.50,.35,.26);}
 Skin wound(float3 q,uint word,uint species,uint frozen,float pixel,float now){
     float R=.002*exp2(float(word&63)/8.);
     bool end=(word>>6)&1,torn=(word>>7)&1,dead=(word>>22)&1;
@@ -158,8 +208,8 @@ Skin wound(float3 q,uint word,uint species,uint frozen,float pixel,float now){
     float a=end?atan2(k.z,k.x):atan2(k.y,k.z);
     float wobble=noise(float2(cos(a),sin(a))*(torn?2.6:1.5)+seed);
     float r=end?length(k.xz):length(float2(k.z,k.y*.86));
-    float3 lip=species==Maple?float3(.56,.50,.43):species==Fir?float3(.50,.46,.42):float3(.60,.43,.32);
-    float3 bast=species==Maple?float3(.62,.42,.27):float3(.60,.33,.20);
+    float3 lip=broadleaved(species)&&species!=Hazel?float3(.56,.50,.43):species==Fir?float3(.50,.46,.42):float3(.60,.43,.32);
+    float3 bast=broadleaved(species)&&species!=Hazel?float3(.62,.42,.27):float3(.60,.33,.20);
     Skin s={float3(0),-2.,0.};
     // Bare wood: bright at first, then dry, then silver.
     Skin wood=end?timber(float3(q.x,q.y,q.z),species,min(7u,uint(max(0.,round(log2(R/.012))))),pixel)
@@ -185,7 +235,7 @@ Skin wound(float3 q,uint word,uint species,uint frozen,float pixel,float now){
         s.albedo=mix(s.albedo,lip*(.80+.35*fibre),roll);
         s.height+=roll*.10*R*sqrt(saturate((r-open)*6.));
         s.albedo*=1.-.45*step(.02,heal)*(1.-smoothstep(0.,.06,abs(r-open)));
-        float ooze=species==Maple?0.:smoothstep(.62,.80,noise(float2(a*6.+seed,2.)))*smoothstep(.70,.86,r)*(1.-smoothstep(.96,1.02,r));
+        float ooze=broadleaved(species)&&species!=Hazel?0.:smoothstep(.62,.80,noise(float2(a*6.+seed,2.)))*smoothstep(.70,.86,r)*(1.-smoothstep(.96,1.02,r));
         ooze*=smoothstep(.0,.08,hours+.04)*(dead?.6:1.);
         s.albedo=mix(s.albedo,mix(float3(.90,.58,.20),float3(.82,.74,.58),grey),.7*ooze);
         s.gloss=max(s.gloss,.8*ooze*(1.-.7*grey));
@@ -204,7 +254,7 @@ Skin wound(float3 q,uint word,uint species,uint frozen,float pixel,float now){
     float lipWidth=(rim+.20*smoothstep(0.,.35,heal))*(.55+.95*fray);
     // Sap: beads at the lower rim, a run below, then a pale crust.
     float runs=0.;
-    if(species!=Maple){
+    if(species==Hazel||!broadleaved(species)){
         for(int n=0;n<4;n++){
             float2 h=float2(hash(float2(n,seed)),hash(float2(n+7.,seed)));
             float x=(h.x-.5)*1.5+.16*(noise(float2(k.y*2.1,n+seed))-.5);
@@ -487,24 +537,45 @@ float lobed(float2 p,float size,float pixel,thread float& vein){
     }
     return best*size;
 }
-Blade lobes(float2 q,float2 w,float seed){
+// A single leaf with its stalk at the origin: oval for birch and hazel, long
+// for willow, and with rounded bays for oak.
+float oval(float2 p,float size,float pixel,uint species,thread float& vein){
+    p/=size;
+    p.y=abs(p.y);
+    float t=saturate(p.x);
+    float wide=species==Willow?.115:species==Oak?.30:species==Birch?.34:.43;
+    float belly=species==Oak?1.5:species==Birch?.72:species==Willow?.85:.95;
+    float edge=wide*sin(3.14159265*pow(t,belly));
+    if(species==Oak)edge*=1.+.30*cos(t*25.)*smoothstep(.08,.3,t);
+    float h=min(edge-p.y,min(p.x,1.-p.x)+.02);
+    vein=(1.-smoothstep(.010,.03+pixel/size,p.y))*(1.-smoothstep(.75,1.,t));
+    if(species!=Willow){
+        float rib=abs(fract((p.x-.55*p.y)*6.5)-.5)/6.5;
+        vein=max(vein,.6*(1.-smoothstep(.006,.022+pixel/size,rib)));
+    }
+    return h*size;
+}
+Blade lobes(float2 q,float2 w,uint species,float seed){
     Blade b={0.,.5,0.,0.};
     // Small leaves lie in loose rows and overlap like tiles.
-    float2 p=float2(q.x*4.4,q.y*1.75);
-    float pixel=max(w.x*4.4,w.y*1.75);
+    float2 dense=species==Willow?float2(5.2,3.1):species==Birch?float2(6.,2.6):float2(4.4,1.75);
+    float rows=species==Willow||species==Birch?3.:2.;
+    float2 p=q*dense;
+    float pixel=max(w.x*dense.x,w.y*dense.y);
     float best=-9.;
     float2 cell=floor(p/float2(.74,.88));
     for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
         float2 c=cell+float2(x,y);
-        if(c.y<-2.||c.y>1.)continue;
+        if(c.y<-rows||c.y>rows-1.)continue;
         float2 r=float2(hash(c+seed*97.),hash(c.yx+19.+seed*53.));
         float2 at=(c+float2(.18+.45*r.x,.28+.44*r.y))*float2(.74,.88);
-        if(at.x<-.15||at.x>4.05)continue;
+        if(at.x<-.15||at.x>.92*dense.x)continue;
         float a=(at.y>0.?1.:-1.)*(.35+.55*abs(at.y)*.6)+.9*(r.x-.5);
         float2 d=p-at;
         d=float2(d.x*cos(a)+d.y*sin(a),d.y*cos(a)-d.x*sin(a));
         float vein;
-        float h=lobed(d+float2(.22,0.),.62+.22*r.y,pixel,vein);
+        float h=species==Maple?lobed(d+float2(.22,0.),.62+.22*r.y,pixel,vein)
+                              :oval(d+float2(species==Willow?.62:.36,0.),(species==Willow?1.35:.80)+.26*r.y,pixel,species,vein);
         float order=h>0.?1.+fract(r.x*7.+r.y*3.):h;
         if(order>best){
             best=order;b.tone=.16+.68*fract(r.y*5.3);b.lift=d.y*1.5;
@@ -531,7 +602,7 @@ kernel void drawLeaves(texture2d_array<float,access::write> sheet [[texture(0)]]
     q.y=(q.y*2.-1.)*LeafSpan;w.y*=2.*LeafSpan;
     uint species=at.z/4u;
     float seed=float(at.z&3u)/4.+.03;
-    Blade b=species==Maple?lobes(q,w,seed):needles(q,w,species,seed);
+    Blade b=broadleaved(species)?lobes(q,w,species,seed):needles(q,w,species,seed);
     sheet.write(float4(b.cover,b.tone,b.rib,clamp(b.lift,-1.,1.)*.5+.5),at.xy,at.z,level);
 }
 Blade foliage(float2 tissue,uint kind,texture2d_array<float> sheet){

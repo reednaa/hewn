@@ -113,6 +113,8 @@ pub enum Command {
         down: bool,
         #[serde(default)]
         shift: bool,
+        #[serde(default)]
+        repeat: bool,
     },
     Pointer {
         kind: String,

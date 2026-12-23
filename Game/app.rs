@@ -2,6 +2,7 @@
 pub use crate::session::*;
 use crate::artifact::*;
 use crate::control::Command;
+use crate::breaking::Breaking;
 use crate::limbing::Limbing;
 use crate::error::{Error, Res, fail};
 use crate::metal::{Commands, MTLCommandBuffer, MTLTexture, finish};
@@ -446,7 +447,8 @@ impl Play {
     }
     fn key_down(&mut self, view: Option<&IslandView>, code: u16, shift: bool, repeat: bool) -> After {
         if self.live() { return After::Nothing; }
-        if self.remote(Command::Key{code,down:true,shift}){return After::Nothing}
+        if self.remote(Command::Key{code,down:true,shift,repeat}){return After::Nothing}
+        if self.session.world.breaking.is_some() && repeat { return After::Nothing; }
         if self.session.world.limbing.is_some() && code != key::F5 {
             if repeat { return After::Nothing; }
             Limbing::cancel(&mut self.session.world);
@@ -526,7 +528,7 @@ impl Play {
                 let id = Storage::target(w, eye);
                 if id >= 0 { self.panel_for(view, id, false); return; }
                 let moving = [key::W, key::A, key::S, key::D].iter().any(|&k| self.keys[k as usize]);
-                if moving || walker.swimming || walker.airborne || !Limbing::press(w, eye) { Actions::interact(w, eye); }
+                if moving || walker.swimming || walker.airborne || !(Limbing::press(w, eye) || Breaking::press(w, eye)) { Actions::interact(w, eye); }
             }
             key::B => {
                 w.body.inspect = false;
@@ -721,9 +723,9 @@ impl Input {
             Self::Motion(p,d,None) => game.mouse_moved(p,d),
             Self::Motion(p,d,Some(shift)) => game.mouse_dragged(p,d,shift),
             Self::Release(code) => {
-                if game.remote(Command::Key{code,down:false,shift:false}){return}
+                if game.remote(Command::Key{code,down:false,shift:false,repeat:false}){return}
                 if let Some(k) = game.keys.get_mut(code as usize) { *k = false; }
-                if code == key::E { Limbing::release(&mut game.session.world); }
+                if code == key::E { Limbing::release(&mut game.session.world); Breaking::release(&mut game.session.world); }
             }
             Self::Scroll(p,d,notch,shift) => game.scroll(p,d,notch,shift),
         }

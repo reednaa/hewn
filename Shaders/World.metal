@@ -25,7 +25,7 @@ struct Screen {
     float4 pos [[position]];
     float2 uv;
 };
-enum Material : uint {Earth,Stone,Timber,Leaf,Grass,Petal,Plaster,Metal,Water,Snow,Lamp,Highland,Bloom,Foliage,Wheel,Fallen,Falls,Steel,Handle,Loose,Wound=23};
+enum Material : uint {Earth,Stone,Timber,Leaf,Grass,Petal,Plaster,Metal,Water,Snow,Lamp,Highland,Bloom,Foliage,Wheel,Fallen,Falls,Steel,Handle,Loose,Wound=23,Flesh=24};
 constant uint Grained=1u<<16,Anchored=1u<<17;
 constant float nearZ=.045,farZ=450.;
 constexpr sampler linearClamp(coord::normalized,address::clamp_to_edge,filter::linear);
@@ -145,7 +145,7 @@ Hit placed(uint vid,Vertex a,constant U& u,device const float2* support){
     // A wound lies in the surface it marks. Lift it just clear of that.
     if((a.attrs&255)==Wound)p+=normalize(u.eye.xyz-p)*(.0006+.0011*length(u.eye.xyz-p));
     bool grained=a.normal>>31;
-    float flex=grained||(a.attrs&255)==Stone?0.:float((a.attrs>>8)&255)/255.;
+    float flex=grained||(a.attrs&255)==Stone||(a.attrs&255)==Flesh?0.:float((a.attrs>>8)&255)/255.;
     if(flex>0.&&(a.attrs&255)!=Earth){
         float t=(a.attrs&255)==Leaf?u.paint.z:u.eye.w;
         float w=sin(p.x*.84+p.z*.37+t*1.51)+.48*sin(p.z*1.6+t*2.39+p.y);
@@ -161,8 +161,8 @@ Hit placed(uint vid,Vertex a,constant U& u,device const float2* support){
     if(grained){
         // Place in the original stem. See Engine/grain.rs.
         int x=int((a.attrs>>8)&1023)-512,z=int((a.albedo>>24)|((a.normal>>24)&3)<<8)-512;
-        h.rest=float3(float(x)/800.,float(a.attrs>>18)/512.,float(z)/800.);
-        h.attrs=(a.attrs&255)|Grained|((a.normal>>26)&31)<<8;
+        h.rest=float3(float(x)/800.,float(a.attrs>>19)/256.,float(z)/800.);
+        h.attrs=(a.attrs&255)|Grained|((a.normal>>26)&31)<<8|((a.attrs>>18)&1)<<13;
     }else if((a.attrs&255)==Leaf||(a.attrs&255)==Fallen)h.attrs=(a.attrs&255)|((a.normal>>24)&127)<<8;
     else if((a.attrs&255)==Stone&&a.albedo>>24)h.attrs=Stone|(a.albedo>>24)<<8|(a.attrs>>16?Anchored:0);
     h.position=project(p,u);
@@ -307,7 +307,8 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
     }else if(Cut&&m==Wound){
         if(u.paint.y!=0.)discard_fragment();
         uint3 c=uint3(round(i.color*255.));
-        Skin s=wound(i.rest-float3(0,16,0),c.b|c.g<<8|c.r<<16,(i.attrs>>8)&3,(i.attrs>>10)&7,length(fwidth(i.rest))*.6,u.state.x);
+        float3 q=float3(i.rest.x,(i.rest.y-16.)*.25,i.rest.z);
+        Skin s=wound(q,c.b|c.g<<8|c.r<<16,speciesOf(i.attrs),(i.attrs>>10)&7,length(fwidth(q))*.6,u.state.x);
         if(s.height<-1.)discard_fragment();
         albedo=s.albedo;
         n=relief(n,i.p,s.height);
@@ -321,7 +322,7 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
         gloss=s.gloss;
         natural=true;
     }else if(natural){
-        uint species=(i.attrs>>8)&3,girth=(i.attrs>>10)&7;
+        uint species=speciesOf(i.attrs),girth=(i.attrs>>10)&7;
         float pixel=length(fwidth(i.rest))*.6;
         Skin s=m==Handle?timber(i.rest,species,girth,pixel):bark(i.rest,species,girth,pixel);
         // The mesh colour keeps age, scorching and stains.
@@ -337,8 +338,8 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
         if(b.cover<.5){discard_fragment();return 0.;}
         uint species=(kind&7)-1;
         float3 leafy=albedo*(.60+.72*b.tone);
-        leafy=mix(leafy,leafy*(species==Maple?float3(1.13,.94,.70):float3(.92,1.05,1.10)),b.tone-.4);
-        albedo=mix(leafy,species==Maple?float3(.38,.25,.15):species==Fir?float3(.27,.225,.165):float3(.33,.245,.165),b.rib);
+        leafy=mix(leafy,leafy*(broadleaved(species)?float3(1.13,.94,.70):float3(.92,1.05,1.10)),b.tone-.4);
+        albedo=mix(leafy,species==Maple?float3(.38,.25,.15):broadleaved(species)?float3(.36,.31,.17):species==Fir?float3(.27,.225,.165):float3(.33,.245,.165),b.rib);
         n=normalize(n+.42*clamp(b.lift,-1.,1.)*normalize(cross(n,across+1.e-6)));
     }
     float ndl=dot(n,u.sun.xyz);
@@ -362,7 +363,7 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
         return float4(i.color*.26,1.);
     }
     if(u.paint.y==3.)return float4(n*.5+.5,1.);
-    if(u.paint.x>0.&&!natural&&!kind)albedo=pigment(i,m,albedo,d,ndl,u);
+    if(u.paint.x>0.&&!natural&&!kind&&m!=Flesh)albedo=pigment(i,m,albedo,d,ndl,u);
     else if(natural||kind)albedo=wetPigment(i,m,albedo,d,u);
     float skyLight=saturate(n.y*.5+.5);
     float3 ambient=mix(float3(.33,.288,.34),float3(.49,.622,.805),skyLight);
@@ -375,6 +376,12 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
     }
     if(m==Leaf||m==Petal||m==Grass){
         diffuse=float3(.75,.574,.286)*saturate(.37+ndl*.8);
+    }
+    if(m==Flesh){
+        // Light travels through skin before it leaves, red farthest. The edge
+        // of a shadow on a limb is therefore soft and warm.
+        const float3 spread=float3(.34,.12,.05);
+        diffuse=(soft?float3(.80,.675,.475):float3(.707,.557,.318))*saturate((ndl+spread)/(1.+spread));
     }
     if((m==Earth||m==Stone)&&!mineral&&!soil){
         float2 patch=floor(i.p.xz*22.)+floor(i.p.y*22.)*float2(31,17);
@@ -419,6 +426,13 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
         float3 bounce=reflect(v,n);
         color=albedo*(.51+.27*lit+.205*bounce.y)+float3(.5,.64,.719)*fresnel;
         color+=float3(1.,.8,.584)*pow(saturate(dot(bounce,u.sun.xyz)),22.);
+    }
+    if(m==Flesh){
+        // Dry skin has a broad faint sheen. Blood and open tissue shine.
+        float wet=float((i.attrs>>8)&255)/255.;
+        float shine=pow(saturate(dot(reflect(v,n),u.sun.xyz)),mix(9.,70.,wet));
+        float rim=pow(1.-saturate(-dot(n,v)),4.);
+        color+=float3(1.,.93,.82)*shine*lit*mix(.05,.62,wet*wet)+ambient*rim*mix(.07,.22,wet);
     }
     if(m==Handle)color+=albedo*(natural?.06:.3);
     if(gloss>0.)color+=float3(1.,.93,.8)*gloss*lit*pow(saturate(dot(reflect(v,n),u.sun.xyz)),24.);

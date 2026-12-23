@@ -586,7 +586,7 @@ fn timber(source: &Mesh, h: WoodImpact, pose: Frame) -> Option<Task> {
     }
     let existing = old.cloned();
     limb.first = 0;
-    let m = Mesh { tree_id: source.tree_id, limbs: vec![limb], v: source.v.get(range)?.to_vec(), ..Default::default() };
+    let m = Mesh { tree_id: source.tree_id, decay: source.decay, limbs: vec![limb], v: source.v.get(range)?.to_vec(), ..Default::default() };
     Some(Box::new(move |out| {
         let h = h.local(&pose);
         let Some(grid) = existing.or_else(|| wood::try_lattice(&m, 0, || out.checkpoint(false))) else { return };

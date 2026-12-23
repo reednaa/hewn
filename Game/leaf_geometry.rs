@@ -14,7 +14,11 @@ pub mod botany {
     }
     /// The high byte of a leaf's normal names what grows on the plate, and one
     /// of sixteen arrangements. Zero is a single plain blade.
-    pub fn kind(species: treeparts::Species, seed: u32) -> u32 { (species as u32 + 1) << 24 | (hash32(seed) & 15) << 27 }
+    pub fn kind(species: treeparts::Species, seed: u32) -> u32 {
+        // There is room for seven. Juniper carries short needles like a fir.
+        let shoot = if species == treeparts::Species::Juniper { treeparts::Species::Fir } else { species };
+        (shoot as u32 + 1) << 24 | (hash32(seed) & 15) << 27
+    }
     #[inline] pub fn tissue(tint: C) -> V2 { v2((tint >> 28) as f32 / 15., (((tint >> 24) & 15) as f32 - 8.) / 6.) }
 
     /// Vein intervals are addressed from the stalk, including on a previously
@@ -77,7 +81,7 @@ pub mod botany {
     /// has its own junction, dry mass, tint and lineage in the growing tree.
     #[allow(clippy::too_many_arguments)]
     pub fn leaf(m: &mut Mesh, parent: i32, joint: V3, base: V3, tip: V3, across: V3, fold: f32, tint: C, seed: u32, species: treeparts::Species) {
-        let needle = species != treeparts::Species::Maple;
+        let needle = matches!(species, treeparts::Species::Pine | treeparts::Species::Fir | treeparts::Species::Juniper);
         let start = m.v.len();
         let run = tip - base;
         let mut n = unit(cross(across, run));

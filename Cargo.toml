@@ -79,8 +79,18 @@ harness = false
 path = "Tests/adaptive.rs"
 
 [[test]]
+name = "limb"
+harness = false
+path = "Tests/limb.rs"
+
+[[test]]
 name = "scars"
 path = "Tests/scars.rs"
+harness = false
+
+[[test]]
+name = "breaking"
+path = "Tests/breaking.rs"
 harness = false
 
 [[test]]
@@ -368,6 +378,14 @@ path = "Trials/Housing/sill.rs"
 [[example]]
 name = "expedition"
 path = "Trials/Landscape/expedition.rs"
+
+[[example]]
+name = "landscape_biomes"
+path = "Trials/Landscape/biomes.rs"
+
+[[example]]
+name = "landscape_plants"
+path = "Trials/Landscape/plants.rs"
 
 [[example]]
 name = "landscape_field"
