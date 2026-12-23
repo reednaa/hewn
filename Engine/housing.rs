@@ -38,6 +38,7 @@ pub struct Housing {
     nearby: Nearby,
 
     pub expanded: bool,
+    pub field_build: bool,
     pub structure: work::Structure,
     pub free_build: bool, pub hinged: bool, pub survey: bool,
     pub fit: Fit,
@@ -61,7 +62,7 @@ impl Default for Housing {
     fn default() -> Housing {
         Housing { release: Default::default(), contact: Default::default(), door_mesh: Default::default(), choice: Default::default(),
             draft: Default::default(), trade: Default::default(), turns: 0, weaving: false, repairing: false, weave_slot: 0,
-            manual: HousePart::Empty, nearby: Default::default(), expanded: false, structure: Default::default(), free_build: false,
+            manual: HousePart::Empty, nearby: Default::default(), expanded: false, field_build: false, structure: Default::default(), free_build: false,
             hinged: false, survey: false, fit: Fit::Rest, assist: true, choice_index: 0, selected_member: 0, tilt: V3::ZERO, reach: 1.8,
             candidate: Default::default(), solids: Default::default(), preview: Default::default(), members: Vec::new(), houses: Vec::new(),
             revision: 0, footprint_revision: 0, active: false, valid: false, preview_color: READY,
@@ -530,13 +531,14 @@ impl Housing {
     pub fn restore_frame(&mut self) { self.rebuild(); self.footprint_revision += 1; }
 
     /// Fit `j` to its support. Returns why it cannot stay there, or nothing.
+    pub fn supports_snap(&self) -> bool { self.expanded || self.field_build }
     fn seat_issue(&self, w: &World, e: Eye, j: &mut work::Joint, inv: &Inventory) -> Option<String> {
         let issue = |text: &str| Some(text.to_string());
         let Some(member) = j.member.clone().filter(|_| self.structure.nodes.len() < 4096) else { return issue("Choose an available member") };
         if !w.bed.contains(j.pose.origin.xz()) || distance(e.p, j.pose.origin) > 3.4 { return issue("Move closer to the site"); }
         if member.item == Item::Cord || member.item == Item::Fibre { return issue("Bind or weave loose strands first"); }
         if !j.hinge && member.length < 0.02 { return issue("Choose a larger support"); }
-        if self.expanded {
+        if self.supports_snap() {
             if member.shape.v.iter().any(|v| !w.bed.contains(j.pose.point(v.pos()).xz())) { return issue("Bring the ends inside the valley"); }
             let mut pin = j.pin;
             let gap = self.structure.clearance(w, j, Some(&mut pin));
@@ -553,15 +555,28 @@ impl Housing {
                 if j.capacity <= 0. { return issue("No bearing surface"); }
             }
         }
-        if !self.expanded || self.fit == Fit::Join {
-            let why = self.structure.seat(w, j, inv, self.expanded);
+        if self.supports_snap() && self.fit == Fit::Rest && member.form == Form::Board && j.pose.y.y.abs() < 0.08 {
+            let gap = self.structure.clearance(w, j, None);
+            if gap.abs() > 0.03 { return issue("Rest the floor on the ground"); }
+            j.pose.origin.y -= gap;
+            j.pin.y -= gap;
+            j.capacity = 5000.;
+        } else if member.form == Form::Bench && self.supports_snap() {
+            if self.fit != Fit::Rest || j.pose.y.y < 0.95 { return issue("Stand the bench upright on dry ground"); }
+            let gap = self.structure.clearance(w, j, None);
+            if gap.abs() > 0.03 || w.water_depth(j.pin.xz()) > 0.03 { return issue("Find dry ground beneath the bench"); }
+            j.pose.origin.y -= gap;
+            j.pin.y -= gap;
+            j.capacity = max(900., 1.4e6 * sq(member.diameter));
+        } else if !self.supports_snap() || self.fit == Fit::Join {
+            let why = self.structure.seat(w, j, inv, self.supports_snap());
             if !why.is_empty() { return Some(why.into()); }
         }
         let mut m = Mesh::default();
         shaping::rigid(&mut m, &member.shape, &j.pose);
         if blocks_player(&m, HousePart::Wall, e.p.xz(), w.ground(e.p.x, e.p.z)) { return issue("Step clear of the member"); }
         if scenery(w, e.p, j.pose.origin) { return issue("Reach is obstructed"); }
-        if self.expanded {
+        if self.supports_snap() {
             if self.trace(e.p, j.pose.origin).is_some_and(|block| distance(block, j.pose.origin) > 0.035) { return issue("Reach is obstructed"); }
             // Test inset triangle edges so touching faces remain legal.
             let edge = |a: V3, b: V3| {
@@ -585,13 +600,13 @@ impl Housing {
         if !j.cord.as_ref().is_none_or(take) { return self.fail("Cord unavailable"); }
         *inv = next;
         self.selected_member = 0;
-        if self.expanded && self.fit == Fit::Rest {
+        if self.supports_snap() && self.fit == Fit::Rest && member.form != Form::Bench && j.capacity <= 0. {
             self.set_free(w, member, j.pose);
             w.forest.rebuild(false);
             self.feedback = "Released".into();
             return true;
         }
-        if self.expanded && self.fit == Fit::Embed {
+        if self.supports_snap() && self.fit == Fit::Embed {
             displace(w, &j, &member);
             w.bed.update_meshes();
         }
@@ -614,9 +629,9 @@ impl Housing {
         if let Some(i) = options.iter().position(|a| a.id == self.selected_member) { self.choice_index = i as i32; }
         let member = options[self.choice_index as usize % options.len()].clone();
         self.selected_member = member.id;
-        let mut candidate = work::Joint { member: Some(member.clone()), hinge: self.hinged && (!self.expanded || self.fit == Fit::Join),
+        let mut candidate = work::Joint { member: Some(member.clone()), hinge: self.hinged && (!self.supports_snap() || self.fit == Fit::Join),
             pose: work::rotation(self.tilt, e.p + e.forward() * self.reach), ..Default::default() };
-        if self.expanded {
+        if self.supports_snap() {
             let how = match self.fit { Fit::Join if self.hinged => "Hinge".into(), fit => format!("{fit:?}") };
             self.title = how + if self.assist { "   ·   F change" } else { "   ·   Free aim" };
             if self.assist { self.snap(w, e, &mut candidate, &member); }
@@ -624,8 +639,8 @@ impl Housing {
         let why = self.seat_issue(w, e, &mut candidate, inv);
         self.valid = why.is_none();
         self.preview_color = if self.valid { READY } else { REFUSED };
-        self.hint = why.unwrap_or_else(|| if self.expanded { "Click place   /   R T Y turn   /   Shift fine" } else { "Click to place / H hinge / wheel depth" }.into());
-        self.cost = format!("{}   {} g{}", item_name(member.item), member.grams, if candidate.cord.is_some() { " + cord" } else { "" });
+        self.hint = why.unwrap_or_else(|| if self.supports_snap() { "Click place   /   R T Y turn   /   Shift fine" } else { "Click to place / H hinge / wheel depth" }.into());
+        self.cost = format!("{}   {} g{}", specimen_name(&member), member.grams, if candidate.cord.is_some() { " + cord" } else { "" });
         shaping::rigid(&mut self.preview, &member.shape, &candidate.pose);
         for v in &mut self.preview.v { v.albedo = self.preview_color; }
         self.candidate = candidate;
@@ -639,6 +654,7 @@ impl Housing {
         let mut hit = V3::ZERO;
         let rock = w.rock_index.trace(&w.props, e.p, limit, &mut hit);
         if rock { limit = hit; }
+        if !rock && frame.is_some() && self.fit == Fit::Join && self.snap_edges(w, e, limit, candidate, member) { return; }
         if rock || frame.is_some() {
             // Move the closest point on the actual member to the surface.
             let pose = &mut candidate.pose;
@@ -647,9 +663,62 @@ impl Housing {
             pose.origin += limit - pose.point(p) - e.forward() * 0.0015;
         } else if land.is_some() {
             candidate.pose.origin = ground;
+            if member.form == Form::Bench && self.fit == Fit::Rest && candidate.pose.y.y > 0.99 {
+                let span = 0.32 * shaping::bounds(&member.shape).size().x;
+                let foot = |side: f32| {
+                    let p = ground + candidate.pose.x * (span * side);
+                    w.ground(p.x, p.z)
+                };
+                let roll = (foot(1.) - foot(-1.)).atan2(2. * span);
+                candidate.pose = shaping::combined(&candidate.pose, &work::rotation(Z * roll, V3::ZERO));
+            }
             let depth = if self.fit == Fit::Embed { clamp(member.length * 0.18, 0.045, 0.28) } else { -0.002 };
             candidate.pose.origin.y -= self.structure.clearance(w, candidate, None) + depth;
         }
+    }
+    fn snap_edges(&self, w: &World, eye: Eye, hit: V3, candidate: &mut work::Joint, member: &Artifact) -> bool {
+        let Some(parent) = self.structure.nodes.get(self.structure.aim(eye) as usize) else { return false };
+        if parent.hinge { return false; }
+        let article = parent.article();
+        let f = parent.pose;
+        let point = shaping::inverse_point(&f, hit);
+        let size = shaping::bounds(&member.shape);
+        let base = shaping::bounds(&article.shape);
+        if crate::joinery::panel(member.form) {
+            // Lay an adjacent course against the nearer edge. A post defines
+            // the first vertical edge, a finished panel also offers top/bottom.
+            let mut axis = 0;
+            if !candidate.hinge && crate::joinery::panel(article.form) && point.y.abs() / article.length > point.x.abs() / max(0.01, base.size().x) { axis = 1; }
+            let sign = if point[axis] < 0. { -1. } else { 1. };
+            // Turn about the touching edge so a corner does not open a
+            // triangular gap. The first thatch course starts on the wall cap.
+            let roof = member.form == Form::Thatch && article.form != Form::Thatch;
+            let (axis, sign) = if roof { (1, 1.) } else { (axis, sign) };
+            let mut pose = shaping::combined(&f, &work::rotation(self.tilt, V3::ZERO));
+            let mut edge = base.mid();
+            let tangent = if axis == 0 { f.x } else { f.y };
+            let overhang = if axis == 0 { pose.x } else { pose.y };
+            let sin = length(cross(tangent,overhang));
+            edge[axis] += sign * (0.5 * (base.size()[axis] + size.size().z * sin) + 0.001);
+            if axis == 0 && !crate::joinery::panel(article.form) { edge.y = base.hi.y - 0.5 * size.size().y; }
+            pose.origin = f.point(edge) - pose.direction(size.mid()) + overhang * (sign * 0.5 * size.size()[axis]);
+            candidate.pose = pose;
+            if axis == 0 && pose.y.y > 0.92 {
+                let gap = self.structure.clearance(w, candidate, None);
+                if gap < 0. || (candidate.hinge && gap < 0.02) {
+                    candidate.pose.origin.y += if candidate.hinge { 0.02 } else { 0.002 } - gap;
+                }
+            }
+            return true;
+        }
+        if !crate::handcraft::wood(member) || f.y.y < 0.85 || point.y < 0.22 * article.length { return false; }
+        let a = f.point(Y * base.hi.y);
+        let Some(b) = self.structure.nodes.iter().filter(|j| j.article().id != article.id && j.pose.y.y > 0.85 && !j.hinge)
+            .map(|j| j.pose.point(Y * shaping::bounds(&j.article().shape).hi.y))
+            .filter(|&b| distance(a,b) <= member.length && distance(a,b) >= member.length * 0.55 && (a.y-b.y).abs() < 0.24)
+            .min_by(|&b,&c| distance(a,c).total_cmp(&distance(a,b))) else { return false };
+        candidate.pose = shaping::along_ref((a + b) * 0.5 + Y * (member.diameter * 0.5 + 0.002), unit(b - a), Y);
+        true
     }
     fn salvage(&mut self, w: &mut World, e: Eye, inv: &mut Inventory) -> bool {
         let i = self.structure.aim(e);

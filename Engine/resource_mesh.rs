@@ -32,7 +32,7 @@ impl Resource {
     pub fn aim_height(&self) -> f32 {
         if !self.dropped && self.item() == Item::Fibre { return 0.402; }
         if self.item() == Item::Log { return 0.83 * self.objects[0].diameter; }
-        if self.item() == Item::Stone { return if self.tool == Item::Pick { 0.034 } else { 0.056 }; }
+        if self.item() == Item::Stone { return if self.tool == Item::Pick { 0.034 } else { clamp(self.objects[0].length * 0.4, 0.012, 0.14) }; }
         0.078
     }
 }
@@ -63,7 +63,7 @@ pub fn resting_frame(r: &Resource, a: &Artifact, slope: V2) -> shaping::Frame {
         direction = radial(phase + random.range(-0.46, 0.46) + if rank % 4 == 3 { 0.724 } else { 0. }).xz();
         offset = v2(-direction.y, direction.x) * ((rank % 4) as f32 - 1.5) * 0.081 + direction * random.range(-0.085, 0.085);
     } else if a.item == Item::Stone {
-        if rank != 0 { offset = direction * (if r.tool == Item::Pick { 0.085 } else { 0.081 } * (rank as f32).sqrt()); }
+        if rank != 0 { offset = direction * (if r.tool == Item::Pick { 0.085 } else { 0.119 } * (rank as f32).sqrt()); }
     } else if a.item == Item::Log {
         direction = r.axis;
     }

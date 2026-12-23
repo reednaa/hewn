@@ -106,7 +106,7 @@ impl Actions {
     }
     pub fn unlash(w: &mut World, joint: &ArtifactRef) -> bool {
         let item = joint.item;
-        if joint.parts.is_empty() || !matches!(item, Item::Assembly | Item::Bow | Item::Axe | Item::Pick | Item::Spade | Item::Pack) { return false; }
+        if joint.form == Form::Book || joint.parts.is_empty() || !matches!(item, Item::Assembly | Item::Bow | Item::Axe | Item::Pick | Item::Spade | Item::Pack) { return false; }
         if item == w.actions.held && (w.actions.swing > 0. || Self::tool_engaged(w)) { return Self::refuse(w, "Finish using the tool first"); }
         let mut next = w.survival.inv.clone();
         if !next.take_id(joint.id).is_some_and(|a| Arc::ptr_eq(&a, joint)) || !next.put_stock(&joint.parts) {
@@ -141,7 +141,7 @@ impl Actions {
         w.actions.sound(match item { Item::Stone => Cue::Stone, Item::Cord => Cue::Twist, _ => Cue::Knock });
         true
     }
-    fn follow_haul(w: &mut World, e: Eye) {
+    pub(crate) fn follow_haul(w: &mut World, e: Eye) {
         let mut haul = w.actions.haul;
         haul.follow(w, e);
         w.actions.haul = haul;
@@ -160,11 +160,13 @@ impl Actions {
     pub fn discard(w: &mut World, e: Eye, mut amount: Stack, chosen: u64) -> bool {
         let inv = &w.survival.inv;
         if chosen != 0 && (amount.count != 1 || inv.find_id(chosen).is_none_or(|a| a.item != amount.item)) { return false; }
-        if amount.item == Item::Log && inv.hauled().is_some_and(|a| chosen == 0 || a.id == chosen) {
+        if inv.hauled().is_some_and(|a| amount.item == a.item && (chosen == 0 || a.id == chosen)) {
             if !Self::set_down(w, e) { return false; }
             amount.count -= 1;
             if amount.count == 0 { return true; }
         }
+        let inv = &w.survival.inv;
+        let label = inv.find_id(chosen).or_else(|| inv.find(amount.item)).map_or_else(|| item_name(amount.item).into(), |a| specimen_name(&a));
         let held = w.actions.held;
         if amount.item == held && (w.actions.swing > 0. || Self::tool_engaged(w)) { return Self::refuse(w, "Finish using the tool first"); }
         let p = e.p.xz() + cross(Y, e.right()).xz() * 1.24;
@@ -176,7 +178,7 @@ impl Actions {
             return Self::refuse(w, if amount.item == Item::Pack { "Reduce your load first" } else { "Nothing to drop" });
         }
         if in_hand { Self::equip(w, Item::Count); }
-        w.actions.flash(format!("Dropped {} {}", amount.count, item_name(amount.item)));
+        w.actions.flash(format!("Dropped {} {}", amount.count, label));
         w.actions.sound(Cue::Drop);
         true
     }
@@ -187,10 +189,12 @@ impl Actions {
     }
     pub fn build(w: &mut World, e: Eye, remove: bool) -> bool {
         if !w.housing.active { return false; }
+        let bench = !remove && w.housing.free_build && w.housing.candidate.member.as_ref().is_some_and(|a|a.form==Form::Bench);
         let ok = if remove { Housing::remove(w, e) } else { Housing::place(w, e) };
         w.actions.flash(w.housing.feedback.clone());
         if ok {
             w.actions.sound(if remove { Cue::Chop } else { Cue::Build });
+            if bench { w.housing.toggle(); w.actions.flash("Bench ready   ·   Look at it and press E"); }
             Self::follow_haul(w, e);
             w.update_cover();
         }
@@ -242,8 +246,8 @@ impl Actions {
         let own = &mut w.actions;
         if s.inv.hauled().is_some_and(|a| Arc::ptr_eq(&a, &selected)) {
             own.haul.attach(&selected, &forage::resting_frame(&s.nodes[k], &selected, V2::ZERO), e.p);
-            own.flash("Dragging pole   X to release");
-        } else { own.flash_for(format!("+ {} {}", s.inv.count(key) - old, item_name(key)), 1.5); }
+            own.flash("Dragging wood   X to release");
+        } else { own.flash_for(format!("+ {} {}", s.inv.count(key) - old, specimen_name(&selected)), 1.5); }
         own.sound(Cue::Pickup);
         true
     }
@@ -630,6 +634,7 @@ impl Actions {
             let deliver = if w.home.next(&w.housing).finished() { "" } else { "     N   Deliver" };
             return format!("{act}{deliver}     X   Pack up spindle");
         }
+        if crate::joinery::station(w, e) { return "E   Use crafting bench".into(); }
         if w.housing.door_near(e) { return "E   Swing door".into(); }
         if own.bow.drawing { return "Release   Shoot      Right click   Cancel".into(); }
         if let Some(heavy) = inv.hauled() { return format!("Hauling   {} kg     X   Release   B   Build", (heavy.grams + 500) / 1000); }
@@ -640,7 +645,7 @@ impl Actions {
             let body = &w.forest.wood[index as usize];
             let timber = treeparts::measure(&body.shape);
             let mass = if body.grams < 1000 { format!("{} g", body.grams) } else { format!("{} kg", timber.mass.round() as i32) };
-            return format!("E   {}{mass}{}", if timber.trunk { "Move trunk   " } else { "Take branch   " }, if striking { "    Click   Cut here" } else { "" });
+            return format!("E   {}{mass}{}", if timber.mass > 7. || timber.length > 2.2 { "Haul wood   " } else { "Take wood   " }, if striking { "    Click   Cut here" } else { "" });
         }
         let id = Self::hint_resource(w, e, target);
         let gated = id >= 0 && valid_item(w.survival.nodes[id as usize].tool);
@@ -734,6 +739,10 @@ impl Actions {
         if w.body.active { anatomy::Figure::new(mesh, &w.body).moving(); }
         own.airborne.draw(mesh);
         own.haul.draw(mesh, inv);
+        if w.carving.active() {
+            w.carving.draw(mesh, inv, w.carving.view(eye), w.body.inspect);
+            return;
+        }
         let Some(tool) = inv.find(own.held) else { return };
         if drawing && (!w.body.inspect || own.bow.drawing) && (!w.body.active || w.body.grip(0) > 0.01) {
             let arrow = if own.bow.recoil < 0.42 { Archery::projectile(inv) } else { None };

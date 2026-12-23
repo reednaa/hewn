@@ -160,7 +160,9 @@ pub fn valley(w: &mut World) -> Res {
         let source = specimen_id(g.seed ^ 0xb385b1263000 ^ ((item as u64) << 48), key as u32);
         let n = if item == Item::Fibre { 4 + r.pick(5) } else { 1 + r.pick(3) };
         for i in 0..n {
-            let mut a = forage::grow(item, specimen_id(source, i as u32), i, ore, false);
+            let id = specimen_id(source, i as u32);
+            let mut a = if item == Item::Stone && !ore { forage::loose_stone(id, i, dry < 1.5) }
+                else { forage::grow(item, id, i, ore, false) };
             if ore && stratum > 0.87 {
                 let rich = std::sync::Arc::make_mut(&mut a);
                 rich.matter.ore = (rich.milligrams() as f64 * (0.45 + 0.28 * r.f() as f64)).round() as i64;
@@ -171,24 +173,29 @@ pub fn valley(w: &mut World) -> Res {
         w.survival.nodes.push(node);
         Ok(())
     })?;
-    // Scattered windfall, grown once with its own fork, taper and grain.
-    // It can be hauled intact, buoyed, cut or fastened like a felled section.
+    // Stormfall keeps its crown. A bare building pole should come from a cut.
     scatter(g, 23, 8, |Site { mut r, p, h, dry, key }| {
-        if dry < 0.15 || h > 22. || g.forest(p) < 0.58 || !r.chance(0.35) || !clear(w, p, 1.85) { return Ok(()); }
-        let a = forage::grow(Item::Log, specimen_id(g.seed ^ 0xda2a6721d857, key as u32), 0, false, false);
-        let dir = r.disk();
-        if length_squared(dir) < 0.01 { return Ok(()); }
-        let dir = normalize(dir);
-        let mut top = f32::NEG_INFINITY;
-        for j in -8..=8 {
-            let q = p + dir * (a.length * 0.0625 * j as f32);
-            if !WorldSpec::inside(q, 0.) { return Ok(()); }
-            let floor = w.ground(q.x, q.y);
-            top = max(top, floor);
-            if (floor - h).abs() > 0.14 || w.stone_contact.height(w, q, floor) > floor + 0.015 { return Ok(()); }
+        if dry < 0.15 || h > 22. || g.forest(p) < 0.58 || !r.chance(0.23) || !clear(w, p, 1.85) { return Ok(()); }
+        let id = specimen_id(g.seed ^ 0xda2a6721d857, key as u32);
+        let direction = radial(r.f() * TAU);
+        let mut shape = Mesh::default();
+        treeparts::record(&mut shape, id);
+        let height = r.range(2.6, 4.3);
+        pine(&mut shape, &mut r, -Y * (height * 0.5), height, 0x526743, 1);
+        let mut pose = shaping::along_ref(up(p, h), direction, Y);
+        let mut lift = f32::NEG_INFINITY;
+        for v in &shape.v {
+            let q = pose.point(v.pos());
+            if !WorldSpec::inside(q.xz(), 0.) { return Ok(()); }
+            let floor = w.ground(q.x, q.z);
+            if (floor - h).abs() > 0.34 || w.stone_contact.height(w, q.xz(), floor) > floor + 0.015 { return Ok(()); }
+            if v.attrs & 255 != LEAF { lift = max(lift, floor - q.y); }
         }
-        w.forest.wood.push(Downwood { id: a.id, grams: Downwood::weigh(&a.shape), shape: a.shape.clone(),
-            pose: shaping::along_ref(up(p, top + a.diameter * 0.5), up(dir, 0.), Y), record: Some(a), resting: true, ..Default::default() });
+        if !lift.is_finite() { return Ok(()); }
+        pose.origin.y += lift;
+        let mut body = Downwood { id, grams: Downwood::weigh(&shape), shape, pose, ..Default::default() };
+        body.resting = !body.wake();
+        w.forest.wood.push(body);
         Ok(())
     })?;
     if !w.forest.wood.is_empty() { w.forest.rebuild(false); }

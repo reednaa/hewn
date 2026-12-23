@@ -26,6 +26,12 @@ pub fn world_seed(bytes: &[u8]) -> Option<u64> {
     (head[..4] == GENERATED_MAGIC.to_le_bytes()).then(|| u64::from_le_bytes(head[8..].try_into().unwrap()))
 }
 
+/// Call on a validated save to distinguish migrations from books left behind.
+pub fn predates_logbook(bytes: &[u8]) -> bool {
+    let i = if world_seed(bytes).is_some() { 20 } else { 4 };
+    bytes.get(i..i+4).is_some_and(|n| i32::from_le_bytes(n.try_into().unwrap()) < 18)
+}
+
 /// A plain value in the save. Reading replaces it, writing appends it.
 pub trait Value { fn archive(&mut self, ar: &mut Archive) -> Res; }
 /// `fields!(ar; a.b, c, d)` archives each place in order.
@@ -98,7 +104,7 @@ pub struct Archive<'a> {
     expanded: usize,
 }
 impl<'a> Archive<'a> {
-    pub fn writer() -> Archive<'a> { Archive { version: 17, ..Default::default() } }
+    pub fn writer() -> Archive<'a> { Archive { version: 18, ..Default::default() } }
     pub fn reader(src: &'a [u8]) -> Archive<'a> { Archive { src, reading: true, ..Self::writer() } }
     #[inline] fn take<const N: usize>(&mut self) -> Res<[u8; N]> { Ok(self.bytes(N)?.try_into().unwrap()) }
     #[inline] fn bytes(&mut self, n: usize) -> Res<&'a [u8]> {
@@ -312,6 +318,25 @@ impl<'a> Archive<'a> {
         check(valid_item(a.item) && (0..=10000000).contains(&a.grams) && a.length >= 0. && a.length < 100. && a.diameter >= 0. && a.diameter < 50. && within(&[a.flex], 1.))?;
         fields!(self; a.extra_mg);
         if self.version >= 17 {
+            if self.version >= 18 {
+                let n = a.form as u8;
+                code(self, &mut a.form, n, |i| Form::ALL.get(i as usize).copied())?;
+                fields!(self; a.passes);
+                if a.form == Form::Book {
+                    check(a.item == Item::Assembly)?;
+                    let p = a.pages.get_or_insert_with(Box::default);
+                    fields!(self; p.soaked, p.scorched, p.blood);
+                    check(within(&[p.soaked,p.scorched,p.blood],1.))?;
+                    self.list(&mut p.notes, 128, |ar, (pos, text)| {
+                        fields!(ar; *pos);
+                        let mut bytes = text.as_bytes().to_vec();
+                        ar.values(&mut bytes, 320)?;
+                        *text = String::from_utf8(bytes).map_err(|_| Error("Unreadable page".into()))?;
+                        check(length(*pos) <= 500.)
+                    })?;
+                }
+                check(a.passes < crate::handcraft::PASSES && (a.passes == 0 || (Form::HEADS.contains(&a.form) && a.item == Item::Stone)))?;
+            }
             fields!(self; a.cell_seed, a.cell_origin, a.damage_normal);
             check(length(a.cell_origin) < 500. && length(a.damage_normal) < 1.001)?;
         }
@@ -800,6 +825,13 @@ impl<'a> Archive<'a> {
                 }
                 if implicit {
                     check(s.untouched_node(k, r))?;
+                    // Older seeds used uniform chert. Restore those exact objects.
+                    // Replaced references become explicit on the next save.
+                    if ar.reading && ar.version < 18 && r.item() == Item::Stone && r.tool == Item::Count {
+                        for (slot, obj) in r.objects.iter_mut().enumerate() {
+                            *obj = crate::world::forage::grow(Item::Stone, obj.id, slot as i32, false, false);
+                        }
+                    }
                     for obj in &r.objects { check(ar.held.insert(obj.id))?; }
                 }
             }
@@ -980,7 +1012,7 @@ impl<'a> Archive<'a> {
         let mut version = self.version;
         fields!(self; version);
         self.version = version;
-        check((12..=17).contains(&self.version))?;
+        check((12..=18).contains(&self.version))?;
         for reference in [(WOOD_PITCH * 1.0e6).round() as i32, (mineral::PITCH * 1.0e6).round() as i32, w.scene, w.island, w.style as i32, w.study as i32] {
             self.expect(reference)?;
         }

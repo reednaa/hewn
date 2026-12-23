@@ -142,6 +142,43 @@ pub fn chert(a: &mut Artifact, r: &mut RNG, embedded: bool) {
     a.grams = (shaping::volume_estimate(g) * r.range(2420., 2610.) as f64 * 1000.).round() as i32;
 }
 
+/// Start from the saved stone's own seed. Valley sites and cluster ranks
+/// stay stable even when a particular cobble is much larger than its neighbours.
+pub fn loose_stone(id: u64, slot: i32, water: bool) -> ArtifactRef {
+    let mut stone = grow(Item::Stone, id, slot, false, false);
+    let a = std::sync::Arc::make_mut(&mut stone);
+    let mut r = RNG::new(hash32(a.seed ^ 0x16b59ac3));
+    let length = match r.pick(100) {
+        0..=17 => r.range(0.014, 0.056),
+        18..=39 => r.range(0.056, 0.093),
+        40..=86 => r.range(0.093, 0.152),
+        87..=97 => r.range(0.152, 0.204),
+        _ => r.range(0.204, 0.32),
+    };
+    let scale = length / a.length;
+    let wide = r.range(0.74, 1.24);
+    let flat = if water { r.range(0.54, 0.92) } else { r.range(0.69, 1.14) };
+    let shear = r.range(-0.15, 0.15);
+    let tint = [0x454950, 0x857567, 0x56606a, 0x888982, 0x434850, 0x927762][r.pick(6) as usize];
+    let vein = if r.chance(0.26) { 0.52 } else { 0.06 };
+    for t in a.shape.v.chunks_exact_mut(3) {
+        for v in t.iter_mut() {
+            let rounding = if water { 1. + 1.28 * sq(v.y / a.length) } else { 1. };
+            v.x = (v.x * wide * rounding + shear * v.y) * scale;
+            v.z *= flat * scale * rounding;
+            v.y *= scale;
+            v.albedo = mix_color(tint, v.albedo, if v.albedo == 0xfde6ba { vein } else { 0.32 });
+        }
+        let n = unit(cross(t[1].pos() - t[0].pos(), t[2].pos() - t[0].pos()));
+        for v in t { v.normal = Vertex::encode(n); }
+    }
+    let size = shaping::bounds(&a.shape).size();
+    a.length = size.y;
+    a.diameter = max(size.x, size.z);
+    a.set_mass((shaping::volume_estimate(&a.shape) * 2.53e9).round() as i64);
+    stone
+}
+
 pub fn flax(a: &mut Artifact, r: &mut RNG) {
     let h = r.range(0.564, 0.912);
     let radius = r.range(0.006, 0.0084);

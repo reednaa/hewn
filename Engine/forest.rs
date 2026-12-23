@@ -448,13 +448,13 @@ impl Forest {
         }
         if let Some(attachment) = attachment { *attachment = hold; }
         let object = p.record.clone().unwrap();
-        let haul = object.item == Item::Log && (object.length > 1.4 || object.grams > 7000);
+        let haul = crate::handcraft::wood(&object) && (object.length > 2.2 || object.grams > 7000);
         if !(if haul { inv.haul(object) } else { inv.put(object) }) {
             if !handled { p.record = None; }
-            self.feedback = if haul { "Release the timber first" } else { "Make room for this branch" }.into();
+            self.feedback = if haul { "Release the timber first" } else { "Make room for this wood" }.into();
             return false;
         }
-        self.feedback = if haul { "Dragging timber   X to release" } else { "Picked up a cut branch" }.into();
+        self.feedback = if haul { "Dragging timber   X to release" } else { "Picked up wood" }.into();
         self.wood.remove(body as usize);
         self.rebuild(false);
         true

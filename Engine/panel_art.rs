@@ -177,6 +177,12 @@ impl Ink {
         self.line(129., 125., 1023., 1., SLATE, 1.);
         self.line(476., 140., 1., 498., SLATE, 1.);
         let basket = ui.basket >= 0;
+        if ui.field() {
+            self.tab(ui, L::KIT_TAB, "Inventory", true);
+            self.tab(ui, L::BOOK_TAB, "Logbook", false);
+            self.button(ui,(L::CLOSE_BUTTON,"Close",true,false));
+            return;
+        }
         self.tab(ui, L::KIT_TAB, "Backpack", !ui.bench.open && !ui.storing() && !ui.projects);
         self.tab(ui, L::BOOK_TAB, "Journal", ui.catalog);
         self.tab(ui, L::WORK_TAB, "Workbench", ui.working());
@@ -260,7 +266,7 @@ impl Ink {
             self.cap(x + 49., 158., &format!("PAGE {} / {}", page + 1, layout.pages()), GOLD);
             self.label_in(x + 286., 159., &mass(grams), 15., MUTED, Mono, 1.);
         } else {
-            self.cap(x, 159., if models { "MODELS" } else if right { "BASKET" } else if inv.has(Item::Pack, 1) { "FRAME PACK" } else { "DAY PACK" }, GOLD);
+            self.cap(x, 159., if models { "MODELS" } else if right { "BASKET" } else if inv.has(Item::Pack, 1) { "FRAME PACK" } else if ui.survival { "POCKETS" } else { "DAY PACK" }, GOLD);
             let load = if models { "Planning only".into() } else { format!("{} / {}", mass(grams), mass(capacity)) };
             self.label_in(x + 335., 159., &load, 15., MUTED, Mono, 1.);
         }
@@ -278,7 +284,7 @@ impl Ink {
         }
         if ui.storing() {
             if let Some(a) = focused.filter(|a| ui.find(w, a.id, right).is_some()) {
-                self.label(x, 590., &format!("{}   {}", item_name(a.item), weight(a.grams)), 19., CREAM);
+                self.label(x, 590., &format!("{}   {}", specimen_name(&a), weight(a.grams)), 19., CREAM);
                 self.label_fit(x, 619., &dimensions(&a), 14., MUTED, Mono, 0., 330.);
             }
             return;
@@ -414,6 +420,7 @@ impl Ink {
         self.button(ui, (L::site_action(5), "Recover parts", !parts.is_empty(), false));
     }
     fn kit(&mut self, w: &World, ui: &Interface) {
+        if ui.field() { return self.field_kit(w, ui); }
         if ui.projects { return self.project_view(w, ui); }
         if ui.storing() { return self.storage_view(w, ui); }
         let obj = ui.subject_object(w);
@@ -692,6 +699,13 @@ impl Ink {
         self.controls(w, ui);
     }
     pub fn panels(&mut self, w: &World, ui: &Interface, message: &str) {
+        if ui.hands.reading {
+            self.draw_book(w, ui);
+            if !message.is_empty() {
+                self.note(message, 16., 24., 1000., 34., GOLD, |width| v2(640. - width * 0.5, 44.));
+            }
+            return;
+        }
         self.frame(ui);
         self.grid(w, ui, false);
         if ui.catalog { self.recipes_view(w, ui); } else if ui.working() { self.workbench(w, ui); } else { self.kit(w, ui); }
@@ -713,12 +727,20 @@ impl Ink {
             let obj = ui.find(w, ui.drag.id, ui.drag.right);
             let kind = obj.as_ref().map_or(ui.drag.model, |a| a.item);
             let other = if ui.layering || ui.bench.open || ui.storing() { None } else { ui.find(w, ui.id_at(w, ui.pointer, false), false) };
+            let name = obj.as_ref().map_or_else(||item_name(kind).into(), |o|specimen_name(o));
             let action = match (&obj, &other) {
+                _ if ui.field() && ui.hands.assembled.is_some() && crate::field_ui::MAT.contains(ui.pointer) => "Bind",
+                (Some(a), Some(b)) if ui.field() && !Arc::ptr_eq(a, b) => match (a.item, b.item) {
+                    (Item::Fibre,Item::Fibre) => "Twist",
+                    (Item::Stone,Item::Stone) => "Carve",
+                    _ if crate::field_ui::role(a).is_some() && crate::field_ui::role(b).is_some() && crate::field_ui::role(a) != crate::field_ui::role(b) => "Bind",
+                    _ => "Move",
+                },
                 (Some(a), Some(b)) if !Arc::ptr_eq(a, b) => match Interface::pairing(kind, b.item) {
                     work::Op::Guide => item_name(kind),
                     op => work::verb(op),
                 },
-                _ => item_name(kind),
+                _ => &name,
             };
             let p = vmin(ui.pointer, self.viewport.bottom_right() - v2(137., 55.));
             self.bevel(rect(p.x + 8., p.y + 8., 125., 43.), 5., GOLD);

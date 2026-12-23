@@ -1,7 +1,7 @@
 pub use crate::panel_layout::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PanelAction { #[default] None, Search, Save, Size, ToolSize, Share, Rename }
+pub enum PanelAction { #[default] None, Search, Save, Size, ToolSize, Share, Rename, Write }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Gesture { #[default] None, Item, Aim, Turn, Inspect, Effort }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -9,6 +9,7 @@ pub struct Drag { pub id: u64, pub model: Item, pub right: bool, pub moving: boo
 
 #[derive(Clone)]
 pub struct Interface {
+    pub hands: crate::field_ui::Hands,
     pub bench: work::Bench,
     pub projects: bool, pub wagon: bool, pub layering: bool,
     pub open: bool, pub notes: bool, pub hidden: bool, pub locked: bool,
@@ -27,7 +28,7 @@ pub struct Interface {
 impl Default for Interface {
     fn default() -> Interface {
         Interface {
-            bench: Default::default(), projects: false, wagon: false, layering: false, open: false, notes: false, hidden: false, locked: false,
+            hands: Default::default(), bench: Default::default(), projects: false, wagon: false, layering: false, open: false, notes: false, hidden: false, locked: false,
             axe_practice: false, survival: false, home_hints: true, catalog: false, carried: true, models: false, grip: false, orbiting: false,
             using_tool: false, adjusting: false, basket: -1, pack_page: 0, storage_page: 0, selected_model: Item::Count, focus: 0, pinned: 0,
             pointer: v2(-1., -1.), rotation: -0.72, lineage: Vec::new(), page: 0, gesture: Gesture::None, drag: Drag::default(),
@@ -107,6 +108,7 @@ impl Interface {
     }
     /// Open the pack, beside a basket when `storage` is not negative.
     pub fn show(&mut self, w: &mut World, storage: i32) {
+        self.hands = Default::default();
         if w.housing.active { w.housing.toggle(); }
         w.actions.release(); w.tool.tipping = false; w.meadow.mower.powered = false;
         self.open = true; self.notes = false; self.projects = false; self.bench.open = false; self.catalog = false; self.cancel();
@@ -114,18 +116,22 @@ impl Interface {
         self.basket = storage; self.storage_page = 0; self.sync(w);
     }
     pub fn close(&mut self) {
+        self.hands = Default::default();
         self.cancel();
         self.bench.open = false; self.catalog = false; self.open = false; self.notes = false; self.basket = -1;
     }
     pub fn inventory(&mut self, w: &mut World) {
+        self.hands = Default::default();
         self.projects = false; self.bench.open = false; self.catalog = false; self.models = false; self.sync(w);
         if self.bench.show_result { self.select(w, self.bench.a, false, true); }
     }
     pub fn library(&mut self, w: &mut World) {
+        self.hands = Default::default();
         if self.bench.key.is_empty() && self.bench.filter.is_empty() { self.bench.key = "field.Stone@1".into(); }
         self.projects = false; self.bench.open = true; self.catalog = true; self.bench.list(); self.sync(w);
     }
     pub fn work_view(&mut self, w: &mut World) {
+        self.hands = Default::default();
         self.projects = false; self.catalog = false; self.models = false; self.grip = false; self.orbiting = false;
         self.using_tool = false; self.adjusting = false; self.selected_model = Item::Count;
         let b = &mut self.bench;
@@ -188,6 +194,7 @@ impl Interface {
     pub fn equip(w: &mut World, obj: Option<&ArtifactRef>) -> bool {
         let inv = &mut w.survival.inv;
         let Some(obj) = obj.filter(|a| !same_object(Some(a), inv.hauled().as_ref())) else { return false };
+        if obj.form == Form::Book { w.actions.flash("J   Read the logbook"); return false; }
         if obj.item == Item::Arrow && inv.has(Item::Bow, 1) {
             if !Actions::equip(w, Item::Bow) { return false; }
             w.survival.inv.prefer(obj.id);
@@ -250,6 +257,7 @@ impl Interface {
     pub fn primary(&mut self, w: &mut World, all: bool) {
         if self.storing() { self.transfer(w, all, -1, 0); return; }
         let Some(obj) = self.selected(w) else { return };
+        if self.field() { self.hand_action(w, w.body.view, obj); return; }
         if slot_for(obj.item) > 0 { if Self::equip(w, Some(&obj)) { self.close(); } }
         else if obj.item == Item::Stick && w.survival.inv.has(Item::Stick, 2) { self.pair_branch(w); }
         else { self.new_work(w, Some(obj)); }
@@ -265,6 +273,11 @@ impl Interface {
     }
     pub fn apply(&mut self, w: &mut World, eye: Eye, repeat: bool) {
         if self.bench.show_result { return; }
+        if self.survival && !crate::joinery::nearby(w, eye)
+            && !matches!(self.bench.cursor.op, work::Op::Strike | work::Op::Scrape | work::Op::Twist | work::Op::Bind | work::Op::Unbind) {
+            self.bench.status = "Bring this project to a crafting bench".into();
+            return;
+        }
         self.bench.apply(w, eye, repeat);
         self.models = false; self.using_tool = false; self.grip = false; self.orbiting = false;
         self.sync(w);
@@ -429,6 +442,16 @@ impl Interface {
             let second = b.cursor.needs_tool() && b.a != 0 && b.a != held.id;
             self.assign(w, second as i32, &held); return;
         }
+        if self.field() && !held.right {
+            if self.hands.reading || self.hands.station { return; }
+            if crate::field_ui::MAT.contains(p) || L::MAKE_BUTTON.contains(p) {
+                if self.hands.parts != [0;3] { self.add_part(w, &obj); }
+                else if let Some(other) = self.selected(w) && other.id != obj.id { self.pair_in_hand(w, &obj, &other); }
+                else { self.hand_action(w, eye, obj); }
+                return;
+            }
+            if p.y < 128. || L::THROW_BUTTON.contains(p) { return; }
+        }
         if !held.right && L::WORK_TAB.contains(p) { self.new_work(w, Some(obj)); return; }
         let right = self.storing() && p.x > 800.;
         if !self.bench.open {
@@ -437,7 +460,11 @@ impl Interface {
                 let other = self.find(w, self.layout(w, right).packing.top(at), right);
                 let dest = self.landing(w, &held, at, right);
                 self.select(w, held.id, held.right, false);
-                let partner = other.filter(|o| !self.storing() && !self.layering && !all && !Arc::ptr_eq(o, &obj)
+                if self.field() && !all && !self.layering && let Some(o) = &other && o.id != obj.id {
+                    if self.hands.parts != [0;3] && self.hands.parts.contains(&o.id) { self.add_part(w, &obj); return; }
+                    if self.pair_in_hand(w, &obj, o) { return; }
+                }
+                let partner = other.filter(|o| !self.field() && !self.storing() && !self.layering && !all && !Arc::ptr_eq(o, &obj)
                     && Self::pairing(obj.item, o.item) != work::Op::Guide);
                 if let Some(other) = partner { self.combine(w, obj, other); }
                 else if held.right != right {
@@ -492,7 +519,10 @@ impl Interface {
         self.pointer = p;
         match self.gesture {
             Gesture::Effort => self.effort(w, p),
-            Gesture::Item => if distance(p, self.drag.start) >= 5. { self.drag.moving = true; },
+            Gesture::Item => if !self.drag.moving && distance(p, self.drag.start) >= 5. {
+                self.drag.moving = true;
+                if self.field() { self.preview_binding(w); }
+            },
             Gesture::Inspect => self.rotate(delta.x * 0.016),
             Gesture::Turn => { self.bench.orbit += v3(delta.y, delta.x, 0.) * 0.013; self.bench.refresh(w); }
             Gesture::Aim if L::PREVIEW_WORK.contains(p) => { self.bench.point(w, p, mark || self.grip); self.bench.refresh(w); }
@@ -642,6 +672,8 @@ impl Interface {
         self.cancel(); self.pointer = p;
         if L::CLOSE_BUTTON.contains(p) { self.close(); return NONE; }
         if !self.open { return NONE; }
+        if self.hands.reading && self.hands.leaf >= 5 && crate::logbook::WRITE.contains(p) { return PanelAction::Write; }
+        if self.field() && self.field_click(w, e, p) { return NONE; }
         if alt {
             if self.working() && Self::view_rect(&self.bench).contains(p) { self.gesture = Gesture::Turn; }
             else if !self.working() && !self.storing() {
@@ -652,6 +684,11 @@ impl Interface {
             return NONE;
         }
         if L::KIT_TAB.contains(p) { self.basket = -1; self.inventory(w); return NONE; }
+        if self.survival && !self.storing() && !crate::joinery::nearby(w, e) &&
+            (L::STORAGE_TAB.contains(p) || L::BOOK_TAB.contains(p) || L::WORK_TAB.contains(p) || L::NEW_BUTTON.contains(p)) {
+            w.actions.flash("Use a crafting bench for projects and designs");
+            return NONE;
+        }
         if L::STORAGE_TAB.contains(p) { self.inventory(w); self.projects = self.basket < 0; return NONE; }
         if L::BOOK_TAB.contains(p) { self.library(w); return NONE; }
         if L::WORK_TAB.contains(p) { self.work_view(w); return NONE; }

@@ -93,6 +93,11 @@ path = "Tests/forearm.rs"
 harness = false
 
 [[test]]
+name = "first_bench"
+path = "Tests/first_bench.rs"
+harness = false
+
+[[test]]
 name = "forest"
 path = "Tests/forest.rs"
 harness = false

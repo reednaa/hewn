@@ -76,15 +76,18 @@ impl Inspection {
         self.models.push(a.clone());
         v2(tile.x as f32, tile.y as f32) + inset
     }
-    pub fn project(&mut self, v: &Preview, shape: &Mesh) {
-        let (c, s, l, h) = (v.turn.cos(), v.turn.sin(), v.roll.cos(), v.roll.sin());
+    pub(crate) fn orientation(roll: f32, turn: f32) -> impl Fn(V3) -> V3 {
+        let (c, s, l, h) = (turn.cos(), turn.sin(), roll.cos(), roll.sin());
         const PITCH: f32 = 0.157;
         let (cp, sp) = (PITCH.cos(), PITCH.sin());
-        let transform = |p: V3| {
+        move |p: V3| {
             let (x, z) = (c * p.x + s * p.z, c * p.z - s * p.x);
             let y = cp * p.y - sp * z;
             v3(x * l + y * h, y * l - x * h, cp * z + sp * p.y)
-        };
+        }
+    }
+    pub fn project(&mut self, v: &Preview, shape: &Mesh) {
+        let transform = Self::orientation(v.roll, v.turn);
         let mut bounds = shaping::Extents::default();
         self.turned.clear();
         self.turned.extend(shape.v.iter().map(|vertex| {

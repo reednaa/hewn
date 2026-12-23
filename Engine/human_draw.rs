@@ -92,7 +92,7 @@ impl HumanDraw {
         if !person.active { return Ok(()); }
         let layer = if !(person.inspect && person.inside) { Layer::Clothes }
             else if person.vascular { Layer::BloodView } else { Layer::Anatomy };
-        let animated = player && world.actions.striking();
+        let animated = player && (world.actions.striking() || world.carving.active());
         let bow = player && world.actions.drawing_tool() && (!person.inspect || person.reach > 0.5);
         for i in 0..PARTS {
             if player && !person.inspect && (i == HEAD || i == NECK || (animated && (L_ARM..=R_HAND).contains(&i))) { continue; }

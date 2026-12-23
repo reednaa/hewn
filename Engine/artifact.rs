@@ -65,11 +65,28 @@ impl Composition {
     #[inline] pub fn fields_mut(&mut self) -> [&mut i64; 4] { [&mut self.ore, &mut self.iron, &mut self.carbon, &mut self.slag] }
 }
 
+/// The shape produced by a completed operation, independent of player names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Form { #[default] Raw, Axe, Knife, Pick, Hammer, Point, Bench, Board, Door, Wattle, Thatch, Book }
+impl Form {
+    pub const ALL: [Self; 12] = [Self::Raw, Self::Axe, Self::Knife, Self::Pick, Self::Hammer, Self::Point,
+        Self::Bench, Self::Board, Self::Door, Self::Wattle, Self::Thatch, Self::Book];
+    pub const HEADS: [Self; 5] = [Self::Axe, Self::Knife, Self::Pick, Self::Hammer, Self::Point];
+    pub fn label(self) -> &'static str {
+        ["Raw", "Axe", "Knife", "Pick", "Hammer", "Arrowhead", "Crafting bench", "Board", "Door", "Wattle", "Thatch", "Logbook"][self as usize]
+    }
+}
+
 /// Artifact references are immutable snapshots. The origin is at the midpoint. +Y follows
 /// the length, +X points right and +Z points toward the viewer. Curve is the
 /// signed midpoint displacement in metres. Flex ranges from 0 (stiff) to 1.
 #[derive(Clone, Debug, Default)]
 pub struct Artifact {
+    pub form: Form,
+    pub pages: Option<Box<crate::logbook::Pages>>,
+    /// Number of completed strikes on an unfinished stone.
+    pub passes: u8,
     pub matter: Composition,
     pub name: String,
     pub id: u64,
@@ -119,6 +136,13 @@ pub fn partition(left: &mut Composition, mut mass: i64, mut take: i64) -> Compos
 }
 pub fn specimen_name(a: &Artifact) -> String {
     if !a.name.is_empty() { return a.name.clone(); }
+    if a.form != Form::Raw {
+        if a.passes != 0 { return format!("Unfinished {}", a.form.label().to_lowercase()); }
+        if Form::HEADS.contains(&a.form) && a.item == Item::Stone {
+            return if a.form == Form::Point { "Arrowhead".into() } else { format!("{} head", a.form.label()) };
+        }
+        return a.form.label().into();
+    }
     if a.matter.iron != 0 { return if a.matter.temperature >= 640. { "Hot iron" } else { "Iron" }.into(); }
     if a.matter.ore != 0 { return "Iron ore".into(); }
     if a.matter.carbon != 0 { return "Charcoal".into(); }
@@ -126,6 +150,7 @@ pub fn specimen_name(a: &Artifact) -> String {
     if a.item == Item::Assembly && a.parts.len() > 1 && a.parts[1].item == Item::Stone {
         return if a.parts[1].matter.iron != 0 { "Mounted iron" } else { "Mounted stone" }.into();
     }
+    if matches!(a.item, Item::Stick | Item::Log) { return "Wood".into(); }
     item_name(a.item).into()
 }
 

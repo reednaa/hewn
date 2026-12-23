@@ -68,7 +68,7 @@ impl HUD {
         self.label_in(close.cx(), 105., "Close", 14., CREAM, Mono, 0.5);
     }
     fn advice(&mut self, w: &World, ui: &Interface) {
-        self.title(ui, "Field notes", if ui.survival { "Stake a spindle with three sticks and four flax. Load two flax per cord." }
+        self.title(ui, "Field notes", if ui.survival { "Carve a stone, bind an axe and build your first bench. J opens your logbook." }
             else { "Gather by hand, make a tool, then choose somewhere to build." });
         let ground = w.terrain.is_some();
         let left = [
@@ -79,18 +79,18 @@ impl HUD {
             ("Scroll", "Turn the tool. White shows contact."),
             ("Bow", "Hold to draw. Release to shoot."),
             ("Right hold", "Pour a spade. Add Shift to throw."),
-            ("C", "Weave a basket on clear ground."),
+            if ui.survival { ("E  /  P", "Use the crafting bench nearby.") } else { ("C", "Weave a basket on clear ground.") },
             ("Ctrl", "Crouch to reach a fallen limb."),
         ];
         let right = [
             if ground { ("B  /  F  /  H", "Build. Rest, embed or join. Hinge.") } else { ("B  /  H", "Build freely. H toggles a hinge.") },
-            ("Journal", "Trace, design and share recipes."),
+            ("J", "Open logbook. Scroll to turn pages."),
             if ground { ("R T Y  /  ⌥", "Turn. Option frees aim. Shift refines.") } else { ("R T Y", "Rotate. Wheel changes distance.") },
             ("Q", "Select a piece for placement."),
             ("X", "Release timber or dismantle a part."),
             ("7  8  9", "Cove, river and high lake."),
             ("F5  /  F9", "Save or load the current world."),
-            if ui.survival { ("N  /  Shift+N", "Plan or deliver. Toggle home hints.") } else { ("U  /  T", "Hide the interface or tour the view.") },
+            if ui.survival { ("N  /  Shift+N", "Build bench or toggle hints.") } else { ("U  /  T", "Hide the interface or tour the view.") },
             if ui.survival { ("Shift+B", "Edit a house, repair or add brush.") } else { ("Esc", "Close panels or release the mouse.") },
         ];
         for (x, column) in [(143., left), (651., right)] {
@@ -101,7 +101,7 @@ impl HUD {
             }
         }
         self.line(143., 560., 993., 1., SLATE, 1.);
-        let guidance = if ui.survival { "N delivers near the spindle. Aim at it and press X to pack it up.".into() } else { w.survival.guidance(Item::Count) };
+        let guidance = if ui.survival { "Twist two fibres for each cord. Bind one to an axe and save two for the bench.".into() } else { w.survival.guidance(Item::Count) };
         self.label(143., 609., &guidance, 18., MINT);
         self.button(ui, (L::CRAFT_BUTTON, "H   Close", true, true));
     }
@@ -145,8 +145,7 @@ impl HUD {
             let target = w.survival.focus(guide.node);
             let (name, action) = match guide.want {
                 Item::Fibre => ("Blue flax", "Strip blue flax"),
-                Item::Stick => ("Fallen sticks", "Gather fallen sticks"),
-                Item::Log => ("Fallen pole", "Lift a fallen pole"),
+                Item::Stick | Item::Log => ("Wood", "Gather wood"),
                 _ => ("Loose stones", "Gather loose stones"),
             };
             let bearing = self.bearing(e, target);
@@ -355,12 +354,18 @@ impl HUD {
         let top = self.viewport.top_left();
         let end = self.viewport.bottom_right() - v2(1280., 720.);
         let base = v2(top.x, end.y);
+        if w.carving.active() {
+            self.chip(640., end.y + 628., &format!("Carving   ·   {}     /     Space to pause", w.carving.form.label()), CREAM, 1.);
+            self.line(490., end.y + 653., 300., 4., NIGHT, 0.85);
+            self.line(490., end.y + 653., 300. * w.carving.progress(), 4., GOLD, 1.);
+            return;
+        }
         if w.body.active && !h.active && (w.body.practice || w.body.inspect) {
             self.human_panel(w, ui);
             if w.body.inspect { return; }
         }
         if !ui.locked {
-            self.buttons(ui, &[(L::KIT_ENTRY, "Backpack", true, false), (L::WORK_ENTRY, "Journal", true, true)]);
+            self.buttons(ui, &[(L::KIT_ENTRY, "Inventory", true, false), (L::WORK_ENTRY, "Logbook", true, true)]);
             if let Some(t) = &w.terrain { self.chip(640., 539., &format!("Valley {}   /   Game menu for worlds", t.seed), MINT, 1.); }
             return self.chip(640., 580., "Click the landscape to look around", CREAM, 1.);
         }
@@ -378,7 +383,22 @@ impl HUD {
                 self.label_in(640., 682., "Click   Power          J   Lower          K   Raise", 16., CREAM, Body, 0.5);
             } else { self.belt(w, eye, ui); }
             self.offset = V2::ZERO;
-            if ui.survival && ui.home_hints && !mower { self.home_guide(w, eye); }
+            if ui.survival && ui.home_hints && !mower {
+                if w.home.marked() { self.home_guide(w, eye); }
+                else if !h.structure.nodes.iter().any(|j| j.article().form == Form::Bench) {
+                    let tip = if inv.hauled().is_some_and(|a|a.form == Form::Bench) { "B    Place your bench on dry ground" }
+                        else if crate::joinery::axe(inv) {
+                            if !inv.has(Item::Cord,2) { "Twist four flax fibres into two cords" }
+                            else if inv.hauled().is_some() { "N    Make a crafting bench" }
+                            else { "Fell a tree and haul wood with E" }
+                        } else if inv.stock().iter().any(|a|crate::handcraft::head(a)) { "Bind wood, cord and the head in Inventory" }
+                        else if inv.has(Item::Stone,2) { "I    Drag two stones together to carve" }
+                        else { "Find two stones, wood and blue flax" };
+                    self.bevel_at(rect(top.x+23.,top.y+24.,383.,81.),6.,NIGHT,0.86);
+                    self.cap(top.x+39.,top.y+53.,"FIRST BENCH",GOLD);
+                    self.label_fit(top.x+39.,top.y+85.,tip,16.,CREAM,Body,0.,350.);
+                }
+            }
             if h.sheltered(eye.p.xz()) { self.chip(end.x + 1182., top.y + 58., "Sheltered", MINT, 1.); }
             self.bevel_at(rect(636., 356., 8., 8.), 2., NIGHT, 0.86);
             self.fill(rect(638., 358., 4., 4.), CREAM, 1.);
@@ -390,13 +410,13 @@ impl HUD {
         if !h.active && !mower && !w.study {
             self.offset = base;
             self.bevel_at(rect(23., 638., 326., 58.), 5., NIGHT, 0.88);
-            let tip = if a.held == Item::Count { "Right-click   Backpack" } else if a.striking() { "Scroll   Turn face" } else { "I   Backpack" };
+            let tip = if a.held == Item::Count { "Right-click   Inventory" } else if a.striking() { "Scroll   Turn face" } else { "I   Inventory" };
             self.label(39., 668., tip, 16., CREAM);
             self.label_fit(334., 668., &format!("{} / {} kg", mass(inv.grams()), inv.capacity() / 1000), 14., MINT, Mono, 1., 129.);
             self.bar(39., 679., 294., inv.grams(), inv.capacity());
             self.offset = end;
             self.bevel_at(rect(1006., 638., 251., 58.), 5., NIGHT, 0.88);
-            self.label_in(1132., 673., "B   Build       H   Field notes", 17., CREAM, Body, 0.5);
+            self.label_in(1132., 673., "B   Build       J   Logbook", 17., CREAM, Body, 0.5);
             self.offset = V2::ZERO;
         }
     }
@@ -444,7 +464,7 @@ impl HUD {
         self.label_fit(55., 521., &h.title, 25., CREAM, Book, 0., 393.);
         self.label_fit(55., 556., &h.cost, 17., MUTED, Body, 0., 393.);
         self.label_fit(55., 590., &h.hint, 17., state, Body, 0., 393.);
-        let (keys, more) = if h.expanded && h.free_build { ("Q choose   /   X recover   /   H hinge", "Hold Option and scroll for free aim") }
+        let (keys, more) = if h.supports_snap() && h.free_build { ("Q choose   /   X recover   /   H hinge", "Hold Option and scroll for free aim") }
             else if h.survey { ("Q   Find a clear site     R   Turn", "Right-click   Cancel") }
             else { ("Click   Fit part       X   Salvage", "Q   Choose       R   Turn       B   Finish") };
         self.label(55., 631., keys, 17., CREAM);

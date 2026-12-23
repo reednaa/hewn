@@ -40,7 +40,7 @@ pub fn reclaim_house_stock(inv: &mut Inventory, objects: &Stock) -> bool {
     if inv.hauled().is_some() { return false; }
     let mut heavy = None::<usize>;
     for (i, a) in objects.iter().enumerate() {
-        if a.item == Item::Log && heavy.is_none_or(|h| a.grams > objects[h].grams) { heavy = Some(i); }
+        if crate::joinery::portable(a) && heavy.is_none_or(|h| a.grams > objects[h].grams) { heavy = Some(i); }
     }
     let Some(heavy) = heavy else { return false };
     let mut candidate = inv.clone();

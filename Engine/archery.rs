@@ -260,6 +260,12 @@ impl Archery {
         if limp {
             body.previous = body.pose;
             body.view = eye;
+        } else if let Some((left, right)) = w.carving.hands(&w.survival.inv, w.carving.view(eye)) {
+            let seated = w.carving.view(eye);
+            let previous = body.crouch;
+            body.crouch = previous + (eye.p.y - seated.p.y);
+            body.place(seated, left, right, smooth(0., 0.55, w.carving.elapsed));
+            body.crouch = previous;
         } else if let Some(weapon) = weapon {
             let hold = gear::bow_hold(eye, &weapon, own.draw, own.recoil, w.meadow.clock, Self::projectile(&w.survival.inv).as_ref(), true, None, true);
             let lift = if body.inspect { body.reach } else { 1. };

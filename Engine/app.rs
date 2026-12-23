@@ -98,6 +98,7 @@ impl Play {
     }
     pub fn open_panel(&mut self, view: &IslandView, basket: i32, notes: bool) {
         self.stop_tour();
+        crate::handcraft::Carving::stop(&mut self.session.world);
         self.resume_lock = self.locked;
         self.set_locked(false);
         self.release_keys();
@@ -139,7 +140,12 @@ impl Play {
     }
     fn open_workshop(&mut self, view: &IslandView) {
         if !self.session.ui.open { self.open_panel(view, -1, false); }
-        let Session { ui, world: w, .. } = &mut self.session;
+        let Session { ui, world: w, player, .. } = &mut self.session;
+        if ui.survival {
+            if crate::joinery::nearby(w, *player) { ui.at_bench(w); }
+            else { ui.read_book(w); }
+            return;
+        }
         if w.notebook.job.active() || ui.bench.show_result || !ui.bench.draft.steps.is_empty() { ui.work_view(w); } else { ui.library(w); }
     }
     fn apply_view(&mut self, view: &IslandView, settings: DisplaySettings, aa: AA) {
@@ -172,6 +178,7 @@ impl Play {
     }
     fn mouse_down(&mut self, view: &IslandView, p: V2, twice: bool, shift: bool) -> After {
         if self.live() { return After::Nothing; }
+        if self.session.world.carving.active() { return After::Nothing; }
         if self.session.ui.open || self.session.ui.notes { return self.press_panel(p, twice, false, shift); }
         let Session { ui, world: w, player, renderer, .. } = &mut self.session;
         if !self.locked {
@@ -186,11 +193,18 @@ impl Play {
             }
             if !ui.hidden && !self.tour && !w.body.inspect {
                 if PanelLayout::KIT_ENTRY.contains(p) { self.open_inventory(view); return After::Nothing; }
-                if PanelLayout::WORK_ENTRY.contains(p) { self.open_workshop(view); return After::Nothing; }
+                if PanelLayout::WORK_ENTRY.contains(p) {
+                    if ui.survival { self.open_panel(view,-1,false); self.session.ui.read_book(&mut self.session.world); }
+                    else { self.open_workshop(view); }
+                    return After::Nothing;
+                }
             }
             self.stop_tour();
             self.set_locked(true);
             return After::Nothing;
+        }
+        if ui.survival && !w.housing.active && !valid_item(w.actions.held) && crate::joinery::station(w, *player) {
+            self.open_workshop(view); return After::Nothing;
         }
         if !w.housing.active && !valid_item(w.actions.held) && !w.tool.equipped && !w.meadow.mower.equipped {
             let basket = Storage::target(w, *player);
@@ -236,7 +250,8 @@ impl Play {
     /// `notch` is set once per turn of a wheel or swipe on a trackpad.
     fn scroll(&mut self, p: V2, delta: f32, notch: bool, shift: bool) {
         let Session { ui, world: w, .. } = &mut self.session;
-        if ui.open { ui.scroll(w, p, delta); }
+        if ui.hands.reading { if notch { ui.turn_leaf(w, if delta > 0. { -1 } else { 1 }); } }
+        else if ui.open { ui.scroll(w, p, delta); }
         else if w.body.inspect { w.body.zoom = clamp(w.body.zoom - delta * 0.008, 0.30, 1.4); }
         else if self.locked && w.actions.striking() && !w.housing.active { if notch { Actions::turn_face(w, if delta > 0. { 1 } else { -1 }); } }
         else if w.housing.active && w.housing.free_build {
@@ -309,6 +324,17 @@ impl Play {
         let w = &mut **w;
         if matches!(code, key::ESCAPE | key::TAB | key::I | key::H) { return self.close_panel(); }
         if ui.notes { return; }
+        if ui.hands.reading {
+            match code {
+                key::J => self.close_panel(),
+                key::LEFT | key::UP => ui.turn_leaf(w,-1),
+                key::RIGHT | key::DOWN => ui.turn_leaf(w,1),
+                _ => {}
+            }
+            return;
+        }
+        if ui.field() && code == key::J { ui.read_book(w); return; }
+        if ui.hands.station && code != key::Q { return; }
         match code {
             key::LEFT | key::A => ui.navigate(w, -1, 0),
             key::RIGHT | key::D => ui.navigate(w, 1, 0),
@@ -317,7 +343,7 @@ impl Play {
             key::R => ui.rotate(if shift { -0.48 } else { 0.48 }),
             key::DELETE => ui.back(),
             _ if repeat => {}
-            key::Q => if ui.storing() { ui.toggle_side(w); } else { ui.library(w); },
+            key::Q => if ui.storing() { ui.toggle_side(w); } else if ui.survival { ui.read_book(w); } else { ui.library(w); },
             key::J | key::K => ui.cycle_object(w, if code == key::J { -1 } else { 1 }),
             key::U => ui.unlash(w),
             key::G => if ui.carried && ui.basket < 0 && ui.lineage.is_empty() {
@@ -337,9 +363,9 @@ impl Play {
         let h = &mut self.session.world.housing;
         let axis = match code { key::R => Y, key::Y => Z, _ => X };
         match code {
-            key::F if h.expanded => h.next_fit(),
-            key::H => { if h.expanded { h.fit = Fit::Join; } h.hinged = !h.hinged; }
-            key::R | key::Y | key::T if h.expanded => h.tilt += axis * if shift { PI / 180. } else { PI / 12. },
+            key::F if h.supports_snap() => h.next_fit(),
+            key::H => { if h.supports_snap() { h.fit = Fit::Join; } h.hinged = !h.hinged; }
+            key::R | key::Y | key::T if h.supports_snap() => h.tilt += axis * if shift { PI / 180. } else { PI / 12. },
             key::Y | key::T => h.tilt += axis * if shift { -PI / 24. } else { PI / 24. },
             _ => return false,
         }
@@ -387,6 +413,12 @@ impl Play {
     }
     fn key_down(&mut self, view: &IslandView, code: u16, shift: bool, repeat: bool) -> After {
         if self.live() { return After::Nothing; }
+        if self.session.world.carving.active() && code != key::F5 {
+            if matches!(code, key::ESCAPE | key::SPACE | key::W | key::A | key::S | key::D | key::TAB | key::I) {
+                crate::handcraft::Carving::stop(&mut self.session.world);
+            }
+            return After::Nothing;
+        }
         if self.session.ui.bench.open {
             if code == key::ESCAPE || code == key::TAB { self.close_panel(); return After::Nothing; }
             if code == key::G { self.keys[code as usize] = true; }
@@ -394,6 +426,12 @@ impl Play {
             return self.work_key(code, shift);
         }
         if repeat && !self.session.ui.open { return After::Nothing; }
+        if code == key::J && self.session.ui.survival && !self.session.ui.open && !self.session.world.meadow.mower.equipped {
+            self.open_panel(view,-1,false);
+            let s = &mut self.session;
+            s.ui.read_book(&mut s.world);
+            return After::Nothing;
+        }
         if code == key::P { self.open_workshop(view); return After::Nothing; }
         if !self.session.ui.open && self.session.world.housing.free_build && self.free_build_key(code, shift) { return After::Nothing; }
         if self.session.ui.open || self.session.ui.notes { self.panel_key(code, shift, repeat); return After::Nothing; }
@@ -447,6 +485,7 @@ impl Play {
             key::N1 | key::N2 | key::N3 | key::N4 | key::N5 => { Interface::quick_use(w, if code == key::N5 { 4 } else { (code - key::N1) as i32 }); }
             key::E if !w.housing.active => {
                 if shift { Actions::recover_chip(w, eye, false); return; }
+                if ui.survival && crate::joinery::station(w,eye) { self.open_workshop(view); return; }
                 let id = Storage::target(w, eye);
                 if id >= 0 { self.open_panel(view, id, false); } else { Actions::interact(w, eye); }
             }
@@ -457,6 +496,7 @@ impl Play {
             }
             key::N if ui.survival => {
                 if shift { ui.home_hints = !ui.home_hints; }
+                else if !w.home.marked() { if !w.housing.active { ui.make_site(w,eye,Form::Bench); } }
                 else if w.housing.survey { w.housing.toggle(); }
                 else {
                     ui.home_hints = true;
@@ -479,6 +519,7 @@ impl Play {
                     w.actions.flash(feedback);
                 }
             }
+            key::C if ui.survival && !w.housing.active => self.open_workshop(view),
             key::C if !w.housing.active => {
                 self.open_workshop(view);
                 let Session { ui, world, .. } = &mut self.session;
@@ -540,6 +581,9 @@ impl Play {
                 game.player = game.world.camera(0.5 - 0.5 * (self.elapsed * 0.32).cos() as f32);
                 game.world.step(game.player, step);
             }
+        } else if game.world.carving.active() {
+            game.time += dt;
+            game.world.step(game.player, step);
         } else if !game.ui.open && !game.ui.notes {
             game.time += dt;
             let eye = &mut game.player;
@@ -569,7 +613,7 @@ impl Play {
         let game = &mut self.session;
         game.ui.locked = self.locked || live != 0;
         let overlay = (!self.tour || game.options.hud).then_some(&game.ui);
-        let cmd = game.renderer.render(&game.world, game.player, game.time, &texture, overlay)?;
+        let cmd = game.renderer.render(&game.world, game.world.carving.view(game.player), game.time, &texture, overlay)?;
         let hint = if overlay.is_none_or(|ui| ui.hidden) { "" } else { game.renderer.hud.full_label.as_str() };
         if self.tooltip != hint {
             self.tooltip = hint.into();
@@ -945,6 +989,14 @@ impl IslandView {
             After::Panel(action) => match action {
                 PanelAction::None => {}
                 PanelAction::Rename => self.rename(),
+                PanelAction::Write => {
+                    let field = text_field(self.mtm(), ns_rect(0.,0.,380.,26.), "");
+                    if ask(self.mtm(),"Write in the logbook","Up to 80 characters. Your position will be marked on the map.", &["Save","Cancel"],Some(&field),Some(&field)) == 0 {
+                        let s = &mut self.play().session;
+                        crate::logbook::write(&mut s.world, s.player, &field.stringValue().to_string());
+                        s.ui.hands.leaf = 5;
+                    }
+                }
                 PanelAction::Search => self.edit_design(0),
                 PanelAction::Save => self.edit_design(1),
                 PanelAction::Size => self.edit_design(2),

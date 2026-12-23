@@ -215,7 +215,8 @@ pub mod workshop {
     }
     pub fn frame_pack(parts: &[ArtifactRef]) -> ArtifactRef {
         let mut pack = join(Item::Pack, parts);
-        let (sticks, flax, cords) = (of(parts, Item::Stick), of(parts, Item::Fibre), of(parts, Item::Cord));
+        let sticks: Vec<_> = parts.iter().filter(|a| matches!(a.item, Item::Stick | Item::Log)).collect();
+        let (flax, cords) = (of(parts, Item::Fibre), of(parts, Item::Cord));
         pack.length = max(sticks[0].length, sticks[1].length);
         pack.diameter = 0.36;
         let width = min(0.37, 0.75 * flax[0].length);

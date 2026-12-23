@@ -14,26 +14,29 @@ A first-person survival prototype for Apple Silicon. Start empty-handed in a gen
 
 On an Apple Silicon Mac running macOS 14 or later, unzip `Hewn.app.zip` and open `Hewn.app` in Finder. The app includes its shaders and practice starts. The release uses an ad hoc signature and has not been notarized by Apple.
 
-You start empty-handed on walkable ground near the origin of a new [valley](WORLD.md). Use **Game → New Valley…** and enter **7** for the [riverbank start](Output/Valley/River.png). Leave the seed blank to explore somewhere new. The first foothold is checked for safety. Supplies depend on the land. Click the landscape to look around and use **WASD** to move. Look at a branch, stone or flax and click with empty hands to gather it. **E** works too. With empty hands, **right-click** to open the [backpack](Output/Crafting/daypack.png). You can also click **Backpack** or **Journal** at the bottom of the screen when the pointer is free. **Esc** releases it.
+In a new [valley](WORLD.md) you start with empty hands and a logbook. Use **Game → New Valley…** and enter **7** for the [riverbank start](Output/Valley/River.png). Leave the seed blank to explore somewhere new. Click the landscape to look around and use **WASD** to move. Press **E** to pick up what you’re looking at. You can also click with empty hands. **I**, **Tab** or a right-click with empty hands opens the inventory. **Esc** releases the pointer.
 
-Find loose stones, flax and a branch. Keep two stones so one can strike the other. Twist two fibres into cord and bind a stone edge to the branch. [Watch the first axe run](Output/Valley/FirstAxe.mp4). In water, use the usual movement controls. You'll slow down in the shallows and swim automatically when you lose your footing.
+### Make a crafting bench
 
-### Build your first home
+1. Find two loose stones, a handle-sized piece of wood and six blue flax stems. Look along the water’s edge for stones. Their size, shape and weight vary. A palm-sized one makes a better axe blank than a pebble.
+2. Drag one stone onto the other. Hover over the heads to see the cuts, then choose **Axe**. **Swap stones** exchanges the blank and striker. Your character sits down and chips the stone over six blows. **Space** pauses the work. Pair the unfinished stone with a striker to resume. Each completed cut survives a save and the flakes land nearby.
+3. Drop two fibres together or select a stack and click **Twist**. Make three cords. Drag any two of the head, wood and one cord together. Drop the third onto the work area. Press **2** to equip the axe.
+4. Cut through a tree, let it settle and use **E** to haul the wood. A fallen tree works too. Bring a sound length at least 1.1 m long and about 8 cm thick. Press **N** with the axe and two remaining cords in your inventory. Aim at dry ground and click to set the bench. **Shift+N** toggles the hints.
+5. Aim at the bench and press **E**, or press **P** nearby. Make a frame backpack, split boards, bind a door or weave wattle and thatch. **Designs** opens the detailed recipe editor. **Projects** holds the bloomery and cart.
 
-[See the finished cove home](Output/Home/Home.png)
+### Build by hand
 
-1. Gather fallen sticks and blue flax with **E**. Look for the gold dot. For the original path with nearby supplies, use **Game → Sea Arch**.
-2. Press **N** and look over a clearing. **Q** searches nearby if the ground is blocked, **R** turns the plan and right-click cancels. Click to set a wind spindle beside the future doorway. It uses three sticks and four flax stems. Up to four more stems go onto the spindle.
-3. Gather loose stones and fallen poles. The first footings take four stones and two poles. Press **N** away from home to find the spindle. Press **N** beside it to deliver what you have. The site keeps partial deliveries and fits each part when ready. The counts include both what you carry and what you’ve delivered.
-4. Watch the spindle twist pairs of flax into cord while you work. Deliveries set aside the raw flax needed for the current part and feed spare pairs to the spindle. Once the gate and back wall are up, fit the roof and finish both sides. Open the gate with **E**, step inside and close it for shelter.
+The first set of boards offers to embed its foot in soil. Aim at a side edge to extend the wall, or the top to add another course. Turn the new piece around the edge for a corner. A door needs two cords to make and a third to hinge. Fit it to a side edge, leave build mode and press **E** to swing it. For flooring, turn boards flat with **T** and use **Rest**. Thatch starts pitched when it meets a wall. **B** enters or leaves free building. **F** cycles the three ways to place a piece. Hold **Option** to move it freely. See [Build a shelter](#build-a-shelter) for controls.
 
-With empty hands, aim at the spindle and press **E** to take finished cord for other projects, even while building. If the spindle has no finished cord, **E** loads flax instead. It takes up to four pairs at a time and works while you’re playing in that landscape. **N** also operates the spindle once the house is complete.
+**Shift+B** still opens the original house plans. Saves with an existing spindle keep their delivery controls.
 
-**Shift+N** toggles the guide. With no timber in tow, aim at the spindle and press **X** to dismantle it. The loose materials stay on the ground and the house stays up. You can have one spindle per landscape. **Shift+B** opens the house builder for repairs, changes, extra brush or another house. **B** keeps free placement.
+### Keep a logbook
+
+Press **J** and scroll, use the arrow keys or click a chapter. A journal entry marks its location on the map. The book can be dropped and recovered. Water, fire and blood leave marks, and the edges deteriorate with use. Copy your notes at a bench for four fibres and one cord. If you lose the book, you can bind a blank one. Saved designs remain in your recipe library.
 
 ### Try drag-and-drop immediately
 
-Choose **Practice → Inventory and Crafting** to start with real sticks, stones and fibres from the cove. The same actions work in survival.
+Choose **Practice → Inventory and Crafting** to start with real sticks, stones and fibres from the cove. This practice uses the detailed editor. In survival, choose **Carve by hand** when pairing stones, or open **Designs** at a bench.
 
 1. Drag one stone onto another. Aim on the large model. **Turn** changes the view and **Aim** returns to the surface. Set the strike energy and click **Strike**. Check the shape of each fragment in the pack.
 2. Select fibre and click **Work on**, then **Twist**. Two fibres make a cord. Drag a stick onto the stone you want as a head. Adjust where it meets the handle and click **Bind**.
@@ -54,13 +57,13 @@ The window renders at the display’s native pixel density with 4× MSAA and a 1
 
 ### Arrange your gear
 
-Use **I** or **Tab** for inventory. **P** opens recipes or returns to an active project. With the pointer free, click the **Backpack**, **Journal**, **Workbench** and **Projects** tabs to switch views.
+Use **I** or **Tab** for inventory. **J** opens the logbook. **P** opens the nearby bench, or the logbook when away from it.
 
 - The day pack has a 9 × 6 grid and 240 mm of depth. A woven frame pack expands it to 12 × 9 and 340 mm. Drag a piece by any occupied cell. **Rotate** turns its footprint. The hands and sling hold long pieces outside the grid.
-- A small bar shows used depth. Cord and fibre compress. Their mass stays the same. Click **Combine** to switch to **Stack** and drop matching footprints together. **Next layer** brings another piece to the top. Drag it off to split the stack. The workbench also lists each layer individually.
+- A small bar shows used depth. Cord and fibre compress. Their mass stays the same. Hold **Shift** when dropping matching footprints to stack them. **Next layer** brings another piece to the top. Drag it off to split the stack. The workbench also lists each layer individually.
 - Click an object to inspect it. Drag the large model to turn it. Click a component to see where it came from and **Back** to return. **Unlash** recovers the parts of a joint.
 - Drag items onto quick slots **2–5**. Click a slot to equip that exact piece, or right-click to restore the default. Slot **1** frees your hands.
-- Drag an item onto **Work on**, **Equip**, **Place in world**, **Drop** or **Throw**. You can also select an object and click the action. **Drop** leaves it loose in front of you. **Place in world** opens a building preview. Aim, scroll for reach, then click to fit it or right-click to cancel.
+- Select a piece for its available actions. **G** throws the selection. **Drop** leaves it loose in front of you. **Place in world** opens a building preview. Aim, scroll for reach, then click to fit it or right-click to cancel.
 - Open a [basket](Output/Display/Storage.png) with an empty-handed click or **E**. Drag a piece to an empty slot on the opposite side, double-click it, or use **Store matching items** or **Take matching items**. The weight bars show how much room each side has.
 
 World saves keep rotations, layers, names, quick slots, project components and furnace progress. When loading a landscape from before spatial packing, excess pieces are set down beside their owner.
@@ -102,6 +105,8 @@ The [contact study](Trials/Contact/README.md) explains how to generate the pract
 
 ## From two stones to a sharpened stick
 
+Open **Designs** at the bench or use **Practice → Inventory and Crafting** for the detailed controls below.
+
 1. Gather two stones and a stick. Open the **Journal**, choose **Knap stone** and click **Start recipe**. The [workbench](Output/Crafting/shape.png) fills the two slots with suitable pieces. Drag a different stone into a slot to replace it. You can also click the stone, then click the slot.
 2. Follow the white outline. Click **Strike** to try the suggested cut, or drag over the model to move the line first. A light blow may start a crack. Strike again to extend it. Each fragment is still stone. Its new edge determines whether it can scrape wood.
 3. Click **Next / Sharpened stake**. The guide looks for a sharp stone and a stick. Try **Scrape** once, then **Repeat passes**. This repeats consecutive scrapes or grinds on the same piece with the same tool. It stops for a missed cut, an incomplete step, a change of tool or after 32 passes.
@@ -125,7 +130,7 @@ Choose **+ New recipe** for a fresh draft. Pick an action and drag real pieces f
 
 ### Optional shortcuts
 
-Use **I** or **Tab** for inventory, **J / K** to cycle individual items of the same kind, **P** for recipes or an active job, **B** for free building and **H** for field notes.
+Use **I** or **Tab** for inventory, **J** for the logbook, **P** for the nearby bench, **B** for free building and **H** for controls.
 
 | Workshop controls | Action |
 | --- | --- |
@@ -168,7 +173,7 @@ Select a guide to check its first step. The pack stays visible while you work. N
 
 Use **1** for hands and pin your pieces to **2–5**. Hold left mouse to draw and release to shoot. Right click cancels. **E** recovers arrows. A thin pointed shaft can serve as a projectile when the arrows run out. With the spade, aim down and click to dig. Hold right mouse to pour or add Shift to throw.
 
-**C** opens the basket guide. Apply it on dry ground. **E** opens a basket. Double-click or press Enter to transfer an object. Shift transfers the group. **X** dismantles an empty basket.
+Choose **Woven basket** at the bench. Apply it on dry ground. **E** opens a basket. Double-click or press Enter to transfer an object. Shift transfers the group. **X** dismantles an empty basket.
 
 ## Try the physics
 
@@ -183,7 +188,7 @@ The [ground replay](Output/Field/Ground.html) opens locally. A [still view](Outp
 
 Press **B** and choose a carried piece with **Q**, or pick **Place in world** in the pack. Haul long timber with **E**. Aim at a surface, rotate with **R T Y**, then click. Hold **Option** for free aim and scroll to change distance. **Shift** gives finer turns and reach. **B** or right-click exits.
 
-In a valley, **F** cycles through three actions.
+In survival, **F** cycles through three actions.
 
 | Action | Result |
 | --- | --- |
@@ -191,9 +196,9 @@ In a valley, **F** cycles through three actions.
 | Embed | Drive an upright end into soil. The displaced soil moves to the rim. |
 | Join | Bring two surfaces close and spend a separate length of cord. **H** fits a hinge instead of a fixed tie. |
 
-Aim at an installed member and press **X** to recover it. Removing a support can bring the rest down. Press **E** to swing a hinged member. Classic landscapes keep their original automatic ground seating.
+Aim at an installed member and press **X** to recover it. Removing a support can bring the rest down. Press **E** to swing a hinged member. Classic practice sessions keep their original automatic ground seating.
 
-For a compact example, use the **A-frame shelter** guide on level ground. The first placement fixes the site ahead of you. Bring one long log at a time and reopen **P** to continue. Twelve alternating rafters form the roof. The Sheltered indicator checks overhead coverage. To weave a screen, choose two wooden rails, drag to set the gap and use **+ −** to set the number of fibres. The finished assembly can itself become a wall, door or roof piece.
+For a compact example, use the **A-frame shelter** guide on level ground. The first placement fixes the site ahead of you. Bring one long log at a time and reopen **Designs** at the bench to continue. Twelve alternating rafters form the roof. The Sheltered indicator checks overhead coverage. To weave a screen, choose two wooden rails, drag to set the gap and use **+ −** to set the number of fibres. The finished assembly can itself become a wall, door or roof piece.
 
 ## Build and inspect
 

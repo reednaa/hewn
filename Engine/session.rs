@@ -289,11 +289,34 @@ impl Session {
             let mut caps = MetalBed::new(Some(queue), next.style);
             next.build(Some(&mut caps))?;
         }
+        if scene != 3 && destination == 0 && start == 0 && data.is_none() && !options.tools && !options.study && options.native_window() {
+            // Classic practice fixtures keep their measured stock and legacy plans.
+            for node in &mut next.survival.nodes {
+                match node.item() {
+                    Item::Log => node.objects.clear(),
+                    Item::Stone if node.tool == Item::Count => for (i, a) in node.objects.iter_mut().enumerate() {
+                        *a = forage::loose_stone(a.id, i as i32, node.p.y < 1.);
+                    },
+                    _ => {}
+                }
+            }
+            Survival::restore_world(&mut next);
+        }
+        if destination == 0 && start == 0 && data.is_none() && !options.tools && !options.study && options.native_window() {
+            next.survival.inv.put(crate::logbook::initial());
+        }
         if options.sun.y > 0. { next.sun = options.sun; }
         let mut player = if start != 0 { practice_start(&mut next, start)? } else { next.camera(0.) };
         let mut time = 0.;
         if let Some(data) = data {
             archive::resume(&mut next, &mut player, &mut time, data)?;
+            if destination == 0 && !options.tools && !options.study && options.native_window() && archive::predates_logbook(data) {
+                let book = crate::logbook::initial();
+                if !next.survival.inv.put(book.clone()) {
+                    let feet = up(player.p.xz(),next.floor(player.p.xz()));
+                    next.survival.drop(feet,book,V2::ZERO);
+                }
+            }
             let trial = PLAY_MODES[destination].powered_trial;
             if !options.tools && ((next.meadow.mower.equipped && !trial) || (next.tool.equipped
                 && (!next.tool.primitive || !next.survival.inv.has(next.actions.held, 1)))) { fail!("Open this save in the tools sandbox"); }
@@ -317,6 +340,7 @@ impl Session {
         self.ui = Interface::default();
         self.ui.bench.book = Some(self.library.clone());
         self.ui.survival = next.destination == 0 && !o.tools && !o.study;
+        self.world.housing.field_build = self.ui.survival && o.native_window();
         self.ui.axe_practice = next.scene == 0 && PLAY_MODES[next.destination].workshop();
         let w = &mut self.world;
         if self.ui.survival && o.native_window() && o.live_test == 0 && !o.looping && !w.body.active && !w.arm.active {
@@ -468,8 +492,8 @@ impl Session {
                 step => w.camera(step as f32 * 0.5),
             });
         }
-        if (shot == "walk" && w.terrain.is_none()) || matches!(shot, "workshop" | "daypack" | "projects" | "shape") { return Ok(w.camera(t)); }
-        if w.body.practice || matches!(shot, "player" | "arrival" | "arm" | "armhit") { return Ok(self.player); }
+        if (shot == "walk" && w.terrain.is_none()) || matches!(shot, "workshop" | "daypack" | "projects" | "shape" | "templates" | "logbook" | "handwork") { return Ok(w.camera(t)); }
+        if w.body.practice || matches!(shot, "player" | "station" | "arrival" | "arm" | "armhit") { return Ok(self.player); }
         if shot == "macro" {
             let z = 3.41;
             let x = w.path(z);
@@ -504,6 +528,19 @@ impl Session {
         let step = dt as f64;
         if Exhibit::has(shot) { return self.exhibit.animate(&mut self.world, shot, t, dt); }
         match shot {
+            "handwork" => {
+                let w = &mut *self.world;
+                if !w.body.active {
+                    FieldRun::new(w).start()?;
+                    w.body.start(self.player,false);
+                    let pair = w.survival.inv.of(Item::Stone);
+                    if !crate::handcraft::Carving::start(w,pair[0].id,pair[1].id,Form::Axe) { fail!("Cannot carve stone"); }
+                    w.carving.elapsed = 0.72 + 1.47 * saturate(t);
+                    w.actions.notice = 0.;
+                }
+                w.step(self.player,step);
+                Ok(w.carving.view(self.player))
+            }
             "idle" => {
                 self.walker.advance(&mut self.world, &mut self.player, V2::ZERO, false, false, dt);
                 self.world.step(self.player, step);
@@ -581,13 +618,29 @@ impl Session {
         let shot = self.options.shot.as_str();
         let (ui, w) = (&mut self.ui, &mut *self.world);
         match shot {
-            "daypack" | "projects" | "shape" if !ui.open => {
+            "station" if !ui.open => {
+                if !crate::joinery::nearby(w,self.player) { fail!("Resume a save near a crafting bench"); }
+                ui.show(w,-1);
+                ui.at_bench(w);
+                w.actions.notice = 0.;
+            }
+            "logbook" if !ui.open => {
+                if crate::logbook::current(w).is_none() { w.survival.inv.put(crate::logbook::initial()); }
+                ui.show(w, -1);
+                ui.read_book(w);
+                ui.hands.leaf = (saturate(t) * 5.).round() as usize;
+            }
+            "templates" | "daypack" | "projects" | "shape" if !ui.open => {
                 FieldRun::new(w).start()?;
                 w.actions.notice = 0.;
                 ui.show(w, -1);
                 let Some(stone) = w.survival.inv.find(Item::Stone).map(|a| a.id) else { fail!("No stone gathered") };
                 ui.select(w, stone, false, false);
                 if shot == "shape" { let a = ui.selected(w); ui.new_work(w, a); }
+                if shot == "templates" {
+                    let pair = w.survival.inv.of(Item::Stone);
+                    ui.pair_in_hand(w, &pair[0], &pair[1]);
+                }
                 ui.projects = shot == "projects";
             }
             "workshop" if !ui.open => show_hatchet(ui, w)?,

@@ -201,7 +201,7 @@ impl Inventory {
     /// One timber section can be pulled alongside the player. Builders see it
     /// first. Only the physically carried objects contribute to pack weight.
     pub fn haul(&mut self, a: ArtifactRef) -> bool {
-        if self.external.is_some() || !valid_artifact(&a) || a.item != Item::Log || self.carried.iter().any(|b| overlaps(&a, b)) { return false; }
+        if self.external.is_some() || !valid_artifact(&a) || !crate::joinery::portable(&a) || self.carried.iter().any(|b| overlaps(&a, b)) { return false; }
         self.external = Some(a);
         true
     }

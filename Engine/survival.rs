@@ -96,9 +96,9 @@ impl Survival {
         use Item::*;
         let has = |item, n| self.inv.has(item, n);
         if !valid_item(goal) {
-            return if has(Assembly, 1) { "Turn a tool to use a different face" }
+            return if self.inv.stock().iter().any(|a|a.item==Assembly && a.form != Form::Book) { "Turn a tool to use a different face" }
                 else if !has(Stone, 1) { "Pick up a stone to work an outcrop" }
-                else if !has(Stick, 1) { "Gather a branch for a handle" }
+                else if !self.inv.stock().iter().any(|a|crate::handcraft::handle(a)) { "Gather wood for a handle" }
                 else if !has(Cord, 1) { "Twist two fibres into cord" }
                 else { "Drag a branch onto stone to bind it" }.into();
         }
@@ -110,7 +110,7 @@ impl Survival {
                 Assembly => "Open the workbench to design a joint",
                 Stick => "Pick up forked branches along the path",
                 Fibre => "Strip blue flax on golden stems",
-                Log => "Collect long fallen poles for shelter",
+                Log => "Cut or haul thicker wood for shelter",
                 _ => "",
             }.into();
         };
@@ -145,7 +145,7 @@ impl Survival {
     }
     pub fn can_lift(&self, node: &Resource) -> bool {
         // One object is enough. The layout only has to admit the first.
-        if node.item() == Item::Log && self.inv.hauled().is_none() { return true; }
+        if node.objects.first().is_some_and(|a| crate::joinery::portable(a)) && self.inv.hauled().is_none() { return true; }
         let Some(a) = node.objects.first() else { return false };
         let pack = a.item == Item::Pack;
         if pack && self.inv.has(Item::Pack, 1) { return false; }
@@ -158,11 +158,12 @@ impl Survival {
             return if node.objects[0].matter.ore != 0 { "Strike the rust band to free iron ore" } else { "Strike the embedded stone to loosen it" }.into();
         }
         let (amount, item) = (self.lift_count(node), node.item());
-        if item == Item::Log && (amount != 0 || self.inv.hauled().is_none()) {
-            return format!("{} {} cm pole", if amount != 0 { "Lift" } else { "Haul" }, (node.objects[0].length * 100.).round() as i32);
+        if crate::joinery::portable(&node.objects[0]) && (amount != 0 || self.inv.hauled().is_none()) {
+            return format!("{} {}   ·   {} cm", if amount != 0 { "Lift" } else { "Haul" }, specimen_name(&node.objects[0]), (node.objects[0].length * 100.).round() as i32);
         }
         if amount == 0 { return if item == Item::Pack { "Pack already worn" } else { "No carrying room" }.into(); }
         let verb = if node.tool == Item::Pick { "Free" } else if node.dropped { "Recover" } else if item == Item::Fibre { "Strip" } else { "Gather" };
+        if amount == 1 && node.objects[0].form != Form::Raw { return format!("{verb} {}",specimen_name(&node.objects[0])); }
         format!("{verb} {amount} {}", item_label(item, amount))
     }
     pub fn harvest(&mut self, id: i32, eye: Eye, held: Item) -> bool {
@@ -174,7 +175,7 @@ impl Survival {
         if amount > 0 {
             if !self.inv.put_stock(&self.nodes[k].objects[..amount]) { return false; }
         } else {
-            if node.item() != Item::Log || !self.inv.haul(self.nodes[k].objects[0].clone()) { return false; }
+            if !self.inv.haul(self.nodes[k].objects[0].clone()) { return false; }
             amount = 1;
         }
         self.nodes[k].objects.drain(..amount);

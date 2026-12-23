@@ -212,7 +212,12 @@ pub mod work {
             for i in (0..self.nodes.len()).rev() {
                 let j = &self.nodes[i];
                 let Some(&p) = place.get(&j.parent) else { continue };
-                let (centre, diameter, mut load, mut support) = (j.pose.origin.xz(), j.article().diameter, j.load, j.pin.xz());
+                let (centre, mut diameter, mut load, mut support) = (j.pose.origin.xz(), j.article().diameter, j.load, j.pin.xz());
+                // On an upright panel the two rails resist sag along the
+                // upright edge. A flat cantilever still bears on its thickness.
+                if crate::joinery::panel(j.article().form) {
+                    diameter = max(diameter, 0.74 * j.article().length * j.pose.y.y.abs());
+                }
                 if let Some(&second) = place.get(&j.bearing) {
                     let span = j.rest.xz() - support;
                     let share = saturate(dot(centre - support, span) / max(0.0001, length_squared(span)));

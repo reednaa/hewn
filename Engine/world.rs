@@ -59,6 +59,8 @@ pub struct World {
     /// Additional poses in the crowd trial.
     pub figures: Vec<anatomy::Human>,
     pub actions: Actions,
+    pub book_clock: f32,
+    pub carving: crate::handcraft::Carving,
     pub notebook: work::Notebook,
     pub structure_revision: i32,
     built: RefCell<SurfaceIndex>,
@@ -123,7 +125,7 @@ impl World {
             bed: Bed::default(), tool: Shovel::default(), meadow: Meadow::default(), litter: Litter::default(), forest: Forest::default(),
             wildlife: Wildlife::default(), rock_index: ContactIndex::new(), stone_contact: StoneContact::default(), stone_damage: StoneDamage::default(),
             survival: Survival::default(), housing: Housing::default(), home: Home::default(), industry: Industry::default(), storage: Storage::default(),
-            arm: Forearm::default(), body: anatomy::Human::default(), figures: Vec::new(), actions: Actions::default(), notebook: work::Notebook::default(),
+            arm: Forearm::default(), body: anatomy::Human::default(), figures: Vec::new(), actions: Actions::default(), notebook: work::Notebook::default(), book_clock: 0., carving: Default::default(),
             structure_revision: 0, built: RefCell::default(), built_stamp: Cell::new(None), frame_hit: WoodImpact::default(), support_mask: Vec::new(),
             anchor_cells: Vec::new(), anchor_stone: Vec::new(), trunks: Vec::new(), support_revision: -1, covered: Vec::new(), aim: AimCache::default(),
             rock_revision: 0, moving: Mesh::default(), style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),
@@ -432,6 +434,8 @@ impl World {
         if change != 0 { self.bed.update_meshes(); }
     }
     pub fn step(&mut self, eye: Eye, dt: f64) {
+        crate::logbook::weather(self, eye, dt as f32);
+        crate::handcraft::Carving::advance(self, eye, dt as f32);
         let spade = if self.tool.primitive { self.survival.inv.find(self.actions.held) } else { None };
         if spade.as_ref().is_some_and(|s| s.id != self.tool.implement) { self.tool.fit(spade.as_ref()); }
         self.tool.advance(&mut self.bed, eye, dt);
