@@ -237,16 +237,14 @@ impl Carving {
         let right = left + e.top() * (0.5 * (a.length + b.length) + lift * 0.18) + e.right() * (0.012 + lift * 0.16);
         Some((left, right))
     }
-    pub fn draw(&self, mesh: &mut Mesh, inv: &Inventory, e: Eye, body: bool) {
-        let Some((left, right)) = self.hands(inv, e) else { return };
-        for (p, id) in [(left, self.stone), (right, self.hammer)] {
+    pub fn draw(&self, mesh: &mut Mesh, inv: &Inventory, e: Eye) -> [Option<crate::skin::Hold>; 2] {
+        let Some((left, right)) = self.hands(inv, e) else { return [None; 2] };
+        [(left, self.stone), (right, self.hammer)].map(|(p, id)| {
             let tip = if id == self.stone && self.passes == PASSES { unit(e.top() + e.right() * 0.53) } else { e.top() };
             let pose = shaping::along_ref(p, tip, e.right());
             shaping::rigid(mesh, &inv.find_id(id).unwrap().shape, &pose);
-            if !body {
-                let along = if id == self.stone { tip } else { -tip };
-                gear::grasp(mesh, e, p - along * 0.033, tip, id == self.stone);
-            }
-        }
+            let along = if id == self.stone { tip } else { -tip };
+            Some(gear::hold(e, p - along * 0.033, tip, id == self.stone))
+        })
     }
 }

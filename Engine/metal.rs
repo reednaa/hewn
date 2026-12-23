@@ -91,6 +91,11 @@ impl Buffer {
 pub fn size(width: usize, height: usize, depth: usize) -> MTLSize { MTLSize { width, height, depth } }
 
 /// The shader folder of the application bundle, or `Shaders` in the working directory.
+/// A folder shipped with the game, or the one in the working directory.
+pub fn resource(folder: &str) -> std::path::PathBuf {
+    let bundled = NSBundle::mainBundle().pathForResource_ofType(Some(&NSString::from_str(folder)), None);
+    bundled.map_or_else(|| folder.into(), |p| p.to_string().into())
+}
 pub fn shader_source(name: &str) -> Res<String> {
     let bundled = NSBundle::mainBundle().pathForResource_ofType(Some(ns_string!("Shaders")), None);
     let folder = bundled.map_or_else(|| "Shaders".to_string(), |p| p.to_string());
@@ -125,6 +130,8 @@ pub trait Draw {
     fn fragment_texture(&self, texture: Option<&TextureRef>, index: usize);
     fn triangles(&self, first: usize, count: usize);
     fn triangle_instances(&self, first: usize, count: usize, instances: usize);
+    /// Triangles whose corners are named by 32-bit indices.
+    fn indexed_triangles(&self, indices: &Buffer, first: usize, count: usize);
 }
 impl Draw for EncoderRef {
     #[inline] fn vertex_buffer(&self, buffer: Option<&Buffer>, offset: usize, index: usize) {
@@ -147,6 +154,9 @@ impl Draw for EncoderRef {
     }
     #[inline] fn triangle_instances(&self, first: usize, count: usize, instances: usize) {
         unsafe { self.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::Triangle, first, count, instances) }
+    }
+    #[inline] fn indexed_triangles(&self, indices: &Buffer, first: usize, count: usize) {
+        unsafe { self.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset(MTLPrimitiveType::Triangle, count, MTLIndexType::UInt32, indices, first * 4) }
     }
 }
 /// The same for compute encoders.

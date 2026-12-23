@@ -66,6 +66,8 @@ pub struct World {
     pub body: anatomy::Human,
     /// Additional poses in the crowd trial.
     pub figures: Vec<anatomy::Human>,
+    /// The body the player chose.
+    pub chosen: crate::skin::Build,
     pub actions: Actions,
     pub ordnance: crate::ordnance::Ordnance,
     pub room: Option<crate::ordnance::Room>,
@@ -162,7 +164,7 @@ impl World {
             bed: Bed::default(), tool: Shovel::default(), meadow: Meadow::default(), litter: Litter::default(), forest: Forest::default(),
             wildlife: Wildlife::default(), rock_index: ContactIndex::new(), stone_contact: StoneContact::default(), stone_damage: StoneDamage::default(),
             survival: Survival::default(), housing: Housing::default(), home: Home::default(), industry: Industry::default(), storage: Storage::default(),
-            arm: Forearm::default(), sitter: None, body: anatomy::Human::default(), figures: Vec::new(), actions: Actions::default(), ordnance: Default::default(), room: None, drill: None, notebook: work::Notebook::default(), book_clock: 0., limbing: None, breaking: None, carving: Default::default(),
+            arm: Forearm::default(), sitter: None, body: anatomy::Human::default(), figures: Vec::new(), chosen: Default::default(), actions: Actions::default(), ordnance: Default::default(), room: None, drill: None, notebook: work::Notebook::default(), book_clock: 0., limbing: None, breaking: None, carving: Default::default(),
             structure_revision: 0, built: RefCell::default(), built_stamp: Cell::new(None), frame_hit: WoodImpact::default(), support_mask: Vec::new(),
             anchor_cells: Vec::new(), anchor_stone: Vec::new(), trunks: Vec::new(), support_revision: -1, covered: Vec::new(), aim: AimCache::default(),
             rock_revision: 0, deferred_heads:None, moving: Mesh::default(), style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),

@@ -117,3 +117,40 @@ fragment HumanPixel humanPixel(Shell in [[stage_in]],constant U& u [[buffer(1)]]
     if(tag>=240)color.rgb+=albedo*.26;
     return {color,projected.z/projected.w};
 }
+// A person's skin. Each vertex follows up to four bones, blended as dual
+// quaternions so that a bend or a twist keeps its volume. See Game/skin.rs.
+struct SkinPoint { packed_float3 p; uint normal; uchar4 bones,weights; };
+struct Bone { float4 q,d; };
+struct Wearer { Bone bones[51]; float4 pale; };
+float3 turned(float4 q,float3 p){return p+2.*cross(q.xyz,cross(q.xyz,p)+p*q.w);}
+Bone blended(SkinPoint a,device const Wearer& w){
+    Bone b{float4(0),float4(0)};
+    float4 first=w.bones[a.bones[0]].q;
+    for(int i=0;i<4;i++){
+        Bone k=w.bones[a.bones[i]];
+        float share=float(a.weights[i])*(dot(first,k.q)<0.?-1.:1.);
+        b.q+=share*k.q;b.d+=share*k.d;
+    }
+    float n=1./length(b.q);
+    b.q*=n;b.d*=n;
+    return b;
+}
+float3 moved(Bone b,float3 p){return turned(b.q,p)+2.*(b.d.xyz*b.q.w-b.q.xyz*b.d.w+cross(b.q.xyz,b.d.xyz));}
+vertex Hit skinned(uint vid [[vertex_id]],device const SkinPoint* v [[buffer(0)]],constant U& u [[buffer(1)]],
+                   device const Wearer& w [[buffer(3)]],device const uint* tint [[buffer(4)]]){
+    SkinPoint a=v[vid];
+    Bone b=blended(a,w);
+    uint c=tint[vid],wet=c>>24;
+    Hit h;
+    h.p=moved(b,a.p);h.rest=a.p;h.n=normalize(turned(b.q,unpack(a.normal).zyx*2.-1.));
+    // The eyes keep their colour when the skin turns pale.
+    h.color=mix(unpack(c),w.pale.xyz,wet<200?w.pale.w:0.);
+    h.attrs=Flesh|wet<<8;h.bary=float2(.33);
+    h.position=project(h.p,u);
+    h.clip=u.axis.w==1.?h.p.y-u.hydro.y+.01:1.;
+    return h;
+}
+vertex float4 skinnedShadow(uint vid [[vertex_id]],device const SkinPoint* v [[buffer(0)]],constant U& u [[buffer(1)]],
+                            device const Wearer& w [[buffer(3)]]){
+    return float4(nearPos(moved(blended(v[vid],w),v[vid].p),u),1);
+}

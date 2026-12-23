@@ -10,6 +10,7 @@ const PATCHES: usize = (Bed::ACROSS * Bed::DOWN) as usize;
 pub struct FrameUpload {
     pub submitted: Option<Commands>,
     pub people: Option<Buffer>,
+    pub wearers: Option<Buffer>,
     pub moving: Option<Buffer>,
     pub(crate) flowers: Option<Buffer>,
     pub poses: Option<Buffer>,
@@ -27,7 +28,7 @@ pub struct FrameUpload {
 impl Default for FrameUpload {
     fn default() -> FrameUpload {
         FrameUpload {
-            submitted: None, people: None, moving: None, flowers: None, poses: None, supports: None, anchors: None,
+            submitted: None, people: None, wearers: None, moving: None, flowers: None, poses: None, supports: None, anchors: None,
             grass_revision: -1, cuts: -1, bed_revision: -1, support_count: 0, structure_revision: -1,
             patches: [0; PATCHES], fractions: Vec::new(), bent: Vec::new(),
         }

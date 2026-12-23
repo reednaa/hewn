@@ -28,7 +28,7 @@ Incoming test shots are confined to practice.
 
 For the blood simulation, run `make blood`. The view starts with **Right thigh**
 selected. Press **R** and watch blood leave the vessels around the puncture.
-Press **Shift+M** to see the same shot through the clothing view. Walk a few
+Press **Shift+M** to see the same shot in the ordinary view. Walk a few
 steps to leave a trail. Compare the two loss counters with a fresh lung shot.
 
 ![The clothed archer, the live cross-section through the chest and the five measures of performance](Images/Body/Player.png)
@@ -38,8 +38,8 @@ steps to leave a trail. Compare the two loss counters with a fresh lung shot.
 | **J / K** | Cycle 33 points on the body, including a forearm vein. The gold ring and the cross-section follow the chosen point. Left and right refer to the player. |
 | **R** | Launch one of your arrows from the indicated side. The shot is aimed when fired. Moving can make it miss. |
 | **Esc**, then **Shift+click** | Shoot through the point you click from the current viewing angle. Try a gap between an arm and the ribs. Click without Shift to capture the mouse again. |
-| **M** | Show the skeleton, organs and major vessels. Press again to return to clothing. |
-| **Shift+M** | Show circulation through the arteries, tissue beds and veins. Press again to return to clothing. The simulation keeps running as you switch views. |
+| **M** | Show the skeleton, organs and major vessels. Press again to return to the skin. |
+| **Shift+M** | Show circulation through the arteries, tissue beds and veins. Press again to return to the skin. The simulation keeps running as you switch views. |
 | **Q** | Switch between orbiting the body and first-person play. With the mouse captured, move it horizontally in inspection to rotate. Scroll to zoom toward the selected site. |
 | **E** | Recover a lodged arrow in inspection. Tissue damage remains. |
 | Hold left click | Try drawing the bow. Release to shoot or right-click to lower it. |
@@ -54,6 +54,15 @@ Wait a few seconds and compare breathing while standing still and walking.
 Try an eye shot in first person to see the loss of peripheral vision on that side.
 
 ![An arrow lodged in the left knee reduces stride while both hands retain their grip](Images/Body/Knee.png)
+
+**The skin.** Players and guests wear one of two bodies modelled in Blender.
+Choose **View → Body → Man** or **Woman**. Each guest keeps one of the two. The skin
+([`Game/skin.rs`](../Game/skin.rs)) bends with the sections described below, but
+hits are still worked out on those rounder sections, so an arrow can
+stop slightly above or below the skin you see. Its wound is painted on the
+nearest skin. Everyone is nude until there are clothes to make. The pictures on this
+page still show the earlier painted outfit. Edit the bodies as described in
+[`Art/Body`](../Art/Body/README.md).
 
 [Anatomy](../Game/anatomy.rs) defines 17 moving regions with tapered
 cross-sections. The simulation samples skin, fat, muscle, tendons, nerves,
@@ -81,8 +90,8 @@ The packet count determines fluid volume independently of the render grid.
 cell. People with matching body sections share those blocks. Movement updates
 the pose of each section. Wounds change only the affected sections.
 
-[The renderer](../Game/blood_art.rs) cuts the skin and clothing where the
-arrow breaks the outer layer. Blood in the wound travels with the moving
+[The skin](../Game/skin.rs) is coloured raw and red where the arrow breaks it.
+It pales as blood is lost. Blood in the wound travels with the moving
 section until it reaches an opening. Slower drops run down the surface.
 Faster drops inherit the section's velocity, fall under gravity and collect
 where they strike the world. **Escaped** counts only cells that have reached

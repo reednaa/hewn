@@ -799,10 +799,18 @@ impl Actions {
     /// Everything the player holds, throws or wears, appended to `w.moving`.
     pub fn draw(w: &mut World, eye: Eye) {
         let mut mesh = std::mem::take(&mut w.moving);
-        Self::draw_into(w, eye, &mut mesh);
+        w.body.build = w.build_of(w.party.active);
+        w.body.hold = Self::draw_into(w, eye, &mut mesh);
+        if w.body.active { w.body.draw_care(&mut mesh); }
+        else {
+            for (i, hold) in w.body.hold.iter().enumerate() {
+                if let Some(h) = hold { gear::grasp(&mut mesh, w.body.build, eye, h, i == 0); }
+            }
+        }
         w.moving = mesh;
     }
-    fn draw_into(w: &World, eye: Eye, mesh: &mut Mesh) {
+    /// Draw what is held and in flight. Returns how each hand holds its tool.
+    fn draw_into(w: &World, eye: Eye, mesh: &mut Mesh) -> [Option<crate::skin::Hold>; 2] {
         let (own, inv, time) = (&w.actions, &w.survival.inv, w.meadow.clock);
         let (striking, drawing) = (own.striking(), own.drawing_tool());
         if w.party.active==0 {
@@ -812,27 +820,34 @@ impl Actions {
         }
         if w.arm.active && !striking { gear::forearm(mesh, &w.arm); }
         if let Some(s) = &w.sitter { s.draw(mesh); }
-        if w.body.active { anatomy::Figure::new(mesh, &w.body).moving(); w.body.draw_care(mesh); }
+        if w.body.active { anatomy::Figure::new(mesh, &w.body).moving(); }
         if w.party.active==0 {own.airborne.draw(mesh);}
         own.haul.draw(mesh, inv);
         if w.carving.active() {
-            w.carving.draw(mesh, inv, w.carving.view(eye), w.body.inspect);
-            return;
+            return w.carving.draw(mesh, inv, w.carving.view(eye));
         }
-        let Some(tool) = inv.find(own.held) else { return };
+        let Some(tool) = inv.find(own.held) else { return [None; 2] };
         if drawing && (!w.body.inspect || own.bow.drawing) && (!w.body.active || w.body.grip(0) > 0.01) {
             let arrow = if own.bow.recoil < 0.42 { Archery::projectile(inv) } else { None };
-            gear::bow(mesh, eye, &tool, own.bow.draw, own.bow.recoil, time, arrow.as_ref(), w.arm.active || w.body.active, !w.body.active);
+            gear::bow(mesh, w.body.build, eye, &tool, own.bow.draw, own.bow.recoil, time, arrow.as_ref(), w.arm.active || w.body.active, !w.body.active);
+        }
+        if striking && w.body.active && w.body.physics.falling {
+            // The tool goes down in the hand that held it.
+            let mut f = crate::skin::Skin::dropped(&w.body, 1);
+            let at = f.origin;
+            f.origin -= f.direction(own.edge.grip);
+            shaping::rigid(mesh, &tool.shape, &f);
+            return [None, Some(crate::skin::Hold { at, along: f.y, palm: f.x, back: f.z })];
         }
         if striking && !w.body.inspect {
             if let Some(p) = w.limbing.as_ref().and_then(|job| job.pose(eye, &own.edge)) {
                 shaping::rigid(mesh, &tool.shape, &p.frame);
-                gear::grasp(mesh, eye, p.hand, p.frame.y, false);
-                return;
+                return [None, Some(gear::hold(eye, p.hand, p.frame.y, false))];
             }
             let display = if own.hit { Self::interpolate(own.impact_eye, eye, smooth(0.54, 0.84, own.swing / Self::PERIOD)) } else { eye };
             let phase = own.display_phase();
-            gear::stone_tool(mesh, display, &tool, &own.edge, phase, time, Self::retract(w, display, phase, time));
+            return [None, Some(gear::stone_tool(mesh, display, &tool, &own.edge, phase, time, Self::retract(w, display, phase, time)))];
         }
+        [None; 2]
     }
 }

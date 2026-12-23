@@ -1051,6 +1051,14 @@ define_class!(
             let display = g.session.options.display;
             g.apply_view(self, display, item.tag() as i32);
         }
+        #[unsafe(method(chooseBody:))]
+        fn choose_body(&self, item: &NSMenuItem) {
+            let mut g = self.play();
+            let build = crate::skin::Build::from_index(item.tag() as usize);
+            g.session.options.build = build;
+            g.session.world.chosen = build;
+            if !g.live() && bundled_game() { NSUserDefaults::standardUserDefaults().setInteger_forKey(item.tag(), ns_string!("Body")); }
+        }
         #[unsafe(method(resetDisplay:))]
         fn reset_display(&self, _sender: Option<&AnyObject>) { self.play().apply_view(self, DisplaySettings::default(), AA_MSAA); }
         #[unsafe(method(quitGame:))]
@@ -1212,6 +1220,8 @@ impl IslandView {
         }
         let aa = submenu(&view, "Anti-Aliasing");
         for (i, name) in AA_NAMES.iter().enumerate() { command(&aa, name, sel!(setAA:), "", i as isize); }
+        let body = submenu(&view, "Body");
+        for (i, name) in crate::skin::Build::NAMES.iter().enumerate() { command(&body, name, sel!(chooseBody:), "", i as isize); }
         command(&view, "Allow Local Inspection",sel!(toggleInspection:),"",0);
         command(&view, "White Contact Estimates", sel!(toggleEstimate:), "", 0);
         command(&view, "Reset Display Settings", sel!(resetDisplay:), "", 0);
@@ -1270,6 +1280,7 @@ impl IslandView {
         let zoom = s.options.display.zoom;
         if is(sel!(renderScale:)) { check(tag == s.options.display.render_scale); }
         else if is(sel!(setAA:)) { check(tag == s.options.aa); }
+        else if is(sel!(chooseBody:)) { check(tag as usize == s.world.chosen as usize); }
         else if is(sel!(toggleInspection:)) { check(play.inspector.is_some()); }
         else if is(sel!(toggleEstimate:)) { check(s.world.actions.estimates); }
         else if is(sel!(zoomInterface:)) {
@@ -1553,6 +1564,7 @@ fn use_library_folder(o: &mut Options) {
     let stored = |name: &NSString| defaults.integerForKey(name) as i32;
     let (zoom, scale, aa) = (stored(ns_string!("InterfaceSize")), stored(ns_string!("WorldResolution")), stored(ns_string!("AntiAliasing")));
     if !o.explicit_zoom && (DisplaySettings::MIN_ZOOM..=DisplaySettings::MAX_ZOOM).contains(&zoom) { o.display.zoom = zoom; }
+    if !o.explicit_build { o.build = crate::skin::Build::from_index(stored(ns_string!("Body")) as usize); }
     if !o.explicit_scale && DisplaySettings::RENDER_SCALES.contains(&scale) { o.display.render_scale = scale; }
     if !o.explicit_aa && defaults.objectForKey(ns_string!("AntiAliasing")).is_some() && (0..AA_NAMES.len() as i32).contains(&aa) { o.aa = aa; }
 }

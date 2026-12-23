@@ -5,18 +5,6 @@ use super::*;
 use crate::blood_art::blood_art;
 use crate::shaping::shaping;
 
-const FLESH: C = 0xc67e55;
-const LIGHT: C = 0xe5a078;
-const HAIR: C = 0x41271f;
-const BEARD: C = 0x64392a;
-const CLOTH: C = 0x40736a;
-const EDGE: C = 0x26514f;
-const LINEN: C = 0xc9b68c;
-const LEATHER: C = 0x6f3927;
-const DARK: C = 0x422d26;
-const GOLD: C = 0xe0a24a;
-const IRON: C = 0x4a5051;
-const BOOT: C = 0x50392d;
 #[inline] const fn ring(y: f32, x: f32, z: f32, back: f32) -> Ring { Ring { y, x, z, back } }
 
 /// Build both views in the same section frames as the collision solver.
@@ -31,7 +19,6 @@ impl<'a> Figure<'a> {
         let f = &self.f;
         self.mesh.cuboid(f.point(p), f.x * r.x, f.y * r.y, f.z * r.z, color, LOOSE);
     }
-    fn strip(&mut self, a: Ring, b: Ring, color: C) { self.strip_n(a, b, color, 14); }
     fn strip_n(&mut self, a: Ring, b: Ring, color: C, n: i32) {
         let f = self.f;
         let (mut l, mut h) = (V3::ZERO, V3::ZERO);
@@ -56,134 +43,6 @@ impl<'a> Figure<'a> {
             last = next;
         }
         self.f = save;
-    }
-    fn band(&mut self, y: f32, h: f32, x: f32, z: f32, color: C) { self.strip_n(ring(y, x, z, 0.), ring(y + h, x, z, 0.), color, 16); }
-    fn head(&mut self) {
-        // Cheek planes, lashes and a braided crown.
-        self.oval_n(v3(0., 0.054, 0.012), v3(0.090, 0.072, 0.100), HAIR, 14);
-        self.oval(v3(0., 0.009, 0.069), v3(0.078, 0.096, 0.052), HAIR);
-        self.oval(v3(0., 0.106, 0.086), v3(0.045, 0.046, 0.052), BEARD);
-        self.rod(v3(0., 0.085, 0.078), v3(0., 0.098, 0.085), 0.040, 0.038, GOLD);
-        for s in [-1f32, 1.] {
-            self.oval_n(v3(s * 0.081, -0.019, 0.002), v3(0.015, 0.028, 0.016), FLESH, 8);
-            self.rod(v3(s * 0.068, 0.051, -0.037), v3(s * 0.079, -0.041, -0.023), 0.024, 0.010, HAIR);
-            self.rod(v3(s * 0.074, -0.028, -0.027), v3(s * 0.047, -0.090, -0.053), 0.011, 0.026, BEARD);
-            self.rod(v3(s * 0.053, -0.086, -0.056), v3(0., -0.105, -0.069), 0.023, 0.031, BEARD);
-            self.rod(v3(s * 0.063, 0.013, -0.065), v3(s * 0.012, 0.010, -0.100), 0.006, 0.007, HAIR);
-            self.rod(v3(0., -0.051, -0.094), v3(s * 0.034, -0.062, -0.084), 0.008, 0.009, BEARD);
-            let open = self.body.sight((s > 0.) as usize) > 0.15 && self.body.alert() > 0.;
-            let eye = v3(s * 0.032, -0.002, -0.089);
-            self.oval_n(eye, v3(0.017, if open { 0.0078 } else { 0.002 }, 0.008), if open { 0xffedce } else { BEARD }, 8);
-            if open { self.oval_n(eye - Z * 0.007, v3(0.0058, 0.006, 0.003), 0x142728, 8); }
-        }
-        for i in -3..=3i32 {
-            let k = i as f32;
-            let x = k * 0.022;
-            self.rod(v3(x, 0.040 + 0.003 * k, -0.076 + 0.003 * k * k), v3(x + 0.017, 0.088, -0.036), 0.019, 0.023, if i % 2 != 0 { 0x4e2f24 } else { HAIR });
-        }
-        self.rod(v3(0., 0.003, -0.092), v3(0., -0.037, -0.104), 0.009, 0.014, LIGHT);
-        self.rod(v3(-0.018, -0.069, -0.092), v3(0.018, -0.069, -0.092), 0.003, 0.003, DARK);
-    }
-    fn clothes(&mut self, part: Part, grasp: bool) {
-        // Left and right limbs alternate from the left arm on.
-        let side = if part % 2 == R_ARM % 2 { 1f32 } else { -1. };
-        match part {
-            CHEST => {
-                // Leather baldric over a fitted sea-green tunic.
-                let mut prior = V3::ZERO;
-                for i in 0..=12 {
-                    let u = i as f32 / 12.;
-                    let y = 0.116 - u * 0.279;
-                    let r = sections()[CHEST].slice(y);
-                    let x = blend(-0.117, 0.103, u);
-                    let p = v3(x, y, -r.z * (1. - sq(x / r.x)).sqrt() - 0.008);
-                    if i != 0 {
-                        self.rod(prior, p, 0.018, 0.018, LEATHER);
-                        let seam = v3(0.010, 0., -0.014);
-                        self.rod_n(prior + seam, p + seam, 0.0018, 0.0018, GOLD, 5);
-                    }
-                    if i == 4 { self.oval(p - Z * 0.021, v3(0.021, 0.021, 0.007), GOLD); }
-                    prior = p;
-                }
-                for s in [-1f32, 1.] {
-                    self.oval(v3(s * 0.170, 0.097, 0.), v3(0.078, 0.061, 0.081), EDGE);
-                    self.oval(v3(s * 0.155, 0.122, 0.), v3(0.077, 0.038, 0.083), CLOTH);
-                    self.rod(v3(s * 0.016, 0.10, -0.098), v3(s * 0.154, 0.14, -0.066), 0.013, 0.020, EDGE);
-                }
-                self.strip(ring(0.059, 0.074, 0.043, -0.081), ring(0.134, 0.130, 0.076, -0.031), 0xa34526);
-                self.strip(ring(0.105, 0.126, 0.085, -0.025), ring(0.153, 0.099, 0.084, -0.013), 0xd26832);
-            }
-            NECK => {
-                self.strip(ring(-0.047, 0.105, 0.095, 0.), ring(0.001, 0.073, 0.074, 0.), 0xc75229);
-                self.band(-0.024, 0.012, 0.093, 0.088, 0xf09946);
-            }
-            BELLY => {
-                self.rod(v3(0.079, 0.117, -0.081), v3(0.120, -0.063, -0.042), 0.018, 0.019, LEATHER);
-                self.strip(ring(-0.13, 0.175, 0.122, 0.), ring(-0.040, 0.145, 0.11, 0.), EDGE);
-                self.band(-0.070, 0.062, 0.153, 0.113, DARK);
-                self.band(-0.061, 0.044, 0.155, 0.114, LEATHER);
-                self.cuboid(v3(0., -0.04, -0.115), v3(0.033, 0.026, 0.007), GOLD);
-                self.cuboid(v3(0., -0.04, -0.123), v3(0.023, 0.015, 0.004), DARK);
-                self.cuboid(v3(0., -0.04, -0.128), v3(0.016, 0.003, 0.002), GOLD);
-                for s in [-1f32, 1.] { self.cuboid(v3(s * 0.070, -0.042, -0.103), v3(0.009, 0.037, 0.007), DARK); }
-            }
-            HIPS => {
-                self.strip(ring(-0.088, 0.187, 0.128, 0.), ring(0.101, 0.162, 0.12, 0.), EDGE);
-                self.band(-0.09, 0.010, 0.187, 0.129, 0xb48a4d);
-                self.cuboid(v3(0.141, 0.042, -0.074), v3(0.043, 0.047, 0.038), LEATHER);
-                self.cuboid(v3(0.141, 0.068, -0.111), v3(0.045, 0.023, 0.008), 0x945232);
-                self.oval_n(v3(0.141, 0.051, -0.122), v3(0.008, 0.009, 0.004), GOLD, 8);
-            }
-            L_ARM | R_ARM => {
-                self.band(-0.145, 0.037, 0.059, 0.060, EDGE);
-                self.band(-0.12, 0.009, 0.06, 0.061, LINEN);
-            }
-            L_FORE | R_FORE => {
-                self.strip(ring(-0.112, 0.042, 0.042, 0.), ring(0.051, 0.059, 0.063, 0.), LEATHER);
-                for (y, r) in [(-0.114f32, 0.048f32), (0.036, 0.064)] {
-                    self.band(y, 0.022, r, r, DARK);
-                    self.band(y + 0.007, 0.006, r + 0.001, r + 0.001, GOLD);
-                }
-                for k in 0..3 {
-                    let y = k as f32 * 0.035;
-                    self.rod(v3(side * -0.022, -0.077 + y, -0.042), v3(side * 0.024, -0.056 + y, -0.051), 0.003, 0.003, LINEN);
-                }
-            }
-            L_HAND | R_HAND => for t in sections()[part].paths.iter().filter(|t| t.kind == SKIN) {
-                if grasp && t.radius < 0.012 {
-                    let knuckle = blend(t.a, t.b, 0.35);
-                    let mid = knuckle + v3(0., -0.009, 0.028);
-                    let tip = mid + v3(0., 0.019, 0.010);
-                    self.rod(t.a, knuckle, 0.011, 0.010, FLESH);
-                    self.rod(knuckle, mid, 0.011, 0.010, LIGHT);
-                    self.rod(mid, tip, 0.010, 0.008, FLESH);
-                    self.oval_n(mid, v3(0.010, 0.010, 0.010), LIGHT, 6);
-                } else {
-                    self.rod(t.a, t.b, t.radius, t.radius * 0.78, LIGHT);
-                    self.oval_n(t.b, v3(0.008, 0.009, 0.008), FLESH, 6);
-                }
-            },
-            L_THIGH | R_THIGH => {
-                self.band(-0.106, 0.029, 0.075, 0.087, DARK);
-                self.cuboid(v3(side * 0.071, -0.090, 0.), v3(0.008, 0.017, 0.021), GOLD);
-            }
-            L_CALF | R_CALF => {
-                self.oval(v3(0., 0.194, -0.037), v3(0.061, 0.065, 0.04), IRON);
-                self.strip(ring(-0.201, 0.047, 0.055, 0.), ring(0.106, 0.074, 0.080, 0.), BOOT);
-                self.strip(ring(0.055, 0.079, 0.085, 0.), ring(0.114, 0.078, 0.083, 0.), LEATHER);
-                self.band(0.091, 0.010, 0.080, 0.086, 0xc48949);
-                for k in 0..3 {
-                    let k = k as f32;
-                    let r = 0.056 + k * 0.005;
-                    self.band(-0.151 + 0.051 * k, 0.016, r, r + 0.008, DARK);
-                }
-            }
-            L_FOOT | R_FOOT => {
-                self.band(-0.049, 0.021, 0.057, 0.139, DARK);
-                self.oval_n(v3(0., -0.014, -0.080), v3(0.055, 0.038, 0.064), LEATHER, 12);
-            }
-            _ => {}
-        }
     }
     pub fn anatomy_view(&mut self, part: Part, shape: &Section) {
         let damage = &self.body.lost[part];
@@ -270,17 +129,6 @@ impl<'a> Figure<'a> {
                 self.oval_n(v3(side * girth.x * 0.70, y, z), v3(girth.x * 0.27, height * 0.38, girth.z * 0.24), shade(tint(MUSCLE), 0.90 + 0.12 * i as f32), 8);
             }
         }
-    }
-    /// Static templates use the local axes. Metal supplies the moving pose.
-    pub fn exterior(&mut self, part: Part, grasp: bool) {
-        let shape = &sections()[part];
-        let color = match part { ..=NECK => FLESH, ..=R_ARM => CLOTH, ..=R_HAND => FLESH, ..=R_CALF => 0x42414a, _ => BOOT };
-        let (front, back) = (shape.front(), shape.back());
-        self.strip_n(ring(front.y, 0., 0., front.back), front, color, 16);
-        for pair in shape.rings.windows(2) { self.strip_n(pair[0], pair[1], color, 16); }
-        self.strip_n(back, ring(back.y, 0., 0., back.back), color, 16);
-        if part == HEAD { self.head(); } else { self.clothes(part, grasp); }
-        for h in self.body.fluid.holes.iter().filter(|h| h.part == part as i32) { blood_art::puncture(self.mesh, 0, &self.f, h); }
     }
     pub fn moving(&mut self) {
         let body = self.body;

@@ -4,6 +4,7 @@ use crate::error::{Error, Res};
 use crate::metal::{MTLRenderCommandEncoder, Buffer, DeviceRef, Draw, EncoderRef, Pipeline};
 use crate::world::anatomy::{self, Circulation, Human};
 use crate::human_voxels::anatomy::{HumanVoxels, Layer};
+use crate::skin::{Bone, Skin, BONES, CROWN, REGIONS};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -22,6 +23,17 @@ pub struct Batch {
     pub instances: Vec<Instance>,
     pub offset: usize,
 }
+/// One skin on the GPU, at one level of detail.
+pub struct Model { points: Buffer, index: Buffer, region: [usize; REGIONS + 1] }
+/// The colours of a skin. People without wounds share one.
+pub struct Coat { tint: Buffer, last: u32 }
+/// Everything the vertex stage needs to pose one person.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Wearer { bones: [Bone; BONES], pale: V4 }
+pub struct Worn { model: usize, coat: Buffer, wearer: Wearer, crown: bool }
+/// Beyond this distance the coarse skin looks the same.
+const NEAR: f32 = 7.;
 /// Rigid motion only changes a 128-byte record. Parts with the same
 /// appearance share one immutable volume and one instanced draw call.
 #[derive(Default)]
@@ -35,29 +47,28 @@ pub struct HumanDraw {
     pub surface: Option<Pipeline>,
     pub ms_surface: Option<Pipeline>,
     pub depth: Option<Pipeline>,
+    pub skin: Option<Pipeline>,
+    pub ms_skin: Option<Pipeline>,
+    pub skin_depth: Option<Pipeline>,
+    pub models: Vec<Model>,
+    pub coats: BTreeMap<Vec<u32>, Coat>,
+    pub worn: Vec<Worn>,
+    pub wearers: Option<Buffer>,
     /// Scratch space for the appearance being looked up.
     pub key: Vec<u32>,
 }
 
 impl HumanDraw {
-    pub fn add(&mut self, device: &DeviceRef, body: &Human, part: usize, grasp: bool, layer: Layer) -> Res {
-        use anatomy::{HEAD, L_HAND, R_HAND};
+    pub fn add(&mut self, device: &DeviceRef, body: &Human, part: usize, layer: Layer) -> Res {
         let f = &body.pose[part];
-        let grasp = grasp && (part == L_HAND || part == R_HAND);
         let key = &mut self.key;
         key.clear();
-        key.extend([part as u32, layer as u32, grasp as u32]);
-        if layer == Layer::Clothes {
-            if part == HEAD { for i in 0..2 { key.push((body.sight(i) > 0.15 && body.alert() > 0.) as u32); } }
-            for h in &body.fluid.holes {
-                if h.part as usize == part { key.extend([h.p.x, h.p.y, h.p.z, h.n.x, h.n.y, h.n.z, h.area].map(f32::to_bits)); }
-            }
-        }
+        key.extend([part as u32, layer as u32]);
         if layer == Layer::Anatomy { key.extend(body.lost[part].iter().map(|&amount| (amount as f32).to_bits())); }
         if !self.batches.contains_key(&key[..]) {
             let mut model = HumanVoxels::default();
             let mut source = Mesh::default();
-            model.bake(body, part, layer, grasp, &mut source);
+            model.bake(body, part, layer, &mut source);
             let volume = Buffer::with(device, &model.data).ok_or_else(|| Error::new("Player voxel buffer allocation failed"))?;
             let mut batch = Batch { volume: Some(volume), occupied: model.occupied, lower: model.lower, size: model.size, ..Batch::default() };
             if !source.v.is_empty() {
@@ -87,38 +98,86 @@ impl HumanDraw {
         self.count += 1;
         Ok(())
     }
-    fn submit(&mut self, device: &DeviceRef, world: &World, person: &Human, player: bool, view: Option<&Frustum>) -> Res {
-        use anatomy::{HEAD, L_ARM, NECK, PARTS, R_HAND};
+    /// Put a person's skin on the list, in the pose of this frame.
+    fn wear(&mut self, device: &DeviceRef, person: &Human, crown: bool, from: V3) -> Res {
+        let skin = person.build.skin();
+        if self.models.is_empty() {
+            let failed = || Error::new("Skin buffer allocation failed");
+            let mut models = Vec::new();
+            for build in [crate::skin::Build::Man, crate::skin::Build::Woman] {
+                for l in &build.skin().levels {
+                    models.push(Model {
+                        points: Buffer::with(device, &l.points).ok_or_else(failed)?,
+                        index: Buffer::with(device, &l.index).ok_or_else(failed)?, region: l.region,
+                    });
+                }
+            }
+            self.models = models;
+        }
+        let far = distance(person.pose[anatomy::HIPS].origin, from) > NEAR;
+        let level = if far { skin.levels.len() - 1 } else { 0 };
+        let first = if person.build == crate::skin::Build::Man { 0 } else { crate::skin::Build::Man.skin().levels.len() };
+        let key = &mut self.key;
+        key.clear();
+        key.push((first + level) as u32);
+        for h in &person.fluid.holes { key.extend([h.part as u32, h.p.x.to_bits(), h.p.y.to_bits(), h.p.z.to_bits(), (h.area * 4.).round() as u32]); }
+        if !self.coats.contains_key(&key[..]) {
+            let tint = Buffer::with(device, &skin.paint(level, person)).ok_or_else(|| Error::new("Skin colour allocation failed"))?;
+            self.coats.insert(key.clone(), Coat { tint, last: self.frame });
+        }
+        let coat = self.coats.get_mut(&key[..]).unwrap();
+        coat.last = self.frame;
+        let coat = coat.tint.clone();
+        let pose = skin.pose(person);
+        // Linear light, as the shader unpacks colours.
+        let wearer = Wearer { bones: std::array::from_fn(|i| Bone::new(&pose[i])), pale: v4(0.60, 0.49, 0.40, Skin::pallor(person)) };
+        self.worn.push(Worn { model: first + level, coat, wearer, crown });
+        self.count += 1;
+        Ok(())
+    }
+    fn submit(&mut self, device: &DeviceRef, person: &Human, player: bool, from: V3, view: Option<&Frustum>) -> Res {
         if !person.active { return Ok(()); }
-        let layer = if !(player && person.inspect && person.inside) { Layer::Clothes }
-            else if person.vascular { Layer::BloodView } else { Layer::Anatomy };
-        let animated = player && (world.actions.striking() || world.carving.active());
-        let bow = player && world.actions.drawing_tool() && (!person.inspect || person.reach > 0.5);
-        for i in 0..PARTS {
-            if player && !person.inspect && (i == HEAD || i == NECK || (animated && (L_ARM..=R_HAND).contains(&i))) { continue; }
+        if !(player && person.inspect && person.inside) {
+            // Someone out of view can still cast a shadow or a reflection.
+            // The player looks out of their own head, so they do not see it.
+            return self.wear(device, person, !player || person.inspect, from);
+        }
+        let layer = if person.vascular { Layer::BloodView } else { Layer::Anatomy };
+        for i in 0..anatomy::PARTS {
             let f = &person.pose[i];
             let half = anatomy::sections()[i].bounds + 0.055;
             let radius = vabs(f.x) * half.x + vabs(f.y) * half.y + vabs(f.z) * half.z;
             if view.is_some_and(|v| !v.sees(&Bounds { lo: f.origin - radius, hi: f.origin + radius })) { continue; }
-            self.add(device, person, i, bow, layer)?;
+            self.add(device, person, i, layer)?;
         }
         Ok(())
     }
-    pub fn prepare(&mut self, device: &DeviceRef, world: &World, upload: &mut FrameUpload, view: Option<&Frustum>) -> Res {
+    pub fn prepare(&mut self, device: &DeviceRef, world: &World, upload: &mut FrameUpload, from: V3, view: Option<&Frustum>) -> Res {
         self.frame = self.frame.wrapping_add(1);
         self.count = 0;
         self.calls = 0;
         self.bytes = 0;
         for b in self.batches.values_mut() { b.instances.clear(); }
-        self.submit(device, world, &world.body, true, view)?;
+        self.worn.clear();
+        self.submit(device, &world.body, true, from, view)?;
         for p in &world.party.players {
-            if p.present(){ self.submit(device,world,&p.body,false,view)?; }
+            if p.present(){ self.submit(device, &p.body, false, from, view)?; }
         }
-        for person in &world.figures { self.submit(device, world, person, false, view)?; }
+        for person in &world.figures { self.submit(device, person, false, from, view)?; }
         let frame = self.frame;
         self.batches.retain(|_, b| frame.wrapping_sub(b.last) <= 30);
-        if self.count == 0 { return Ok(()); }
-        let size = self.count as usize * size_of::<Instance>();
+        self.coats.retain(|_, c| frame.wrapping_sub(c.last) <= 30);
+        if !self.worn.is_empty() {
+            let size = self.worn.len() * size_of::<Wearer>();
+            if upload.wearers.as_ref().is_none_or(|b| b.size() < size) { upload.wearers = Some(FrameUpload::buffer(device, size)?); }
+            let out = upload.wearers.clone().unwrap();
+            // SAFETY: the slot's previous readers have completed.
+            for (i, w) in self.worn.iter().enumerate() { unsafe { out.write(i, &[w.wearer]); } }
+            self.wearers = Some(out);
+        }
+        let parts: usize = self.batches.values().map(|b| b.instances.len()).sum();
+        if parts == 0 { return Ok(()); }
+        let size = parts * size_of::<Instance>();
         if upload.people.as_ref().is_none_or(|b| b.size() < size) { upload.people = Some(FrameUpload::buffer(device, size)?); }
         let poses = upload.people.clone().unwrap();
         let mut first = 0;
@@ -133,8 +192,21 @@ impl HumanDraw {
         self.poses = Some(poses);
         Ok(())
     }
-    pub fn draw(&self, e: &EncoderRef, ms: bool, shadow: bool) {
+    pub fn draw(&self, e: &EncoderRef, ms: bool, shadow: bool, mirror: bool) {
         if self.count == 0 { return; }
+        if !self.worn.is_empty() {
+            let state = if shadow { &self.skin_depth } else if ms { &self.ms_skin } else { &self.skin };
+            e.setRenderPipelineState(state.as_ref().expect("skin pipeline"));
+            for (i, w) in self.worn.iter().enumerate() {
+                let m = &self.models[w.model];
+                e.vertex_buffer(Some(&m.points), 0, 0);
+                e.vertex_buffer(self.wearers.as_ref(), i * size_of::<Wearer>(), 3);
+                e.vertex_buffer(Some(&w.coat), 0, 4);
+                // A hidden head still casts a shadow and shows in water.
+                e.indexed_triangles(&m.index, 0, m.region[if w.crown || shadow || mirror { REGIONS } else { CROWN }]);
+            }
+        }
+        if self.batches.values().all(|b| b.instances.is_empty()) { return; }
         let state = if shadow { &self.depth } else if ms { &self.ms_surface } else { &self.surface };
         e.setRenderPipelineState(state.as_ref().expect("player pipeline"));
         for b in self.batches.values() {

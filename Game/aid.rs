@@ -288,17 +288,8 @@ impl Human {
     }
     pub fn draw_care(&self, mesh: &mut Mesh) {
         for d in &self.care.worn {
-            let f = self.pose[d.part];
-            let mid = f.point(Y * d.at.y);
-            let r = sections()[d.part].slice(d.at.y).x + 0.012;
-            if d.item.form == Form::Splint {
-                for side in [-1., 1.] {
-                    let c = mid + side * f.x * r;
-                    mesh.rod(c - f.y * 0.17, c + f.y * 0.17, 0.012, 0.012, 6, 0xb78952, HANDLE);
-                }
-            }
             let color = mix_color(0xe5d8ad, 0x6e1716, d.item.wear);
-            mesh.rod(mid - f.y * 0.037, mid + f.y * 0.037, r, r, 16, color, HANDLE);
+            self.build.skin().wrap(mesh, self, d.part, d.at.y, color, d.item.form == Form::Splint);
         }
     }
 }

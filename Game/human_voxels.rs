@@ -5,7 +5,7 @@ use super::*;
 use crate::shaping::shaping;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[repr(u32)]
-pub enum Layer { Clothes, Anatomy, BloodView }
+pub enum Layer { Anatomy, BloodView }
 /// What a vessel cell carries. The renderer reads it from the high byte.
 #[derive(Clone, Copy)]
 #[repr(u32)]
@@ -195,16 +195,15 @@ impl HumanVoxels {
         }
     }
     /// Voxelize one section. `source` is an empty scratch mesh that keeps the polygons.
-    pub fn bake(&mut self, body: &Human, part: Part, layer: Layer, grasp: bool, source: &mut Mesh) {
+    pub fn bake(&mut self, body: &Human, part: Part, layer: Layer, source: &mut Mesh) {
         let mut figure = Figure::new(source, body);
         match layer {
-            Layer::Clothes => figure.exterior(part, grasp),
             Layer::Anatomy => figure.anatomy_view(part, &sections()[part]),
             Layer::BloodView => {}
         }
         self.start(part, source);
         self.rasterize(source);
-        if layer != Layer::Clothes { self.vessels(part, layer == Layer::BloodView); }
+        self.vessels(part, layer == Layer::BloodView);
     }
 }
 }

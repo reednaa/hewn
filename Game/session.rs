@@ -17,6 +17,8 @@ pub const AA_NAMES: [&str; 7] = ["Off", "FXAA", "4x MSAA", "2x2 SSAA", "Temporal
 #[derive(Clone, Debug)]
 pub struct Options {
     pub display: DisplaySettings,
+    /// The body to play as, and whether it was named on the command line.
+    pub build: crate::skin::Build, pub explicit_build: bool,
     pub explicit_size: bool, pub explicit_aa: bool, pub explicit_zoom: bool, pub explicit_scale: bool,
     pub width: i32, pub height: i32, pub scene: i32, pub style: i32, pub frames: i32, pub fps: i32, pub benchmark: i32, pub live_test: i32,
     pub start: f32, pub end: f32,
@@ -32,7 +34,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
-            display: DisplaySettings::default(), explicit_size: false, explicit_aa: false, explicit_zoom: false, explicit_scale: false,
+            display: DisplaySettings::default(), build: Default::default(), explicit_build: false, explicit_size: false, explicit_aa: false, explicit_zoom: false, explicit_scale: false,
             width: 1280, height: 720, scene: 0, style: BedStyle::Voronoi as i32, frames: 0, fps: 30, benchmark: 0, live_test: 0,
             start: 0., end: 1., look: 2, inspect: 0, island: 1, aa: AA_ULTRA,
             looping: false, study: false, cull: true, hud: false, tools: false, generated: false, explicit_world: false, world_seed: 0,
@@ -65,7 +67,7 @@ impl Options {
                 "--no-cull" => { o.cull = false; continue; }
                 "--size" | "--aa" | "--render-scale" | "--ui-scale" | "--sun" | "--shot" | "--scene" | "--seed" | "--world-mode" | "--world-size"
                     | "--look" | "--inspect" | "--island" | "--style" | "--time" | "--end" | "--frames" | "--fps" | "--png" | "--raw" | "--resume"
-                    | "--save" | "--save-dir" | "--bench" | "--window-test" | "--report" => {}
+                    | "--save" | "--save-dir" | "--body" | "--bench" | "--window-test" | "--report" => {}
                 _ => fail!("Unrecognised option {a}"),
             }
             let value = args.next().ok_or_else(|| Error::new(format!("Missing value after {a}")))?;
@@ -88,6 +90,10 @@ impl Options {
                 "--ui-scale" => {
                     (o.display.zoom, o.explicit_zoom) = (number(a, v)?, true);
                     if !(DisplaySettings::MIN_ZOOM..=DisplaySettings::MAX_ZOOM).contains(&o.display.zoom) { fail!("Use --ui-scale 85 through 115"); }
+                }
+                "--body" => {
+                    let Some(i) = crate::skin::Build::NAMES.iter().position(|n| n.eq_ignore_ascii_case(&v)) else { fail!("Use --body man or woman") };
+                    (o.build, o.explicit_build) = (crate::skin::Build::from_index(i), true);
                 }
                 "--sun" => {
                     let p = v.split(',').map(|s| number::<f32>(a, s)).collect::<Res<Vec<f32>>>()?;
@@ -252,14 +258,15 @@ impl Session {
             // A rendering trial. These poses share undamaged sections
             // with the player and have no NPC controller or inventory.
             w.body.orbit = 0.;
-            for (row, col) in (0..5).flat_map(|row| (-2..=2).map(move |col| (row, col))) {
+            for (row, col) in (0..5i32).flat_map(|row| (-2..=2).map(move |col| (row, col))) {
                 if row == 0 && col == 0 { continue; }
                 let (r, c) = (row as f32, col as f32);
                 let mut e = self.player;
                 e.p += self.player.right() * (c * 0.92 + 0.4 * (row % 2) as f32) - self.player.forward() * (1.3 * r);
                 e.p.y = w.floor(e.p.xz()) + 1.58;
                 e.yaw += 0.33 * (3.1 * r + 1.3 * c).sin();
-                let mut person = anatomy::Human { active: true, inspect: true, stride: 0.81 * c + r, moving: 0.5, ..Default::default() };
+                let mut person = anatomy::Human { active: true, inspect: true, stride: 0.81 * c + r, moving: 0.5,
+                    build: crate::skin::Build::from_index((row + col).rem_euclid(2) as usize), ..Default::default() };
                 person.place(e, V3::ZERO, V3::ZERO, 0.);
                 w.figures.push(person);
             }
@@ -290,6 +297,7 @@ impl Session {
         next.scene = scene % 3;
         next.study = options.study;
         next.island = options.island;
+        next.chosen = options.build;
         next.style = BedStyle::from_index(options.style);
         if next.terrain.is_some() { next.build(None)?; }
         else {

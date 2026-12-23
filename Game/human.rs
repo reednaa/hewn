@@ -54,6 +54,11 @@ pub struct Human {
     /// lose its remaining strength once, even across multiple sections.
     pub wounds: BTreeMap<i32, f32>, pub fibres: BTreeMap<i32, f32>, pub lost: [[f64; TISSUES]; PARTS],
     pub last_part: i32, pub last_tissue: i32, pub priority: i32,
+    /// The skin this person wears, and the tool in each hand. Both are set
+    /// whenever the person is drawn, and neither is saved.
+    pub build: crate::skin::Build, pub hold: [Option<crate::skin::Hold>; 2],
+    /// How far the hands are raised to what `place` gave them. Not saved.
+    pub lift: f32,
 }
 impl Default for Human {
     fn default() -> Human {
@@ -64,6 +69,7 @@ impl Default for Human {
             stride: 0., moving: 0., crouch: 0., reach: 0., breath: 1., thin: 0., drift: V3::ZERO, blood: 1., internal: 0., effort: 0.,
             wounds: BTreeMap::new(), fibres: BTreeMap::new(), lost: [[0.; TISSUES]; PARTS],
             last_part: -1, last_tissue: AIR as i32, priority: -1,
+            build: Default::default(), hold: [None; 2], lift: 0.,
         }
     }
 }
@@ -220,6 +226,7 @@ impl Human {
     pub fn place(&mut self, eye: Eye, left: V3, right: V3, hold: f32) {
         self.previous = self.pose;
         self.view = eye;
+        self.lift = hold;
         let x = eye.right();
         let z = cross(x, Y);
         let lean = 0.165 * smooth(0.25, 1.42, -eye.pitch);
