@@ -1,0 +1,45 @@
+// Reduced trees, and full ones while they give way to them. See grove.rs.
+// Every instance is one run of a shared stream.
+struct Piece { uint first; float share; };
+// The top byte of a tree's flat word is free. Seven bits of share and one
+// that tells which side of the pattern this form takes.
+vertex Hit grove(uint vid [[vertex_id]],uint k [[instance_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],
+                 device const float2* support [[buffer(2)]],device const Piece* pieces [[buffer(4)]]){
+    Piece p=pieces[k];
+    Hit h=placed(vid,v[p.first+vid],u,support);
+    if(p.share<1.)h.attrs|=(p.share<0.?1u<<31:0u)|clamp(uint(round(abs(p.share)*127.)),1u,127u)<<24;
+    return h;
+}
+vertex float4 groveLight(uint vid [[vertex_id]],uint k [[instance_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],
+                         device const Piece* pieces [[buffer(4)]]){
+    return float4(lightPos(v[pieces[k].first+vid].p,u),1);
+}
+// Two forms of one tree divide the samples of every pixel between them. The
+// ordered pattern gives neighbouring pixels different shares of their four
+// samples, so the resolved edge changes in many small steps.
+uint veil(uint attrs,uint2 at,uint samples){
+    uint word=attrs>>24;
+    if(!word)return ~0u;
+    float share=float(word&127u)/127.;
+    uint2 q=at&3u,x=uint2(q.x^q.y,q.y);
+    uint rank=(x.x&1u)<<3|(x.y&1u)<<2|(x.x&2u)|(x.y&2u)>>1;
+    uint mask=0;
+    for(uint s=0;s<samples;s++){
+        uint turn=(s*5u+rank)%samples;
+        if((float(turn)+(float(rank)+.5)/16.)/float(samples)<share)mask|=1u<<s;
+    }
+    return word&128u?~mask:mask;
+}
+struct Veiled { float4 color [[color(0)]]; uint mask [[sample_mask]]; };
+fragment Veiled veiledSurface(Hit i [[stage_in]],constant U& u [[buffer(1)]],depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
+                              depth2d<float> fine [[texture(6)]]){
+    uint n=get_num_samples(),mask=veil(i.attrs,uint2(i.position.xy),n);
+    if(!(mask&((1u<<n)-1u))){discard_fragment();return {0.,0u};}
+    return {shadeSurface<false>(i,u,shadow,local,fine),mask};
+}
+fragment Veiled veiledLeaves(Hit i [[stage_in]],constant U& u [[buffer(1)]],depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
+                             depth2d<float> fine [[texture(6)]],texture2d_array<float> leaves [[texture(7)]]){
+    uint n=get_num_samples(),mask=veil(i.attrs,uint2(i.position.xy),n);
+    if(!(mask&((1u<<n)-1u))){discard_fragment();return {0.,0u};}
+    return {shadeSurface<true>(i,u,shadow,local,fine,leaves),mask};
+}

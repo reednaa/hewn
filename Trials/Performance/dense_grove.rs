@@ -95,19 +95,21 @@ fn main() -> Res {
     for _ in 0..40 { frame(&mut r, eyes[0], false)?; std::thread::sleep(std::time::Duration::from_millis(5)); }
     if let Some(dir) = flag("--png") {
         std::fs::create_dir_all(dir)?;
-        for (i, &eye) in eyes.iter().enumerate() {
+        for (i, &eye) in eyes.iter().enumerate() { for reduced in [true, false] {
+            r.reduced = reduced;
             frame(&mut r, eye, true)?;
-            r.png(&dst, &format!("{dir}/{density}-{i}.png"))?;
-        }
+            r.png(&dst, &format!("{dir}/{density}-{i}{}.png", if reduced { "" } else { "-full" }))?;
+        } }
         return Ok(());
     }
     // One row per mode. Rounds visit the views in turn, so load on the
     // machine falls on every mode alike.
-    let modes = ["still", "sun"];
+    let modes = ["still", "sun", "full still", "full sun"];
     let mut gpu = vec![Vec::new(); modes.len()];
     let mut cpu = vec![Vec::new(); modes.len()];
     for _ in 0..rounds { for &eye in &eyes { for m in 0..modes.len() {
-        let (g, c) = frame(&mut r, eye, m == 1)?;
+        r.reduced = m < 2;
+        let (g, c) = frame(&mut r, eye, m % 2 == 1)?;
         gpu[m].push(g);
         cpu[m].push(c);
     } } }
@@ -119,11 +121,12 @@ fn main() -> Res {
     // The timestamps split passes at tile boundaries and cost a little, so
     // these frames are apart from the ones above.
     let mut passes: BTreeMap<String, (usize, f64, f64, Vec<f64>, Vec<f64>)> = BTreeMap::new();
-    for _ in 0..rounds.min(3) { for &eye in &eyes {
+    for round in 0..2 * rounds.min(3) { for &eye in &eyes {
+        r.reduced = round % 2 == 0;
         pass_profile::begin(&r.device)?;
         let result = frame(&mut r, eye, true);
         for p in pass_profile::take() {
-            let e = passes.entry(p.name).or_default();
+            let e = passes.entry(if r.reduced { p.name } else { p.name + ", full trees" }).or_default();
             e.0 += 1;
             e.1 += p.drawn.draws as f64;
             e.2 += p.drawn.vertices as f64 / 3.;

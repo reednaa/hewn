@@ -445,6 +445,7 @@ fragment float4 piercedSurface(Hit i [[stage_in]],constant U& u [[buffer(1)]], d
                         depth2d<float> fine [[texture(6)]],texture2d_array<float> leaves [[texture(7)]]){
     return shadeSurface<true>(i,u,shadow,local,fine,leaves);
 }
+#include "Grove.metal"
 // Bed, distant ground and valley pages emit flat soil triangles in world
 // space. Interpolate only position and carry the three packed face words.
 struct Ground {
