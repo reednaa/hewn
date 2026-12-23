@@ -39,7 +39,7 @@ impl Default for Options {
             start: 0., end: 1., look: 2, inspect: 0, island: 1, aa: AA_ULTRA,
             looping: false, study: false, cull: true, hud: false, tools: false, generated: false, explicit_world: false, world_seed: 0,
             sun: V3::ZERO, output: String::new(), raw: String::new(), shot: "walk".into(), report: String::new(), resume: String::new(),
-            save: String::new(), save_root: "Saves".into(), revision: WorldSpec::REVISION, previous_recipe_root: PathBuf::new(),
+            save: String::new(), save_root: "Saves".into(), revision: WorldSpec::PLAYED, previous_recipe_root: PathBuf::new(),
         }
     }
 }
@@ -56,6 +56,7 @@ impl Options {
     pub fn new(args: impl IntoIterator<Item = String>) -> Res<Options> {
         let mut o = Options::default();
         let mut explicit_fps = false;
+        let (mut size, mut revised) = (None::<i32>, false);
         let mut args = args.into_iter();
         while let Some(a) = args.next() {
             let a = a.as_str();
@@ -103,10 +104,10 @@ impl Options {
                     (o.generated, o.explicit_world) = (v == "generated", true);
                 }
                 "--world-revision" => {
-                    o.revision = number(a, v)?;
+                    (o.revision, revised) = (number(a, v)?, true);
                     if !(WorldSpec::FACETED..=WorldSpec::NEWEST).contains(&o.revision) { fail!("Choose world revision 1 to {}", WorldSpec::NEWEST); }
                 }
-                "--world-size" => if v != "240" { fail!("This build supports 240 metres"); },
+                "--world-size" => size = Some(number(a, v)?),
                 "--look" => o.look = number(a, v)?,
                 "--inspect" => o.inspect = number(a, v)?,
                 "--island" => o.island = number(a, v)?,
@@ -125,6 +126,13 @@ impl Options {
                 "--save" => o.save = value,
                 _ => o.report = value,
             }
+        }
+        // The size of a land follows from the generator that grows it.
+        let metres = |revision: i32| WorldSpec { revision, ..Default::default() }.extent().metres;
+        if let Some(size) = size && size != metres(o.revision) {
+            let Some(newest) = (WorldSpec::FACETED..=WorldSpec::NEWEST).rev().find(|&r| metres(r) == size) else { fail!("Choose a world size of 240 or 1000 metres") };
+            if revised { fail!("World revision {} is {} metres wide", o.revision, metres(o.revision)); }
+            o.revision = newest;
         }
         if o.live_test != 0 && !explicit_fps { o.fps = 60; }
         if !(0..=2).contains(&o.scene) || !(0..=3).contains(&o.look) || !(0..=3).contains(&o.inspect) || !(0..=3).contains(&o.style)

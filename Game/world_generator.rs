@@ -11,6 +11,8 @@ impl WorldSpec {
     pub const FACETED: i32 = 1;
     /// The first world with biomes. Ask for it with `--world-revision 3`.
     pub const WOODS: i32 = 3;
+    /// What a new valley grows with, unless somebody asks for another.
+    pub const PLAYED: i32 = Self::WIDE;
     /// The newest generator this build can grow or reopen.
     pub const NEWEST: i32 = Self::WIDE;
     /// A kilometre of land with rivers that have carved their own valleys.

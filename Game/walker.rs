@@ -8,6 +8,30 @@ pub struct Walker {
     pub airborne: bool, pub right_foot: bool, pub swimming: bool,
     pub velocity: V2,
 }
+impl World {
+    /// How much the growth around the legs holds back somebody who walks
+    /// there. Zero is open ground, and one halves the pace. Low branches and
+    /// arching canes count until they are cut or carried away.
+    pub fn tangle(&self, p: V2) -> f32 {
+        const LEGS: f32 = 0.42;
+        let floor = self.floor(p);
+        let mut held = 0.;
+        for n in self.survival.nodes.iter().filter(|n| !n.dropped && distance_squared(n.p.xz(), p) < 1.) {
+            // A cane that arches back to the ground is a snare. A reed gives way.
+            held += n.objects.iter().filter(|a| a.item == Item::Fibre && a.curve > 0.09 && a.length > 0.6).count() as f32 * 0.16;
+        }
+        for t in &self.forest.trees {
+            if distance_squared(t.base.xz(), p) > sq(0.7 * t.height + 1.) { continue; }
+            for l in t.shape.limbs.iter().filter(|l| l.role != TreeRole::Trunk && l.role != TreeRole::Root && l.role != TreeRole::Foliage) {
+                if min(l.a.y, l.b.y) > floor + 1.1 || max(l.a.y, l.b.y) < floor + 0.1 { continue; }
+                let (a, d) = (l.a.xz(), (l.b - l.a).xz());
+                let near = a + d * saturate(dot(p - a, d) / max(length_squared(d), 1.0e-6));
+                if distance_squared(near, p) < sq(LEGS) { held += min(0.12, 14. * l.r0); }
+            }
+        }
+        min(held, 1.6)
+    }
+}
 impl Walker {
     pub fn jump(&mut self, w: &World) {
         if self.swimming || self.airborne || w.tool.busy() || w.meadow.mower.equipped || w.survival.inv.hauled().is_some() { return; }
@@ -65,6 +89,7 @@ impl Walker {
         }
         let wet = smooth(0.04, 1.12, depth);
         pace *= 1. - 0.54 * wet;
+        if q > 0. && !self.airborne { pace /= 1. + w.tangle(e.p.xz()); }
         let v = e.right().xz() * axes.x + cross(Y, e.right()).xz() * axes.y;
         let drift = if wet > 0. { w.water.current(e.p.xz()) * wet } else { V2::ZERO };
         let start = e.p.xz();

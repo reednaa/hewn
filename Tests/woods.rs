@@ -3,6 +3,7 @@
 use hewn::archive;
 use hewn::ecology::{Biome, Ecology};
 use hewn::field_run::*;
+use hewn::walker::Walker;
 use treeparts::Species;
 
 fn world(seed: u64) -> Box<World> {
@@ -66,7 +67,35 @@ fn timber() {
     assert_eq!(treeparts::milligrams(m) + treeparts::milligrams(&high), before);
     assert_eq!(treeparts::species(&high, &high.limbs[0]), Species::Birch);
 }
+/// Growth at the legs slows a walker until it is cut away.
+fn thicket() {
+    let mut w = world(7);
+    let snare = w.survival.nodes.iter().position(|n| !n.dropped && n.objects.iter().filter(|a| a.item == Item::Fibre && a.curve > 0.09 && a.length > 0.6).count() > 2);
+    if let Some(k) = snare {
+        let p = w.survival.nodes[k].p.xz();
+        let before = w.tangle(p);
+        w.survival.nodes[k].objects.clear();
+        assert!(before > w.tangle(p) + 0.3, "brambles held nobody: {before}");
+    }
+    let k = w.forest.trees.iter().position(|t| t.height < 3. && w.tangle(t.base.xz()) > 0.4).expect("no bush is in the way");
+    let p = w.forest.trees[k].base.xz();
+    let walk = |w: &mut World| {
+        let mut eye = Eye::at(up(p, w.floor(p) + 1.58));
+        let mut walker = Walker::default();
+        walker.advance(w, &mut eye, v2(0., 1.), false, false, 0.1);
+        length(walker.velocity)
+    };
+    let slow = walk(&mut w);
+    let id = w.forest.trees[k].shape.tree_id;
+    w.forest.trees[k].shape = Mesh { tree_id: id, ..Default::default() };
+    w.forest.trees[k].leaves = Default::default();
+    w.forest.trees[k].stir = 0.;
+    let free = walk(&mut w);
+    assert!(slow < 0.8 * free, "{slow} m/s through a bush, {free} m/s without it");
+    println!("A bush slows a walker from {free:.2} to {slow:.2} m/s");
+}
 fn main() {
+    thicket();
     let seeds: Vec<u64> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
     let seeds = if seeds.is_empty() { vec![3, 7, 6] } else { seeds };
     for s in seeds { check(s); }
