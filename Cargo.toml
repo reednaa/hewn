@@ -389,3 +389,7 @@ ambiguous_glob_reexports = "allow"
 name = "multiplayer"
 path = "Tests/multiplayer.rs"
 harness = false
+
+[[example]]
+name = "scar"
+path = "Trials/Contact/scar.rs"

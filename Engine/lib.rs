@@ -113,6 +113,7 @@ pub mod reflection;
 pub mod renderer;
 pub mod resource_geometry;
 pub mod resource_mesh;
+pub mod scar_surface;
 pub mod scheduler;
 pub mod session;
 pub mod shaping;

@@ -199,16 +199,26 @@ pub struct Front {
     pub ore: f64,
 }
 impl Front {
+    /// A smoothed face can pass in front of the first surviving cell.
+    fn seed(r: &mut StoneRock, s: &Section) -> i32 {
+        let first = r.grid.at(s.center - s.normal * (r.grid.pitch * 0.65));
+        if !r.natural || !crate::scar_surface::enabled() || r.contains(first) { return first; }
+        for k in 3..=14 {
+            let id = r.grid.at(s.center - s.normal * (r.grid.pitch * 0.25 * k as f32));
+            if r.contains(id) && s.contains(r.grid.center(id)) { return id; }
+        }
+        first
+    }
     pub fn start(r: &mut StoneRock, est: Estimate) -> Option<Self> {
         let s = est.section;
-        let seed = r.grid.at(s.center - s.normal * (r.grid.pitch * 0.65));
+        let seed = Self::seed(r, &s);
         if !r.contains(seed) {
             return None;
         }
         Some(Self { cells: vec![seed], seen: FastSet::from_iter([seed]), section: s, work: est.work, ..Default::default() })
     }
     pub fn restore(&mut self, r: &mut StoneRock) -> bool {
-        let seed = r.grid.at(self.section.center - self.section.normal * (r.grid.pitch * 0.65));
+        let seed = Self::seed(r, &self.section);
         if !r.contains(seed) || !self.section.contains(r.grid.center(seed)) {
             return false;
         }

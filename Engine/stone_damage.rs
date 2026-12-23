@@ -60,7 +60,16 @@ impl Default for StoneEffect {
             low: V2::splat(f32::INFINITY), high: V2::splat(f32::NEG_INFINITY) }
     }
 }
-impl StoneEffect { pub fn changed(&self) -> bool { self.atoms > 0 } }
+impl StoneEffect {
+    pub fn changed(&self) -> bool { self.atoms > 0 }
+    /// A smoothed surface also moves a little around the missing cells.
+    /// Whatever rests there has to look for its support again.
+    fn widen(&mut self, r: &StoneRock) {
+        if !scar_surface_on(r) { return; }
+        let gap = V2::splat(crate::scar_surface::MARGIN * r.grid.pitch);
+        (self.low, self.high) = (self.low - gap, self.high + gap);
+    }
+}
 
 /// Exposed walls of one excised cell. `exposed` has a bit for each side.
 #[derive(Clone, Debug, Default)]
@@ -86,17 +95,21 @@ pub struct StoneRock {
     pub faces: Vec<Surface>,
     pub original: Mesh, pub skin: Mesh,
     /// Remaining triangles of each original face touched by a missing cell.
-    patches: Vec<Option<Vec<Vertex>>>,
+    pub(crate) patches: Vec<Option<Vec<Vertex>>>,
     /// In the order of `removed`.
     cavity: Vec<Cavity>,
     first_extra: i32,
+    /// Natural rock, as opposed to a worked piece with an edge to keep.
+    pub(crate) natural: bool,
+    pub(crate) fills: std::sync::Arc<std::sync::RwLock<crate::error::FastMap<[i32; 3], f32>>>,
+    pub(crate) smooth: crate::scar_surface::Field,
 }
 impl StoneRock {
     pub(crate) fn preview_copy(&self, local: bool) -> Self {
         Self { fracture:self.fracture.clone(), scars:self.scars.view(), grid: self.grid.clone(), faces: self.faces.clone(), removed: if local { self.removed.clone() } else { vec![] },
             wear: if local { self.wear.clone() } else { vec![] },
             density: self.density, hardness: self.hardness, fracture_energy: self.fracture_energy,
-            source: self.source, anchor: self.anchor, ..Default::default() }
+            source: self.source, anchor: self.anchor, natural: self.natural, ..Default::default() }
     }
     pub fn propagating(&self) -> bool { self.front.is_some() }
     pub fn remaining(&self) -> i64 { self.original_milligrams - self.milligrams }
@@ -109,6 +122,8 @@ impl StoneRock {
         (self.first_extra..self.first_extra + extra).contains(&k) || self.faces.binary_search_by_key(&k, |f| f.face).is_ok()
     }
 }
+
+fn scar_surface_on(r: &StoneRock) -> bool { r.natural && crate::scar_surface::enabled() }
 
 /// The surroundings of natural stone.
 pub trait StoneWorld: TimberWorld {
@@ -267,6 +282,7 @@ impl StoneDamage {
             out.high = vmax(out.high, v.pos().xz());
             out.depth = out.depth.max(dot(f.section.center - v.pos(), f.section.normal));
         }
+        out.widen(r);
         r.released_nanograms += f.lost;
         r.milligrams = mass;
         r.removed.extend_from_slice(&f.cells);
@@ -274,6 +290,7 @@ impl StoneDamage {
         let fracture = f.detach_damage(r);
         crate::cleavage::index(r, &f.cells);
         mineral::rebuild(r, Some((&f.cells, &mineral::Grains::default())));
+        if scar_surface_on(r) { f.shape = mineral::chip(r, &f.cells, &mineral::Grains::default()); }
         let speed = (0.042 * f.work / (mg as f32 * 1e-6)).sqrt().min(3.);
         let mut chip = WoodChip {
             fracture,
@@ -348,6 +365,7 @@ impl StoneDamage {
             item.omega = unit(cross(n, scatter)) * min(107., 0.28 * speed / radius);
             debris.push(item);
         }
+        out.widen(rock);
         out.atoms = freed.len() as i32;
         out.fragments = count as i32;
         out.milligrams = gone as i32;
@@ -367,6 +385,7 @@ pub mod mineral {
     use crate::error::FastMap;
     use cells::Lattice;
     use kerf::detail::PolygonBuffer;
+    use crate::scar_surface;
     use shaping::Frame;
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
@@ -377,11 +396,11 @@ pub mod mineral {
     /// Smaller areas and volumes, in cell units, do not transmit a load.
     const CONTACT: f32 = 1.0e-7;
     const MARGIN: V3 = v3(0.38, 0.38, 0.38);
-    type Polygon = PolygonBuffer<40>;
-    type Triangle = [V3; 3];
+    pub(crate) type Polygon = PolygonBuffer<40>;
+    pub(crate) type Triangle = [V3; 3];
 
     /// Run over all items in `jobs` interleaved lanes.
-    pub(super) fn striped<T: Send>(items: &mut [T], jobs: usize, run: impl Fn(usize, &mut T) + Sync) {
+    pub(crate) fn striped<T: Send>(items: &mut [T], jobs: usize, run: impl Fn(usize, &mut T) + Sync) {
         let (count, shared) = (items.len(), Shared::new(items));
         // SAFETY: the lanes visit disjoint indices.
         work_ranges(jobs, |lane| for i in (lane..count).step_by(jobs) { run(i, unsafe { shared.at(i) }) });
@@ -413,7 +432,7 @@ pub mod mineral {
     /// A source triangle in local mineral coordinates, in cell units.
     #[derive(Clone, Copy, Debug)]
     pub struct Surface { pub face: i32, pub a: V3, pub b: V3, pub c: V3, pub lo: V3, pub hi: V3, pub reverse: bool }
-    impl Surface { #[inline(always)] fn touches(&self, lo: V3, hi: V3) -> bool { !self.lo.gt(hi).any() && !self.hi.lt(lo).any() } }
+    impl Surface { #[inline(always)] pub(crate) fn touches(&self, lo: V3, hi: V3) -> bool { !self.lo.gt(hi).any() && !self.hi.lt(lo).any() } }
 
     /// A sea cliff can span billions of potential addresses at the same
     /// pitch as a hand flake. Map touched 16^3 tiles only on those outcrops.
@@ -587,7 +606,7 @@ pub mod mineral {
         let end = face + 3 * m.v[face..limit].chunks_exact(3).take_while(|t| t[0].attrs == attrs).count();
         let part = component(&weld(&m.v[start..end]), (face - start) / 3)?;
 
-        let mut r = StoneRock { face: (start + part[0].0 * 3) as i32, anchor: attrs >> 16, fracture_energy: 1260., ..Default::default() };
+        let mut r = StoneRock { face: (start + part[0].0 * 3) as i32, anchor: attrs >> 16, fracture_energy: 1260., natural: stock.is_none(), ..Default::default() };
         r.source = specimen_id(0x53544f4e45000000 + scene as u32 as u64, (origin + r.face as usize) as u32);
         let datum = m.v[r.face as usize].pos();
         let mut volume = 0f64;
@@ -690,11 +709,25 @@ pub mod mineral {
         let base = if upper { base } else { g.step(base, side) };
         let mut rim = Polygon::default();
         let (u, v) = cells::Cell::new(&g.structure.field, base).panel(&mut rim, axis);
-        let rim = rim.points();
+        let first = out.len();
+        let area = within(r, near, rim.points(), u, v, out);
+        if !upper { for t in &mut out[first..] { t.swap(1, 2); } }
+        area
+    }
+    pub(crate) fn touching(r: &StoneRock, lo: V3, hi: V3) -> Vec<Surface> { r.faces.iter().filter(|f| f.touches(lo, hi)).copied().collect() }
+    /// Roughly how much of a cell is rock, from the depth of its site.
+    pub(crate) fn occupancy(r: &StoneRock, base: V3) -> f32 {
+        let p = r.grid.site(base);
+        let near = touching(r, base - MARGIN, base + 1. + MARGIN);
+        let depth = near.iter().fold(1., |d: f32, f| d.min(distance(p, closest_point(p, f.a, f.b, f.c))));
+        saturate(0.5 + if enclosed(r, p) { depth } else { -depth })
+    }
+    /// The part of a convex polygon inside the rock, wound about `u x v`.
+    pub(crate) fn within(r: &StoneRock, near: &[Surface], rim: &[V3], u: V3, v: V3, out: &mut Vec<Triangle>) -> f32 {
         if rim.len() < 3 { return 0.; }
         let origin = rim[0];
         let n = cross(u, v);
-        let mut emit = |a: V3, b: V3, c: V3| out.push(if upper { [a, b, c] } else { [a, c, b] });
+        let mut emit = |a: V3, b: V3, c: V3| out.push([a, b, c]);
 
         // Most sides are far from the skin of the rock.
         let mut cuboid = shaping::Extents::default();
@@ -834,7 +867,7 @@ pub mod mineral {
         (pitch * pitch * pitch * atom.fill as f64 * r.density as f64 * 1.0e12).round() as i64
     }
 
-    fn surface_vertex(r: &StoneRock, i: usize, q: V3, loose: bool) -> Vertex {
+    pub(crate) fn surface_vertex(r: &StoneRock, i: usize, q: V3, loose: bool) -> Vertex {
         let f = &r.faces[i];
         let corner = [f.a, f.b, f.c].iter().position(|&p| p == q);
         let mut v = r.original.v[3 * i + corner.unwrap_or(0)];
@@ -887,6 +920,7 @@ pub mod mineral {
     /// Each chip receives its own original exterior and each face where one of
     /// its bonds broke. A neighbouring atom in the same chip hides the seam.
     pub fn chip(r: &StoneRock, ids: &[i32], grains: &Grains) -> Mesh {
+        if r.natural && scar_surface::enabled() && let Some(m) = scar_surface::chip(r, ids, grains) { return m; }
         let mut result = Mesh::default();
         let members: FastSet<i32> = ids.iter().copied().collect();
         for &id in ids {
@@ -950,6 +984,9 @@ pub mod mineral {
     /// Bring the skin up to date with `removed`. After a strike `fresh` has the
     /// newly removed cells, and only the surroundings of those are recut.
     pub fn rebuild(r: &mut StoneRock, fresh: Option<(&[i32], &Grains)>) {
+        if r.natural && scar_surface::enabled() {
+            return scar_surface::Field::scar(r, fresh.map(|f| f.0));
+        }
         let (mut patches, old) = (std::mem::take(&mut r.patches), std::mem::take(&mut r.cavity));
         // Without a record of the earlier damage every cell is new.
         let added = match fresh { Some((ids, _)) if ids.len() + old.len() == r.removed.len() => ids, _ => &r.removed };
@@ -986,8 +1023,15 @@ pub mod mineral {
             for side in 0..SIDES { if exposed >> side & 1 == 1 { fracture_face(rock, &mut c.skin, base, side, false, grain); } }
         });
 
+        let walls: Vec<&[Vertex]> = cavity.iter().map(|c| &c.skin.v[..]).collect();
+        let dst = assemble(rock, &patches, &walls);
+        r.skin.v = dst;
+        (r.patches, r.cavity) = (patches, cavity);
+    }
+    /// Original slots first, then everything else.
+    pub(crate) fn assemble(rock: &StoneRock, patches: &[Option<Vec<Vertex>>], walls: &[&[Vertex]]) -> Vec<Vertex> {
         let mut dst = rock.original.v.clone();
-        dst.reserve(patches.iter().flatten().map(Vec::len).chain(cavity.iter().map(|c| c.skin.v.len())).sum());
+        dst.reserve(patches.iter().flatten().map(Vec::len).chain(walls.iter().map(|w| w.len())).sum());
         let mut holes = vec![];
         for (i, patch) in patches.iter().enumerate() {
             match patch.as_deref() {
@@ -996,7 +1040,7 @@ pub mod mineral {
                 Some(v) => { dst[i * 3..i * 3 + 3].copy_from_slice(&v[..3]); dst.extend_from_slice(&v[3..]); }
             }
         }
-        for c in &cavity { dst.extend_from_slice(&c.skin.v); }
+        for w in walls { dst.extend_from_slice(w); }
         // Original slots remain stable. A completely consumed face can
         // receive an exposed inner face. If the whole rock is gone its
         // reserved slots become zero-area triangles with no contact.
@@ -1007,8 +1051,7 @@ pub mod mineral {
                 dst.truncate(last);
             } else { let v = dst[k]; dst[k + 1..k + 3].fill(v); }
         }
-        r.skin.v = dst;
-        (r.patches, r.cavity) = (patches, cavity);
+        dst
     }
 
     /// A blow on the surface, with the outward normal and direction of motion.
@@ -1066,6 +1109,13 @@ pub mod mineral {
                 if !self.present(id) || self.atom(id).fill <= CONTACT { continue; }
                 gap = distance;
                 best = Some(id);
+            }
+            // A smoothed face can pass in front of the first surviving cell.
+            if best.is_none() && self.r.natural && scar_surface::enabled() {
+                for k in 1..=14 {
+                    let id = self.r.grid.at(self.aim.point - self.aim.normal * (pitch * 0.25 * k as f32));
+                    if self.present(id) && self.atom(id).fill > CONTACT { return Some(id); }
+                }
             }
             best
         }

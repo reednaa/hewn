@@ -56,6 +56,8 @@ impl ImpactStudy {
             if name == "worn" || name == "struck" {
                 for _ in 0..4 { f.chop()?; }
                 f.wait(0.74);
+                // No aiming mark across the scar being inspected.
+                if name == "struck" { f.w.actions.held = Item::Count; }
             }
         }
         if name == "fresh" || name == "worn" {
