@@ -35,6 +35,8 @@ impl SpawnResolver {
                 Self::safe(w, q) && distance(w.constrain(q, last, 0.), q) <= 0.01
             });
             if !walk { continue; }
+            // Nor with growth around the legs on the way out.
+            if w.base.revision >= WorldSpec::WOODS && (0..=12).any(|j| w.tangle(p + ahead * (j as f32 * 0.25)) > 0.05) { continue; }
             // Do not wake up inside a bush or behind a bough.
             if w.base.revision >= WorldSpec::WOODS && [-0.35, 0., 0.35].iter().any(|turn| {
                 let to = e.p + Eye::new(e.p, e.yaw + turn, -0.05).forward() * 2.4;
