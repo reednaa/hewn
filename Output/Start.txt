@@ -30,6 +30,7 @@ on it, equip it, place it in the world, drop it or throw it. Open a
 basket with E to drag items between the two grids.
 
 Press I for Inventory and P for Recipes or the active workbench.
+In survival, P lists what you can build where you stand.
 To make an axe, gather sticks, stone and flax. Use Knap stone to shape
 an edge, then Cord to twist fibres. Choose Axe and Start recipe.
 In the practice you can click Next after each finished step.

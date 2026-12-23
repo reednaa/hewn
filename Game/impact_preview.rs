@@ -119,6 +119,14 @@ fn corner(p: V3) -> Corner {
     [p.x, p.y, p.z].map(|x| (x * 10000.).round() as i32)
 }
 
+/// Processor time used by this thread. Time in which the system ran
+/// something else is not work and does not count against a budget.
+fn worked() -> Duration {
+    unsafe extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
+    const THREAD: u32 = 16;
+    // SAFETY: Takes a plain clock number and has no other effect.
+    Duration::from_nanos(unsafe { clock_gettime_nsec_np(THREAD) })
+}
 /// Only the old exterior of released cells is visible. Cancel shared edges
 /// in material space so the dashed boundary follows the predicted cut.
 struct Progress {
@@ -129,6 +137,7 @@ struct Progress {
     sent: usize,
     triangles: usize,
     start: Instant,
+    began: Duration,
     spent: Duration,
     cells: usize,
     slices: usize,
@@ -143,6 +152,7 @@ impl Progress {
             sent: 0,
             triangles: 0,
             start: Instant::now(),
+            began: worked(),
             spent: Duration::ZERO,
             cells: 0,
             slices: 0,
@@ -186,17 +196,20 @@ impl Progress {
         }
         if let Ok(mut slot) = mail.lock() {
             self.sent = self.triangles;
-            *slot = Some((view.v, self.cells, self.slices + 1, (self.spent + self.start.elapsed()).as_micros() as u64, self.forecast));
+            *slot = Some((view.v, self.cells, self.slices + 1, (self.spent + self.used()).as_micros() as u64, self.forecast));
         }
     }
-    /// Cooperative wall-clock slices plus independent topology/output caps.
+    fn used(&self) -> Duration {
+        worked().saturating_sub(self.began)
+    }
+    /// Cooperative wall-clock slices, a budget of real work, and independent topology/output caps.
     /// Never sleep on the simulation thread. Late slices earn no extra credit.
     fn checkpoint(&mut self, cell: bool) -> bool {
         self.cells += cell as usize;
         if self.cells >= MAX_CELLS || self.triangles >= MAX_TRIANGLES || self.mail.strong_count() == 0 {
             return false;
         }
-        if self.spent + self.start.elapsed() >= TOTAL {
+        if self.spent >= TOTAL {
             return false;
         }
         if self.start.elapsed() < SLICE && !(cell && self.cells.is_multiple_of(24)) {
@@ -206,13 +219,14 @@ impl Progress {
     }
     fn next_slice(&mut self) -> bool {
         self.publish();
-        self.spent += self.start.elapsed();
+        self.spent += self.used();
         self.slices += 1;
         if self.spent >= TOTAL || self.slices >= MAX_SLICES {
             return false;
         }
         std::thread::sleep(REST);
         self.start = Instant::now();
+        self.began = worked();
         self.mail.strong_count() > 0
     }
 }
@@ -429,42 +443,7 @@ fn rock(w: &World, h: &WoodImpact, load: EdgeContact) -> Option<Task> {
         let local = r.removed.len() <= 16384 && r.wear.len() <= 1024;
         let r = r.preview_copy(local);
         return Some(Box::new(move |out| {
-            if let Some(est) = crate::cleavage::estimate(&r, aim, normal, load.area, || out.checkpoint(false))
-                && (est.work > 0. || est.result.failed)
-            {
-                let s = est.section;
-                use crate::cleavage::N;
-                let center = pose.point(s.center);
-                out.forecast = Some(Forecast {
-                    paths: est.result.paths,
-                    remaining: est.result.remaining,
-                    spent: est.work,
-                    depth: s.depth.iter().sum::<f32>() / N as f32,
-                    release: est.result.failed,
-                });
-                let mut rim = [V3::ZERO; N];
-                for (i, p) in rim.iter_mut().enumerate() {
-                    *p = pose.point(surface(&r, s.edge(i), s.normal, s.depth[i]));
-                    if !out.checkpoint(false) {
-                        return;
-                    }
-                }
-                let sector = |i: usize| [center, rim[i], rim[(i + 1) % N]];
-                for i in 0..N {
-                    out.mark(sector(i), s.normal, false)
-                }
-                if est.result.failed && out.next_slice() {
-                    // Leave the full outline while the fill catches up.
-                    for i in 0..N {
-                        let [a, b, c] = sector(i);
-                        let d = s.normal * 0.00065;
-                        out.patch.tri_n(a + d, b + d, c + d, 0xffffff, RELEASE_PATCH, s.normal);
-                        out.triangles += 1;
-                        if !out.checkpoint(true) || ((i + 1) % 8 == 0 && i + 1 < N && !out.next_slice()) {
-                            return;
-                        }
-                    }
-                }
+            if section(out, &r, aim, normal, load.area, pose) {
                 return;
             }
             if !local {
@@ -487,9 +466,54 @@ fn rock(w: &World, h: &WoodImpact, load: EdgeContact) -> Option<Task> {
     let scene = w.base.scene;
     Some(Box::new(move |out| {
         let Some(r) = mineral::source_at(&m, m.v.len(), (k - first) as i32, scene, None, first) else { return };
+        if section(out, &r, aim, normal, load.area, pose) {
+            return;
+        }
         let energy = StoneStrike::work(normal, pressure, share, r.hardness);
         mineral_cut(out, r, aim, pose, energy);
     }))
+}
+/// Outline a large section which this blow would open or extend. True if
+/// the blow works on such a section, even if time ran out while drawing.
+fn section(out: &mut Progress, r: &StoneRock, aim: mineral::Aim, normal: f32, area: f32, pose: Frame) -> bool {
+    let Some(est) = crate::cleavage::estimate(r, aim, normal, area, || out.checkpoint(false)) else { return false };
+    if est.work <= 0. && !est.result.failed {
+        return false;
+    }
+    let s = est.section;
+    use crate::cleavage::N;
+    let center = pose.point(s.center);
+    out.forecast = Some(Forecast {
+        paths: est.result.paths,
+        remaining: est.result.remaining,
+        spent: est.work,
+        depth: s.depth.iter().sum::<f32>() / N as f32,
+        release: est.result.failed,
+    });
+    let mut rim = [V3::ZERO; N];
+    for (i, p) in rim.iter_mut().enumerate() {
+        *p = pose.point(surface(r, s.edge(i), s.normal, s.depth[i]));
+        if !out.checkpoint(false) {
+            return true;
+        }
+    }
+    let sector = |i: usize| [center, rim[i], rim[(i + 1) % N]];
+    for i in 0..N {
+        out.mark(sector(i), s.normal, false)
+    }
+    if est.result.failed && out.next_slice() {
+        // Leave the full outline while the fill catches up.
+        for i in 0..N {
+            let [a, b, c] = sector(i);
+            let d = s.normal * 0.00065;
+            out.patch.tri_n(a + d, b + d, c + d, 0xffffff, RELEASE_PATCH, s.normal);
+            out.triangles += 1;
+            if !out.checkpoint(true) || ((i + 1) % 8 == 0 && i + 1 < N && !out.next_slice()) {
+                return true;
+            }
+        }
+    }
+    true
 }
 /// Follow a change of facet across the scored patch. Test only the
 /// bounded source hull, in lattice units, and reject the far side.
@@ -736,6 +760,11 @@ mod tests {
         p.slices = MAX_SLICES - 1;
         p.start = Instant::now() - SLICE;
         assert!(!p.checkpoint(false));
+        // Being held up by the system does not use up the budget.
+        p.slices = 0;
+        p.start = Instant::now() - TOTAL * 4;
+        p.began = worked();
+        assert!(p.checkpoint(false) && p.spent < TOTAL / 2);
         for _ in 0..MAX_TRIANGLES + 1 {
             p.triangle([V3::ZERO, X, Z], Y);
         }

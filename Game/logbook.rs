@@ -270,9 +270,9 @@ impl Ink {
             2 => {
                 for (i, t) in [
                     "Fell a tree. Haul the wood with E.",
-                    "Bring two cords. Press N to make a bench.",
+                    "Press P for boards, doors and woven walls.",
+                    "Two cords and N make a bench. It saves wood.",
                     "Aim down at dry ground and click to set it.",
-                    "Use E at the bench for boards and doors.",
                     "",
                     "B builds freely. F cycles placement modes.",
                     "Embed posts. Join wood with cord.",

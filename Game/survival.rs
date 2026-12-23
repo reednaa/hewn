@@ -334,7 +334,7 @@ impl Survival {
     pub fn update_world(w: &mut World) { Self::lend(w, |s, w| s.update(w)); }
 
     /// Whether the objects can lie at `p`, once the bag holds just `after`.
-    fn admits(&self, p: V3, objects: &Stock, dir: V2, after: &Inventory) -> bool {
+    pub(crate) fn admits(&self, p: V3, objects: &Stock, dir: V2, after: &Inventory) -> bool {
         let Some(first) = objects.first() else { return false };
         if !treeparts::finite(p) || !length(dir).is_finite() || !append_stock(&mut Stock::new(), objects) { return false; }
         let hauled = after.hauled();

@@ -330,6 +330,48 @@ pub mod shaping {
         for v in &mut m.v { v.x -= mid.x; v.y -= mid.y; v.z -= mid.z; }
     }
     /// A piece of `original`, still owned by the caller.
+    /// A turn that lays the longest axis of a mesh along Y and its thinnest
+    /// along Z, from the second moments of its surface.
+    pub fn lengthwise(m: &Mesh) -> Frame {
+        let (mut mid, mut total) = (V3::ZERO, 0f32);
+        // Three corners and the centre carry the exact moment of a triangle.
+        let faces: Vec<(V3, f32)> = m.v.chunks_exact(3).flat_map(|t| {
+            let (a, b, c) = (t[0].pos(), t[1].pos(), t[2].pos());
+            let w = length(cross(b - a, c - a)) / 12.;
+            [(a, w), (b, w), (c, w), ((a + b + c) / 3., 9. * w)]
+        }).collect();
+        for &(p, w) in &faces { mid += p * w; total += w; }
+        if total <= 0. { return Frame::default(); }
+        mid /= total;
+        let mut row = [V3::ZERO; 3];
+        for &(p, w) in &faces {
+            let d = (p - mid) * (w / total).sqrt();
+            row[0] += d * d.x; row[1] += d * d.y; row[2] += d * d.z;
+        }
+        let apply = |v: V3| v3(dot(row[0], v), dot(row[1], v), dot(row[2], v));
+        let trace = row[0].x + row[1].y + row[2].z;
+        if trace <= 0. { return Frame::default(); }
+        let mut y = unit(v3(0.31, 0.87, 0.38));
+        for _ in 0..256 {
+            let next = apply(y);
+            if length_squared(next) < 1e-24 { break; }
+            y = unit(next);
+        }
+        // The other two axes diagonalize the section across it.
+        let u = unit(cross(y, if y.x.abs() < 0.8 { X } else { Z }));
+        let v = cross(y, u);
+        let angle = 0.5 * (2. * dot(u, apply(v))).atan2(dot(u, apply(u)) - dot(v, apply(v)));
+        let z = v * angle.cos() - u * angle.sin();
+        // A piece that already lies this way stays as it is.
+        let spread = |v: V3| dot(v, apply(v));
+        if spread(y) < 1.2 * spread(Y) && spread(z) > 0.8 * spread(Z) { return Frame::default(); }
+        let forward = |v: V3| { let a = v3(v.x.abs(), v.y.abs(), v.z.abs()); if (if a.x >= a.y && a.x >= a.z { v.x } else if a.y >= a.z { v.y } else { v.z }) < 0. { -v } else { v } };
+        let (y, z) = (forward(y), forward(z));
+        let x = unit(cross(y, z));
+        // The rows of the turn are the axes found above.
+        let z = cross(x, y);
+        Frame { origin: V3::ZERO, x: v3(x.x, y.x, z.x), y: v3(x.y, y.y, z.y), z: v3(x.z, y.z, z.z) }
+    }
     pub fn fragment(original: &ArtifactRef, mut mesh: Mesh, index: i32, kind: Item, mass: i32) -> Artifact {
         let ext = bounds(&mesh);
         center(&mut mesh, ext.mid());

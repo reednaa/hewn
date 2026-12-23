@@ -233,7 +233,10 @@ impl Thrown {
             let normal_energy = 0.5 * kg * sq(approach);
             hit.energy = 0.5 * kg * length_squared(closing);
             hit.momentum = kg * approach;
-            let area = if stone { 0.000045 } else { clamp(sq(self.object.diameter) * 0.26, 0.00008, 0.0019) };
+            // A rounded stone or a hammer lands on a patch that grows with its size. Only
+            // a worked or broken edge concentrates the blow.
+            let round = self.object.form == Form::Hammer || self.object.item == Item::Stone && self.object.form == Form::Raw && self.object.ancestors.is_empty() && self.object.mineral_origin == 0;
+            let area = if stone { if round { clamp(sq(self.object.diameter) * 0.02, 0.000045, 0.0019) } else { 0.000045 } } else { clamp(sq(self.object.diameter) * 0.26, 0.00008, 0.0019) };
             let spent = FreeImpact::transfer(w, hit.clone(), area, stone);
             let left = max(0., normal_energy - spent);
             if stone && hit.material == STONE { self.chip(w, &hit, 0.095 * left); }

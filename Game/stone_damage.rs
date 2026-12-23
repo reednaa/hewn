@@ -106,7 +106,7 @@ pub struct StoneRock {
 }
 impl StoneRock {
     pub(crate) fn preview_copy(&self, local: bool) -> Self {
-        Self { fracture:self.fracture.clone(), scars:self.scars.view(), grid: self.grid.clone(), faces: self.faces.clone(), removed: if local { self.removed.clone() } else { vec![] },
+        Self { fracture:self.fracture.clone(), scars:self.scars.view(), grid: self.grid.clone(), faces: self.faces.clone(), removed: self.removed.clone(),
             wear: if local { self.wear.clone() } else { vec![] },
             density: self.density, hardness: self.hardness, fracture_energy: self.fracture_energy,
             source: self.source, anchor: self.anchor, natural: self.natural, ..Default::default() }
@@ -116,7 +116,7 @@ impl StoneRock {
     pub fn count(&self) -> i64 { self.grid.sites() }
     pub fn contains(&self, atom: i32) -> bool { self.grid.valid(atom) && self.removed.binary_search(&atom).is_err() }
     /// `contains` for an address, which may not have a number yet.
-    fn holds(&self, base: V3) -> bool { self.grid.inside(base) && self.removed.binary_search(&self.grid.find(base)).is_err() }
+    pub(crate) fn holds(&self, base: V3) -> bool { self.grid.inside(base) && self.removed.binary_search(&self.grid.find(base)).is_err() }
     pub fn owns(&self, k: i32) -> bool {
         let extra = (self.skin.v.len() - self.original.v.len()) as i32;
         (self.first_extra..self.first_extra + extra).contains(&k) || self.faces.binary_search_by_key(&k, |f| f.face).is_ok()
@@ -233,10 +233,15 @@ impl StoneDamage {
         if let Some(est)=crate::cleavage::estimate(rock,aim,normal_work,hit.area,||true)
             && (est.work>0. || est.result.failed) {
             let out=StoneEffect{work:est.work,normal:aim.normal,source:rock.source,hardness:rock.hardness,..Default::default()};
-            rock.fracture=est.state.clone();
-            if est.result.failed {rock.front=crate::cleavage::Front::start(rock,est);}
-            self.crack_revision+=1;
-            return Some((out,vec![]))
+            let (state, failed) = (est.state.clone(), est.result.failed);
+            let front = if failed { crate::cleavage::Front::start(rock, est) } else { None };
+            // A crack with no rock to run through leaves an ordinary chip.
+            if !failed || front.is_some() {
+                rock.fracture = state;
+                rock.front = front;
+                self.crack_revision += 1;
+                return Some((out, vec![]));
+            }
         }
         let budget = StoneStrike::work(normal_work, pressure, share, rock.hardness);
         let result = Self::excavate(rock, w, aim, offset, budget);
@@ -252,7 +257,7 @@ impl StoneDamage {
         let idx = damage.rocks.iter().position(|r| r.front.is_some())?;
         let anchor = damage.rocks[idx].anchor;
         let offset = stone_offset(w, anchor);
-        let (damage, mesh, debris) = w.stone_parts();
+        let (damage, _, _) = w.stone_parts();
         let r = &mut damage.rocks[idx];
         let mut f = r.front.take()?;
         if !f.advance(r, &mut allowance) {
@@ -260,6 +265,21 @@ impl StoneDamage {
             return None;
         }
         damage.crack_revision += 1;
+        // The same rule as for chips. Only rock above the soil carries ore.
+        let seam: Vec<(i32, V3)> = f.cells.iter().map(|&id| (id, r.grid.center(id))).filter(|c| mineral::grade(c.1) > 0.).collect();
+        let (open, buried): (Vec<_>, Vec<_>) = seam.into_iter().partition(|(_, p)| p.y + offset >= w.ground(p.x, p.z));
+        if !buried.is_empty() {
+            let (damage, _, _) = w.stone_parts();
+            let r = &damage.rocks[idx];
+            let content = |cells: &[(i32, V3)]| cells.iter().map(|&(id, p)| {
+                let grain = mineral::measure(r, r.grid.base(id));
+                mineral::grade(p) as f64 * mineral::nanograms(r, &grain.atom) as f64
+            }).sum::<f64>();
+            let above = content(&open);
+            f.ore *= above / (above + content(&buried)).max(1.);
+        }
+        let (damage, mesh, debris) = w.stone_parts();
+        let r = &mut damage.rocks[idx];
         if f.cells.is_empty() || f.shape.v.is_empty() {
             return None;
         }

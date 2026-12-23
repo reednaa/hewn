@@ -406,13 +406,13 @@ impl Ink {
             self.bar(489., 361., 659., h.heat as i32, 1310);
             let soaking = format!("Pump above 1020 °C. Hold heat for {} seconds.", 3 - h.soak as i32);
             let tip = if h.ready() { "Draw the iron, then drop a stone onto it while it is hot." }
-                else if h.fuel == 0 { "Char a stick for fuel. Look for rust bands on exposed rocks." }
+                else if h.fuel == 0 { "Char wood for fuel. Look for rust bands on exposed rocks." }
                 else if h.charge.is_empty() { "Load ore or a piece of iron to reheat." }
                 else if h.reheating() { "Pump the bellows to 850 °C." } else { &soaking };
             self.label(489., 410., tip, 18., CREAM);
             self.label(489., 443., "Each stroke advances the fire by one second. It burns while you walk.", 16., MUTED);
             let is = |test: fn(&Artifact) -> bool| a.as_ref().is_some_and(|a| test(a));
-            self.buttons(ui, &[(L::site_action(1), "Char selected stick", is(|a| a.item == Item::Stick), false),
+            self.buttons(ui, &[(L::site_action(1), "Char selected wood", is(crate::handcraft::wood), false),
                 (L::site_action(2), "Load ore or iron", is(|a| a.matter.ore != 0 || a.matter.iron != 0), false),
                 (L::site_action(3), "Pump bellows", h.fuel != 0, !h.ready()), (L::site_action(4), "Draw iron", h.ready(), h.ready()),
                 (L::site_action(6), "Bank and unload", true, false)]);
@@ -449,7 +449,7 @@ impl Ink {
             }
             let guidance = w.survival.guidance(a.item);
             let tip = match a.item {
-                _ if a.matter.iron != 0 && a.matter.temperature >= 640. => "Drop a stone onto this piece to hammer it.",
+                _ if a.matter.iron != 0 && a.matter.temperature >= 640. => "Drop a stone onto this piece to forge a head.",
                 _ if a.matter.iron != 0 => "Reheat in a bloomery or drop a handle onto the iron to bind it.",
                 _ if a.matter.ore != 0 => "Open Projects to load this ore into a bloomery.",
                 Item::Stone => "Drop onto stone to strike or wood to scrape. Drop wood onto stone to bind.",

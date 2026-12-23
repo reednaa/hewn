@@ -69,6 +69,11 @@ panic = "unwind"
 
 # Every test is a program that also prints what it measured.
 [[test]]
+name = "progression"
+path = "Tests/progression.rs"
+harness = false
+
+[[test]]
 name = "adaptive"
 harness = false
 path = "Tests/adaptive.rs"
@@ -391,6 +396,10 @@ path = "Trials/Performance/physics_replay.rs"
 [[example]]
 name = "render_pair"
 path = "Trials/Performance/render_pair.rs"
+
+[[example]]
+name = "playtest"
+path = "Trials/Survival/playtest.rs"
 
 [[example]]
 name = "survival_recipes"

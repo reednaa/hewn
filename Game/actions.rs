@@ -369,6 +369,15 @@ impl Actions {
             if a.source_sites.len() != a.source_cells.len() { return false; }
             a.shape = c.shape.clone();
         }
+        // Hold it by its length, broad side up, however it broke away.
+        if a.passes == 0 && a.form == Form::Raw {
+            let turn = shaping::lengthwise(&a.shape);
+            let shape = std::mem::take(&mut a.shape);
+            shaping::rigid(&mut a.shape, &shape, &turn);
+            for b in &mut a.fracture.bonds { b.point = turn.point(b.point); b.normal = turn.direction(b.normal); }
+            for p in &mut a.source_sites { *p = turn.point(*p); }
+            a.cell_origin = turn.point(a.cell_origin);
+        }
         let extent = shaping::bounds(&a.shape);
         if a.cell_seed != 0 { a.cell_origin += extent.mid(); }
         a.fracture.remap(extent.mid());
@@ -377,7 +386,10 @@ impl Actions {
         let size = extent.size();
         (a.length, a.diameter) = (size.y, max(size.x, size.z));
         let note = format!("{}   {} mg", specimen_name(&a), a.milligrams());
-        if !w.survival.inv.put(Arc::new(a)) { return Self::refuse(w, "Make room for the chip"); }
+        let grams = a.grams;
+        if !w.survival.inv.put(Arc::new(a)) {
+            return Self::refuse(w, &if grams < 1000 { "Make room for the chip".into() } else { format!("Set something down to lift {:.1} kg of stone", grams as f32 * 0.001) });
+        }
         w.survival.inv.prefer(id);
         w.forest.debris.chips.remove(pick);
         w.forest.debris.rebuild();

@@ -162,8 +162,7 @@ impl Play {
         if !self.session.ui.open { self.panel_for(view, -1, false); }
         let Session { ui, world: w, player, .. } = &mut self.session;
         if ui.survival {
-            if crate::joinery::nearby(w, *player) { ui.at_bench(w); }
-            else { ui.read_book(w); }
+            ui.at_work(w, *player);
             return;
         }
         if w.notebook.job.active() || ui.bench.show_result || !ui.bench.draft.steps.is_empty() { ui.work_view(w); } else { ui.library(w); }
