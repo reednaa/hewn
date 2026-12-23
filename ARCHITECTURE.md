@@ -1,6 +1,6 @@
 # Architecture
 
-[Design](DESIGN.md) establishes the physical rules. [Play and reproduce](README.md) describes the current native prototype. The initial [exploration](EXPLORATION.md) remains a record of the open questions we started with.
+[Design](Docs/Design.md) establishes the physical rules. [Play and reproduce](README.md) describes the current native prototype. See the [documentation index](Docs/README.md) for design studies, reference material and trial reports.
 
 ## Material identity
 

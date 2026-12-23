@@ -1,10 +1,10 @@
 # A larger procedural world
 
-The current survival world is a **240 m × 240 m generated valley**. [Play it](README.md),
-[compare twenty starts](Output/Valley/Starts.png) or [inspect the tests](Trials/Landscape/README.md).
+The current survival world is a **240 m × 240 m generated valley**. [Play it](../README.md),
+[compare twenty starts](Images/Valley/Starts.png) or [inspect the tests](../Trials/Landscape/README.md).
 The three earlier landscapes remain accessible in Game.
 
-![A generated river valley seen from the starting bank](Output/Valley/River.png)
+![A generated river valley seen from the starting bank](Images/Valley/River.png)
 
 ## The first playable region
 
@@ -22,7 +22,7 @@ Follow a current. Cut a bank, sink posts and tie a crooked branch between
 them. The openings depend on the actual fitted shapes. The water has to
 go somewhere, and a support can fail before the water reaches the top.
 Shallow water slows movement. Deeper currents push a swimmer downstream.
-The [architecture](ARCHITECTURE.md) describes the resolution and limits.
+The [architecture](../ARCHITECTURE.md) describes the resolution and limits.
 
 ## The longer view
 
@@ -30,20 +30,20 @@ The [architecture](ARCHITECTURE.md) describes the resolution and limits.
 it and recognise the gap on my way home.**
 
 The next scale to explore is **one watershed, roughly a kilometre across**. Stand in the
-[cove](Output/Field/Meadow.png), follow the [river](Output/Field/Amber.png)
-to its source at the [tarn](Output/Field/Dusk.png), then come back over the
+[cove](../Output/Field/Meadow.png), follow the [river](../Output/Field/Amber.png)
+to its source at the [tarn](../Output/Field/Dusk.png), then come back over the
 ridge. Use the three studies for their qualities of light, enclosure and
 distance. Let each seed invent the actual geography.
 
 ## A walk worth taking
 
-![Plan of a coastal valley. A stream descends from the high tarn through a ford and meadow to the cove. Two walks meet at the lake and the shore.](Trials/Landscape/Valley.svg)
+![Plan of a coastal valley. A stream descends from the high tarn through a ford and meadow to the cove. Two walks meet at the lake and the shore.](../Trials/Landscape/Valley.svg)
 
 *Concept map for one valley. The lines mark suggested walks. The first
 path here will be the one someone wears into the grass.*
 
 The loop measures about 2.6 km on the plan. At the [current walking
-speed](Game/walker.rs) that's about 18 minutes without stops, detours
+speed](../Game/walker.rs) that's about 18 minutes without stops, detours
 or a load. Keep the first useful discoveries close to the shore. A trip
 to the lake should be a choice on the first day.
 
@@ -105,7 +105,7 @@ generator by the routes people actually choose.
 
 Start with a practical question. Can an empty-handed player find loose
 knappable stone, a hammerstone, a suitable branch and enough fibre to twist
-cord and bind an axe? Run the [actual workshop](Game/inventory.rs) on the
+cord and bind an axe? Run the [actual workshop](../Game/inventory.rs) on the
 specimens. A resource count can pass even when every branch is too short.
 Measure the cost of a second attempt if the first edge breaks.
 
@@ -125,9 +125,9 @@ Leave the buildings, roads and industry to the people who settle here.
 
 ## How the world stays affordable
 
-The [generated bed](Game/bed.rs) addresses 14,745,600 soil columns.
+The [generated bed](../Game/bed.rs) addresses 14,745,600 soil columns.
 A square kilometre at the same density would require **256 million columns**.
-The generator samples untouched sites directly. [Draw pages](Game/valley_draw.rs)
+The generator samples untouched sites directly. [Draw pages](../Game/valley_draw.rs)
 can come and go while the objects in the valley keep their identities.
 The present simulation keeps activated soil, vegetation, objects and the
 water field resident. The table describes how to take the next step.
@@ -155,7 +155,7 @@ water field resident. The table describes how to take the next step.
   and its new owner in the same recoverable save. Include changes to soil,
   loose fragments, tools, structures, pack layout and in-progress work. Keep
   the original generation rules available for existing worlds. Preserve
-  [classic saves](Game/archive.rs) separately.
+  [classic saves](../Game/archive.rs) separately.
 - **Time away.** Let stable objects sleep. Finish an ongoing collapse. Later,
   running machines and changing water levels need their own active regions,
   even with no player nearby. Never award production just for elapsed time.
@@ -170,12 +170,12 @@ water field resident. The table describes how to take the next step.
    around a dam from both banks. Return from the ridge and check how the
    valley floor has changed.
 3. **Many starts.** Run 100 fixed seeds through a walking agent with ordinary
-   gathering and workshop controls. Disable the [staged camera moves](Game/field_run.rs).
+   gathering and workshop controls. Disable the [staged camera moves](../Game/field_run.rs).
    Record time to first axe, failed attempts, viable house sites and loaded
    return trips. Keep failed seeds. Review the dullest walks alongside the best.
 
 Film both directions at eye level, including an unplanned turn and the return
-after cutting the skyline pine. Compare the [current 1440p walk](Trials/Display/README.md)
+after cutting the skyline pine. Compare the [current 1440p walk](../Trials/Display/README.md)
 on the same Mac at native resolution and 4× MSAA. Aim for 60 fps. Track slow
 frames, streaming waits, peak memory and save growth over repeated laps.
 Increase the region only once travel feels continuous, memory levels off and

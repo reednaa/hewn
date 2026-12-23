@@ -515,7 +515,8 @@ impl Actions {
             if f.impact(&hit) { w.actions.flash_for(f.feedback.clone(), 1.2); }
             else {
                 let free = &mut f.wood[hit.body as usize];
-                if free.wake() { free.motion.bounded_impulse(&free.pose, hit.point, unit(hit.motion) * hit.momentum, hit.energy * 0.25); }
+                let incoming = length(hit.motion);
+                if free.wake() { free.motion.receive_strike(&free.pose, hit.point, unit(hit.motion) * hit.momentum, hit.energy * 0.25, incoming); }
                 f.rebuild(true);
             }
             w.actions.sound(Cue::Chop);
@@ -744,7 +745,8 @@ impl Actions {
             }
             if w.limbing.is_some() { crate::limbing::Limbing::tick(w, eye, TICK); }
             if w.party.active!=crate::party::HOST {
-                Archery::animate_player(w,TICK,eye);
+                let view = if w.arm.active || w.body.active { Self::interpolate(arm_start, eye, fraction) } else { eye };
+                Archery::animate_player(w, TICK, view);
                 continue;
             }
             w.age += 1;

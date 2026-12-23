@@ -2,7 +2,7 @@
 
 A first-person survival prototype for Apple Silicon. Start empty-handed in a generated valley, knap a stone, bind it to a branch and build a home. The pieces keep their shape and history as you work them.
 
-[**Download Hewn for macOS**](https://github.com/reednaa/hewn/releases/latest/download/Hewn.app.zip) · [Release notes and checksum](https://github.com/reednaa/hewn/releases/latest) · [Build from source](#build-and-inspect)
+[**Download Hewn for macOS**](https://github.com/reednaa/hewn/releases/latest/download/Hewn.app.zip) · [Release notes and checksum](https://github.com/reednaa/hewn/releases/latest) · [Build from source](#build-and-inspect) · [Design and trials](Docs/README.md)
 
 ![Pines and wildflowers overlooking the sea arch](Output/Field/Meadow.png)
 
@@ -14,7 +14,7 @@ A first-person survival prototype for Apple Silicon. Start empty-handed in a gen
 
 On an Apple Silicon Mac running macOS 14 or later, unzip `Hewn.app.zip` and open `Hewn.app` in Finder. The app includes its shaders and practice starts. The release uses an ad hoc signature and has not been notarized by Apple.
 
-In a new [valley](WORLD.md) you start with empty hands and a logbook. Use **Game → New Valley…** and enter **7** for the [riverbank start](Output/Valley/River.png). Leave the seed blank to explore somewhere new. Click the landscape to look around and use **WASD** to move. Press **E** to pick up what you’re looking at. You can also click with empty hands. **I**, **Tab** or a right-click with empty hands opens the inventory. **Esc** releases the pointer.
+In a new [valley](Docs/World.md) you start with empty hands and a logbook. Use **Game → New Valley…** and enter **7** for the [riverbank start](Docs/Images/Valley/River.png). Leave the seed blank to explore somewhere new. Click the landscape to look around and use **WASD** to move. Press **E** to pick up what you’re looking at. You can also click with empty hands. **I**, **Tab** or a right-click with empty hands opens the inventory. **Esc** releases the pointer.
 
 ### Share a survival world
 
@@ -100,7 +100,7 @@ Choose **Practice → Inventory and Crafting** to start with real sticks, stones
 1. Drag one stone onto another. Aim on the large model. **Turn** changes the view and **Aim** returns to the surface. Set the strike energy and click **Strike**. Check the shape of each fragment in the pack.
 2. Select fibre and click **Work on**, then **Twist**. Two fibres make a cord. Drag a stick onto the stone you want as a head. Adjust where it meets the handle and click **Bind**.
 3. Choose **Swing** and equip your tool. Scroll to present another face. A thin, wide edge cuts, a point concentrates pressure and a flat face spreads a blow. Unlash a tool to recover the same worn pieces.
-4. A [solid white outline](Output/Crafting/knap.png) shows predicted contact. A softer, broken line estimates the affected region. Moving the tool, changing the angle or hitting a moving object can change the result.
+4. A [solid white outline](Docs/Images/Crafting/knap.png) shows predicted contact. A softer, broken line estimates the affected region. Moving the tool, changing the angle or hitting a moving object can change the result.
 
 For guided practice use **Journal → Knap stone → Start recipe**, then follow the suggestions for cord and a mounted stone.
 
@@ -108,7 +108,7 @@ For guided practice use **Journal → Knap stone → Start recipe**, then follow
 
 ### Adjust the display
 
-The window renders at the display’s native pixel density with 4× MSAA and a 110% interface. Resize the window freely or press **⌃⌘F** for full screen. Compare [the previous and current picture](Output/Display/BeforeAfter.png) or inspect the [cove](Output/Display/Cove.png) and [workshop](Output/Display/Workshop.png) at full resolution.
+The window renders at the display’s native pixel density with 4× MSAA and a 110% interface. Resize the window freely or press **⌃⌘F** for full screen. Compare [the previous and current picture](Docs/Images/Display/BeforeAfter.png) or inspect the [cove](Docs/Images/Display/Cove.png) and [workshop](Docs/Images/Display/Workshop.png) at full resolution.
 
 - Hover over a shortened label to read its full text. Press **⌘+** or **⌘=** to enlarge the interface, **⌘−** to shrink it, and **⌘0** to return to 110%.
 - If movement feels slow on a large display, choose **View → World Resolution → 85%** or **70%**. Text, controls and item previews keep their native resolution.
@@ -123,7 +123,7 @@ Use **I** or **Tab** for inventory. **J** opens the logbook. **P** opens the nea
 - Click an object to inspect it. Drag the large model to turn it. Click a component to see where it came from and **Back** to return. **Unlash** recovers the parts of a joint.
 - Drag items onto quick slots **2–5**. Click a slot to equip that exact piece, or right-click to restore the default. Slot **1** frees your hands.
 - Select a piece for its available actions. **G** throws the selection. **Drop** leaves it loose in front of you. **Place in world** opens a building preview. Aim, scroll for reach, then click to fit it or right-click to cancel.
-- Open a [basket](Output/Display/Storage.png) with an empty-handed click or **E**. Drag a piece to an empty slot on the opposite side, double-click it, or use **Store matching items** or **Take matching items**. The weight bars show how much room each side has.
+- Open a [basket](Docs/Images/Display/Storage.png) with an empty-handed click or **E**. Drag a piece to an empty slot on the opposite side, double-click it, or use **Store matching items** or **Take matching items**. The weight bars show how much room each side has.
 
 World saves keep rotations, layers, names, quick slots, project components and furnace progress.
 
@@ -167,7 +167,7 @@ The [contact study](Trials/Contact/README.md) explains how to generate the pract
 
 Open **Designs** at the bench or use **Practice → Inventory and Crafting** for the detailed controls below.
 
-1. Gather two stones and a stick. Open the **Journal**, choose **Knap stone** and click **Start recipe**. The [workbench](Output/Crafting/shape.png) fills the two slots with suitable pieces. Drag a different stone into a slot to replace it. You can also click the stone, then click the slot.
+1. Gather two stones and a stick. Open the **Journal**, choose **Knap stone** and click **Start recipe**. The [workbench](Docs/Images/Crafting/shape.png) fills the two slots with suitable pieces. Drag a different stone into a slot to replace it. You can also click the stone, then click the slot.
 2. Follow the white outline. Click **Strike** to try the suggested cut, or drag over the model to move the line first. A light blow may start a crack. Strike again to extend it. Each fragment is still stone. Its new edge determines whether it can scrape wood.
 3. Click **Next / Sharpened stake**. The guide looks for a sharp stone and a stick. Try **Scrape** once, then **Repeat passes**. This repeats consecutive scrapes or grinds on the same piece with the same tool. It stops for a missed cut, an incomplete step, a change of tool or after 32 passes.
 4. On the result screen, **Save recipe** traces how you made the piece, including earlier work on the edge. To use a finished stick, select **Thrust**, click **Set grip**, click near the base, then **Equip**.
@@ -177,7 +177,7 @@ For a cutting tool use **Bind a stone to a handle**. Drag the stone close to the
 ## Work iron and build a cart
 
 1. Look for rust-colored seams on exposed rock and wedged stones. Crouch and turn your mounted head until you see the contact outline. Strike to free ore. With empty hands, click a settled chip to recover it.
-2. Face level ground, open [**Projects → Charcoal bloomery**](Output/Crafting/projects.png) and fit three stones, a stick and a cord. Select each piece and use the fit button or drag it into the project.
+2. Face level ground, open [**Projects → Charcoal bloomery**](Docs/Images/Crafting/projects.png) and fit three stones, a stick and a cord. Select each piece and use the fit button or drag it into the project.
 3. Char another stick, load ore and pump the bellows. The fire burns during play. Each pump also advances it one second in the panel. Keep the chamber above 1020 °C for three seconds and draw the iron. The remaining solids come out as slag.
 4. Drop a cool stone onto the hot iron. Select **Flatten**, **Draw**, **Taper** or **Dish**. Aim and double-click the model to hammer, or click the action button. Turn the model between blows. Below 640 °C, reload the iron in the bloomery and pump to 850 °C. Fit a handle to the finished piece as you would with stone.
 5. Start the **Roller cart** on a separate patch of ground. Fit two rails, two round sticks as rollers and two cords. Load cargo, hitch the cart, close the pack and walk. Park and unload it to recover the parts.
@@ -262,7 +262,7 @@ For a compact example, use the **A-frame shelter** guide on level ground. The fi
 
 ## Build and inspect
 
-Run `make body` for [The Living Body](BODY.md#the-living-body). Click the
+Run `make body` for [The Living Body](Docs/Body.md#the-living-body). Click the
 landscape to capture the mouse, rotate with the mouse and scroll to the selected
 area. Press **Esc** and **Shift+click** anywhere on the player for a free shot.
 **Shift+R** offers a fresh start. In Survival, use **Q** outside building mode
@@ -270,12 +270,12 @@ to inspect your player, then **M** to look inside. Practice wounds stay in pract
 
 Run `make blood` to start with the blood voxels visible. Press **R** for
 a shot through the selected thigh, then **Shift+M** to watch the blood run
-down the leg and pool on the ground. [Compare the two views](BODY.md#following-one-shot).
+down the leg and pool on the ground. [Compare the two views](Docs/Body.md#following-one-shot).
 
-Run `make arm` to try [The Draw Hand](BODY.md#first-native-trial) in the cove.
+Run `make arm` to try [The Draw Hand](Docs/Body.md#first-native-trial) in the cove.
 Select a shot height with **J** and **K**, press **R** to send an arrow towards
 the right forearm, then hold left mouse to test your grip. **Shift+R** restarts
-the practice after confirmation. [View the native trial](Trials/Body/Native.png).
+the practice after confirmation. [View the native trial](Docs/Images/Body/Native.png).
 
 Run `make test` for the simulation and layout tests. On a Mac with an active display, `make test-display` checks Metal rendering and `make test-controls` drives the native window with local mouse events. See [display measurements and replay instructions](Trials/Display/README.md).
 
@@ -295,8 +295,8 @@ make bench
 
 Run launch commands individually. The tools sandbox exposes a test mower with **G** and a shovel with **F**. Space toggles mower power. **O** cycles anti-aliasing, **U** toggles the overlay and **T** toggles the camera tour. Run `bash Trials/Growth/Film.sh` with FFmpeg for the vegetation recording. Run `bash Scripts/Film.sh` with FFmpeg to reproduce the silent slow-motion film. Run `sh Trials/Contact/build.sh` with Node installed to rebuild the interactive map. [Replay and practice checks](Trials/Contact/README.md) explain how to test the recordings and regenerate the starts.
 
-Saving a landscape keeps the homesite, deliveries, spindle and any partly twisted pair of stems. The first-person build uses the same simulation as the captures. Food, exposure, continuous structural loading and general machinery remain future work. See [Design](DESIGN.md) and [Architecture](ARCHITECTURE.md) for the physical rules and current approximations. The [resolution tests](Trials/FineMatter/README.md) cover local wood and stone down to 4 mm in play and experimental wood down to 1.25 mm.
+Saving a landscape keeps the homesite, deliveries, spindle and any partly twisted pair of stems. The first-person build uses the same simulation as the captures. Food, exposure, continuous structural loading and general machinery remain future work. See [Design](Docs/Design.md) and [Architecture](ARCHITECTURE.md) for the physical rules and current approximations. The [resolution tests](Trials/FineMatter/README.md) cover local wood and stone down to 4 mm in play and experimental wood down to 1.25 mm.
 
 ## Releases
 
-[GitHub Actions](https://github.com/reednaa/hewn/actions/workflows/macos.yml) runs the tests and packages the app on pull requests and pushes to `main`. To publish, update `CFBundleShortVersionString` and increment `CFBundleVersion` in `Engine/Info.plist`, commit the change and push a matching `vX.Y.Z` tag. The tag build checks the version, runs the tests, verifies the unpacked app and publishes `Hewn.app.zip` and its SHA-256 checksum. To verify a download, put both files in the same directory and run `shasum -a 256 -c Hewn.app.zip.sha256`.
+[GitHub Actions](https://github.com/reednaa/hewn/actions/workflows/macos.yml) runs the tests and packages the app on pull requests and pushes to `main`. To publish, update `CFBundleShortVersionString` and increment `CFBundleVersion` in `Game/Info.plist`, commit the change and push a matching `vX.Y.Z` tag. The tag build checks the version, runs the tests, verifies the unpacked app and publishes `Hewn.app.zip` and its SHA-256 checksum. To verify a download, put both files in the same directory and run `shasum -a 256 -c Hewn.app.zip.sha256`.

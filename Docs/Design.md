@@ -80,7 +80,7 @@ Use this test for every new system. Follow one distinctive object from nature
 into a tool or a building, through storage and a save, then back out again.
 A player should be able to point to what became of it and explain each change.
 
-*What we are building. For how and why, see [ARCHITECTURE.md](ARCHITECTURE.md).*
+*What we are building. For how and why, see [ARCHITECTURE.md](../ARCHITECTURE.md).*
 
 ## A recipe records work
 
@@ -110,7 +110,7 @@ machines capable of working alongside you.
 
 The ground, tools, structures and player are all made of physical pieces.
 
-[A body for the player](BODY.md) follows an arrow through those pieces and
+[A body for the player](Body.md) follows an arrow through those pieces and
 tests how the wound changes vision, grip and gait. It includes references for living
 archers, zombies and spiders.
 
@@ -147,7 +147,7 @@ preserve and replace.
 A later adventure mode could start with abandoned houses, cities and other
 structures. Keep that initial condition separate from the survival world.
 
-[A larger procedural world](WORLD.md) explores how to grow a coastline, river
+[A larger procedural world](World.md) explores how to grow a coastline, river
 and high lake into one walkable landscape, and what should change between seeds.
 
 ## Principles
@@ -297,7 +297,7 @@ Start by tracing the consequences of a single cut, impact or shovel stroke from 
 - How do players shape and assemble matter without handling every piece individually?
 - How do agents craft, build and playtest as easily as humans?
 
-ARCHITECTURE.md gives our current answers.
+The [architecture notes](../ARCHITECTURE.md) describe the current approach.
 
 ## Platforms
 

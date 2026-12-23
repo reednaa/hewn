@@ -66,7 +66,7 @@ impl PageManager {
                     Some(col) => (col.offset(), col.albedo(), col.cover()),
                     None => {
                         let level = g.level(site);
-                        (0., g.tint_at(site, h, h - level), if h < level + 0.55 { SAND } else { LOAM })
+                        (0., g.tint_at(site, h, h - level), g.skin(site, h, level))
                     }
                 };
                 let center = up(site, h + delta);
@@ -83,7 +83,7 @@ impl PageManager {
                             let (a, b) = (left - Y * d, right - Y * d);
                             bounds.include(a);
                             bounds.include(b);
-                            dst.quad(left, a, b, right, shade(c, 0.8), EARTH);
+                            dst.quad(left, a, b, right, shade(c, 0.8), EARTH | ((cover + 1) << 8));
                         }
                     }
                     left = right;
@@ -148,8 +148,12 @@ impl PageManager {
         for j in (z0..z1).step_by(STEP as usize) { for i in (x0..x1).step_by(STEP as usize) {
             let (x, z) = (i + STEP, j + STEP);
             let first = m.v.len();
+            // Gravel stays gravel from afar. Sand and turf follow the colour.
+            let p = v2((i + STEP / 2) as f32, (j + STEP / 2) as f32) * Layout::PITCH;
+            let h = g.height(p);
+            let ground = if g.skin(p, h, g.level(p)) == GRAVEL { EARTH | ((GRAVEL + 1) << 8) } else { EARTH };
             if i > x0 && j > z0 && x < x1 && z < z1 {
-                m.quad(point(i, j, 0), point(i, z, 0), point(x, z, 0), point(x, j, 0), 0, EARTH);
+                m.quad(point(i, j, 0), point(i, z, 0), point(x, z, 0), point(x, j, 0), 0, ground);
                 dress(&mut m, first);
                 continue;
             }
@@ -160,7 +164,7 @@ impl PageManager {
             if x == x1 { loop_.extend((j..z).rev().flat_map(|a| [point(x, a, 1), point(x, a, 0)])); } else { loop_.push(point(x, j, 0)); }
             if j == z0 { loop_.extend((i..x).rev().flat_map(|a| [point(a, j, 5), point(a, j, 0)])); } else { loop_.push(point(i, j, 0)); }
             let mut last = point(i, j, 0);
-            for &p in &loop_ { m.tri(mid, last, p, 0, EARTH); last = p; }
+            for &p in &loop_ { m.tri(mid, last, p, 0, ground); last = p; }
             dress(&mut m, first);
         } }
         m

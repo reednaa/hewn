@@ -172,6 +172,12 @@ impl WorldGenerator {
     pub fn tint(&self, p: V2, h: f32) -> C {
         self.tint_at(p, h, h - self.level(p))
     }
+    /// What the top layer of a site is made of. Untouched ground is drawn by
+    /// the same rule as a column which has been dug or trodden on.
+    pub(crate) fn skin(&self, p: V2, h: f32, level: f32) -> crate::matter::Substance {
+        use crate::matter::*;
+        if self.stratum(p, h) > 0.8 { GRAVEL } else if h < level + 0.55 { SAND } else { LOAM }
+    }
     /// Reuse the height above the water profile when sampling a column.
     pub(crate) fn tint_at(&self, p: V2, h: f32, dry: f32) -> C {
         let (r, f) = (self.field(p * 0.31, 21), self.field(p * 0.058, 22));

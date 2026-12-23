@@ -1,6 +1,8 @@
 build/
+.local-archive/
 .DS_Store
 Saves/
+target/
 
 # Local app bundles, generated practice starts and recordings
 /Output/*.app/
@@ -8,7 +10,7 @@ Saves/
 /Output/*.sha256
 /Output/Preview/
 /Output/Field/*.hewn
-/Output/Field/*.png
+/Output/*/*.png
 !/Output/Field/Amber.png
 !/Output/Field/Dusk.png
 !/Output/Field/Ground.png
@@ -25,11 +27,9 @@ Saves/
 /*.mp4
 /*.png
 /Trials/*.png
-/Trials/AA/*.png
 /Trials/AA/*-720.csv
-/Trials/Beds/*.png
-/Trials/Cove/*.png
-/Trials/Kerf/*.png
-/Trials/Mill/*.png
-/Trials/Tarn/*.png
-target/
+/Trials/*/*.png
+/Trials/*/*.mp4
+/Trials/Performance/*-capture.txt
+!/Trials/Performance/CutThrough-capture.txt
+/Trials/Performance/*.log
