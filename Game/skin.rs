@@ -39,7 +39,7 @@ impl Build {
     pub const NAMES: [&str; 2] = ["Man", "Woman"];
     pub fn from_index(i: usize) -> Build { if i == 1 { Build::Woman } else { Build::Man } }
     /// A guest's body follows from who they are, so it never changes.
-    pub fn of_guest(self, id: u64) -> Build { Self::from_index((self as usize + id as usize) % 2) }
+    pub fn of_guest(self, id: u64) -> Build { Self::from_index((self as usize + (id % 2) as usize) % 2) }
     pub fn skin(self) -> &'static Skin {
         &SKINS.as_ref().unwrap_or_else(|e| panic!("{}", e.0))[self as usize]
     }
@@ -287,6 +287,9 @@ impl Skin {
         }
         Ok(skin)
     }
+    /// Where each section lies in the resting model, and how much longer it is
+    /// than the same limb there.
+    pub fn sections(&self) -> ([Frame; PARTS], [f32; PARTS]) { (self.rest, self.stretch) }
     fn joint(&self, s: usize, b: usize) -> V3 { self.joint[side(s) + b][0] }
 
     /// The motion of every bone from the resting model to the world.
@@ -319,6 +322,11 @@ impl Skin {
             self.leg(&mut m, s, body);
         }
         m
+    }
+    /// The motion of each section from the resting model, as the skin moves.
+    pub fn carried(&self, body: &Human) -> [Frame; PARTS] {
+        let m = self.pose(body);
+        std::array::from_fn(|p| m[follows(p)])
     }
     /// Move the sections of each arm that holds a tool to where the skin is.
     pub fn raise(&self, body: &mut Human) {

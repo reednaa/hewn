@@ -6,35 +6,39 @@ pub use crate::player_physics::anatomy::*;
 use super::*;
 use crate::shaping::shaping::{self, Frame};
 use crate::voronoi;
+use crate::body_plan::{Act, Piece, Plan};
 use std::collections::BTreeMap;
-pub struct Target { pub label: &'static str, pub part: Part, pub at: V3, pub behind: bool }
+/// `seek` is the structure to hit, and `near` picks the place on it.
+pub struct Target { pub label: &'static str, pub part: Part, pub seek: &'static str, pub near: V3, pub behind: bool }
+/// Aim at the middle of a structure.
+pub const MIDDLE: V3 = v3(9., 9., 9.);
 pub const TARGET_COUNT: i32 = TARGETS.len() as i32;
 pub const TARGETS: [Target; 33] = {
-    const fn t(label: &'static str, part: Part, x: f32, y: f32, z: f32) -> Target { Target { label, part, at: v3(x, y, z), behind: false } }
-    const fn rear(label: &'static str, part: Part, x: f32, y: f32, z: f32) -> Target { Target { label, part, at: v3(x, y, z), behind: true } }
-    [t("Left lung", CHEST, -0.092, 0.042, 0.), t("Right lung", CHEST, 0.092, 0.042, 0.),
-    t("Rib cage", CHEST, 0.083, 0.030, 0.), t("Heart", CHEST, -0.035, -0.049, -0.050),
-    t("Liver", BELLY, 0.066, 0.067, -0.020), t("Stomach", BELLY, -0.047, 0.047, -0.036),
-    t("Spleen", BELLY, -0.108, 0.068, 0.), rear("Left kidney", BELLY, -0.060, 0.019, 0.051),
-    rear("Right kidney", BELLY, 0.060, 0.019, 0.051), t("Intestine", BELLY, 0.036, -0.047, 0.),
-    t("Pelvis", HIPS, 0.082, -0.046, 0.), t("Bladder", HIPS, 0., -0.012, -0.037),
-    t("Left upper arm", L_ARM, -0.033, 0., 0.), t("Right upper arm", R_ARM, 0.033, 0., 0.),
-    t("Left forearm", L_FORE, -0.017, 0., 0.), t("Right tendon", R_FORE, 0.006, -0.066, -0.020),
-    t("Left palm", L_HAND, -0.010, 0., 0.), t("Right palm", R_HAND, 0.010, 0., 0.),
-    t("Left thigh", L_THIGH, 0., 0., 0.), t("Right thigh", R_THIGH, -0.035, 0., -0.030),
-    t("Left knee", L_CALF, 0., 0.185, -0.038), t("Right knee", R_CALF, 0., 0.185, -0.038),
-    t("Left shin", L_CALF, 0.008, 0., 0.), t("Right shin", R_CALF, -0.008, 0., 0.),
-    t("Left foot", L_FOOT, 0., -0.011, 0.), t("Right foot", R_FOOT, 0., -0.011, 0.),
-    rear("Spine", BELLY, 0., 0.013, 0.064), t("Neck", NECK, 0.033, -0.003, 0.),
-    t("Left eye", HEAD, -0.032, 0., -0.078), t("Right eye", HEAD, 0.032, 0., -0.078),
-    t("Skull", HEAD, 0.026, 0.045, 0.), t("Airway", NECK, 0., -0.003, -0.030),
-    t("Forearm vein", L_FORE, -0.018, 0.012, -0.034)]
+    const fn t(label: &'static str, part: Part, seek: &'static str, near: V3) -> Target { Target { label, part, seek, near, behind: false } }
+    const fn rear(label: &'static str, part: Part, seek: &'static str, near: V3) -> Target { Target { label, part, seek, near, behind: true } }
+    [t("Left lung", CHEST, "left lung", v3(-0.095, -0.03, 0.02)), t("Right lung", CHEST, "right lung", v3(0.095, 0.03, 0.)),
+    t("Rib cage", CHEST, " rib", v3(0.083, 0., -0.09)), t("Heart", CHEST, "left ventricle", MIDDLE),
+    t("Liver", BELLY, "liver", MIDDLE), t("Stomach", BELLY, "stomach", MIDDLE),
+    t("Spleen", BELLY, "spleen", MIDDLE), rear("Left kidney", BELLY, "left kidney", MIDDLE),
+    rear("Right kidney", BELLY, "right kidney", MIDDLE), t("Intestine", BELLY, "ileum", MIDDLE),
+    t("Pelvis", HIPS, "right hip bone", v3(0.09, 0.03, -0.05)), t("Bladder", HIPS, "bladder", MIDDLE),
+    t("Left upper arm", L_ARM, "left biceps brachii", MIDDLE), t("Right upper arm", R_ARM, "right biceps brachii", MIDDLE),
+    t("Left forearm", L_FORE, "left radius", v3(0., 0., 0.)), t("Right tendon", R_FORE, "right flexor digitorum superficialis tendon", v3(0., -0.09, 0.)),
+    t("Left palm", L_HAND, "metacarpal", v3(-0.005, 0., 0.)), t("Right palm", R_HAND, "metacarpal", v3(0.005, 0., 0.)),
+    t("Left thigh", L_THIGH, "left femur", v3(0., 0., 0.)), t("Right thigh", R_THIGH, "right vastus lateralis", v3(0.05, 0., 0.)),
+    t("Left knee", L_CALF, "left patella", MIDDLE), t("Right knee", R_CALF, "right patella", MIDDLE),
+    t("Left shin", L_CALF, "left tibia", v3(0., 0., 0.)), t("Right shin", R_CALF, "right tibia", v3(0., 0., 0.)),
+    t("Left foot", L_FOOT, "metatarsal", v3(0., -0.01, 0.)), t("Right foot", R_FOOT, "metatarsal", v3(0., -0.01, 0.)),
+    rear("Spine", BELLY, "spinal cord", v3(0., 0.08, 0.05)), t("Neck", NECK, "right common carotid artery", MIDDLE),
+    t("Left eye", HEAD, "left lens", MIDDLE), t("Right eye", HEAD, "right lens", MIDDLE),
+    t("Skull", HEAD, "frontal bone", v3(0.026, 0.05, -0.08)), t("Airway", NECK, "trachea", v3(0., -0.02, -0.03)),
+    t("Forearm vein", L_FORE, "left cephalic vein", v3(0., 0.03, -0.04))]
 };
 pub type Pose = [Frame; PARTS];
 #[derive(Clone, Copy, Debug)]
-pub struct Passage { pub initial: f32, pub energy: f32, pub part: i32, pub anchor: V3, pub spent: [f32; PARTS], pub center: [V3; PARTS] }
+pub struct Passage { pub initial: f32, pub energy: f32, pub part: i32, pub anchor: V3, pub spent: [f32; PARTS], pub center: [V3; PARTS], pub tissue: [Tissue; PARTS] }
 impl Default for Passage {
-    fn default() -> Passage { Passage { initial: 0., energy: 0., part: -1, anchor: V3::ZERO, spent: [0.; PARTS], center: [V3::ZERO; PARTS] } }
+    fn default() -> Passage { Passage { initial: 0., energy: 0., part: -1, anchor: V3::ZERO, spent: [0.; PARTS], center: [V3::ZERO; PARTS], tissue: [AIR; PARTS] } }
 }
 #[derive(Clone)]
 pub struct Human {
@@ -53,10 +57,19 @@ pub struct Human {
     /// Tissue damage is local and persistent. The same fibre can only
     /// lose its remaining strength once, even across multiple sections.
     pub wounds: BTreeMap<i32, f32>, pub fibres: BTreeMap<i32, f32>, pub lost: [[f64; TISSUES]; PARTS],
+    /// How much of the cross-section of each structure is cut, in cells. The
+    /// deepest cut through a column counts. Worked out from the wounds.
+    pub cuts: BTreeMap<Piece, f64>, pub columns: BTreeMap<u64, f32>,
     pub last_part: i32, pub last_tissue: i32, pub priority: i32,
-    /// The skin this person wears, and the tool in each hand. Both are set
-    /// whenever the person is drawn, and neither is saved.
-    pub build: crate::skin::Build, pub hold: [Option<crate::skin::Hold>; 2],
+    /// Name of the structure last hit. Not saved.
+    pub last_name: &'static str,
+    /// The body this person has. The tool in each hand is set whenever they
+    /// are drawn, and not saved.
+    pub build: crate::skin::Build,
+    /// How deep the view into the body goes. 0 shows muscles, 1 what lies
+    /// beneath. Not saved.
+    pub peel: u8,
+    pub hold: [Option<crate::skin::Hold>; 2],
     /// How far the hands are raised to what `place` gave them. Not saved.
     pub lift: f32,
 }
@@ -67,20 +80,11 @@ impl Default for Human {
             fluid: Default::default(), circuit: Default::default(), physics: Default::default(),
             view: Default::default(), pose: Default::default(), previous: Default::default(),
             stride: 0., moving: 0., crouch: 0., reach: 0., breath: 1., thin: 0., drift: V3::ZERO, blood: 1., internal: 0., effort: 0.,
-            wounds: BTreeMap::new(), fibres: BTreeMap::new(), lost: [[0.; TISSUES]; PARTS],
-            last_part: -1, last_tissue: AIR as i32, priority: -1,
-            build: Default::default(), hold: [None; 2], lift: 0.,
+            wounds: BTreeMap::new(), fibres: BTreeMap::new(), lost: [[0.; TISSUES]; PARTS], cuts: BTreeMap::new(), columns: BTreeMap::new(),
+            last_part: -1, last_tissue: AIR as i32, priority: -1, last_name: "",
+            build: Default::default(), peel: 0, hold: [None; 2], lift: 0.,
         }
     }
-}
-/// The surface point of a section radially outside `p`, and the fraction
-/// of the radius at which `p` lies. None beyond the ends of the section.
-fn envelope(shape: &Section, p: V3) -> Option<(V3, f32)> {
-    if p.y <= shape.front().y || p.y >= shape.back().y { return None; }
-    let r = shape.slice(p.y);
-    let radial = v3(p.x, 0., p.z - r.back);
-    let f = (sq(radial.x / r.x) + sq(radial.z / r.z)).sqrt();
-    Some((radial / f + v3(0., p.y, r.back), f))
 }
 /// Last site seen on a ray, to skip lookups while it stays in one cell.
 #[derive(Clone, Copy, PartialEq)]
@@ -100,36 +104,110 @@ impl Human {
         self.wounds.insert(id, fraction);
         let d = self.fibres.entry((((part * TISSUES + t) as i32) << 16) | (id & 65535)).or_insert(0.);
         if fraction > *d {
-            self.lost[part][t] += (fraction - *d) as f64;
+            // Exact in double precision, so a reload in another order agrees.
+            self.lost[part][t] += fraction as f64 - *d as f64;
             *d = fraction;
         }
+        let (plan, at) = (self.plan(), Self::site(id));
+        let piece = plan.what(part, at);
+        if piece == 0 { return; }
+        let d = self.columns.entry(plan.column(part, at, piece)).or_insert(0.);
+        if fraction > *d {
+            *self.cuts.entry(piece).or_insert(0.) += fraction as f64 - *d as f64;
+            *d = fraction;
+        }
+    }
+    /// Take the body the world gives this person.
+    pub fn suit(&mut self, build: crate::skin::Build) {
+        if self.build == build { return; }
+        let old = self.plan();
+        self.become_build(build, |part, p| { let t = &old.things[old.what(part, p) as usize]; (t.tissue, &t.name) });
+    }
+    #[inline] pub fn plan(&self) -> &'static Plan { Plan::of(self.build) }
+    /// Forget what the wounds have cost, to count them again.
+    pub fn recount(&mut self) {
+        self.fibres.clear();
+        self.columns.clear();
+        self.cuts.clear();
+        self.lost = [[0.; TISSUES]; PARTS];
+    }
+    /// Give someone another body. Wounds and dressings go to the nearest
+    /// structure of the same name, or else the nearest tissue of the same
+    /// kind. `kind` says what each wound was made in.
+    pub fn become_build(&mut self, build: crate::skin::Build, kind: impl Fn(Part, V3) -> (Tissue, &'static str)) {
+        self.build = build;
+        let plan = self.plan();
+        let old = std::mem::take(&mut self.wounds);
+        self.recount();
+        let mut full = std::collections::BTreeSet::new();
+        for (id, loss) in old {
+            let (part, at) = ((id >> 24) as usize, Self::site(id));
+            let (tissue, name) = kind(part, at);
+            for (tissue, name) in [(tissue, name), (tissue, ""), (MUSCLE, "")] {
+                let key = (part, tissue, name);
+                // Each wound takes a cell of its own, until the structure
+                // within reach has none left.
+                let free = if full.contains(&key) { None } else { plan.nearest(part, tissue, name, at, |id| !self.wounds.contains_key(&id)) };
+                if let Some(id) = free { self.damage(id, tissue, loss); break; }
+                if !plan.holds(part, tissue, name) { continue; }
+                full.insert(key);
+                if self.wounds.keys().any(|&id| (id >> 24) as usize == part && { let t = &plan.things[plan.what(part, Self::site(id)) as usize]; t.tissue == tissue && (name.is_empty() || t.name == name) }) { break; }
+            }
+        }
+        for d in &mut self.care.worn { if let Some(id) = plan.nearest(d.part, SKIN, "", d.at, |_| true) { d.at = Self::site(id); } }
+        self.fluid.dirty = true;
     }
     pub fn function(&self, part: Part, t: Tissue, budget: f32) -> f32 { 1. - saturate(self.lost[part][t] as f32 / budget) }
     pub fn sight(&self, i: usize) -> f32 { self.function(HEAD, if i != 0 { RIGHT_EYE } else { LEFT_EYE }, 9.) }
     pub fn pump(&self) -> f32 { self.function(CHEST, HEART, 85.) }
     pub fn lungs(&self) -> f32 {
-        0.5 * (self.function(CHEST, LEFT_LUNG, 125.) + self.function(CHEST, RIGHT_LUNG, 125.)) * self.function(NECK, THROAT, 32.)
+        0.5 * (self.function(CHEST, LEFT_LUNG, 125.) + self.function(CHEST, RIGHT_LUNG, 125.)) 
+            * self.function(HEAD, THROAT, 60.) * self.function(NECK, THROAT, 32.) * self.function(CHEST, THROAT, 32.)
     }
     pub fn alert(&self) -> f32 {
         self.function(HEAD, BRAIN, 48.) * smooth(0.19, 0.82, self.blood) * smooth(0.08, 0.55, self.pump())
     }
-    pub fn motor(&self) -> f32 { self.alert() * self.function(NECK, SPINAL, 10.) }
-    pub fn limb(&self, p: Part) -> f32 {
-        let muscle = if p == L_HAND || p == R_HAND { 75. } else { 360. };
-        let bone=self.function(p,BONE,27.);
-        let support=if self.care.splinted(p) {0.84*max(0.58,bone)}else{bone};
-        self.function(p, MUSCLE, muscle) * self.function(p, TENDON, 12.) * self.function(p, NERVE, 10.) * support
+    pub fn motor(&self) -> f32 { self.alert() * self.function(HEAD, SPINAL, 5.) * self.function(NECK, SPINAL, 5.) }
+    /// What one side can still do in one motion, from 0 to 1. A cut biceps
+    /// weakens the pull of an arm and leaves its push alone.
+    pub fn strength(&self, side: usize, act: Act) -> f32 { self.plan().strength(&self.cuts, side, act) }
+    /// How well the bones of a section carry it. A splint helps.
+    pub fn bones(&self, p: Part) -> f32 {
+        let bone = self.plan().frame(&self.cuts, p);
+        if self.care.splinted(p) { 0.84 * max(0.58, bone) } else { bone }
     }
-    pub fn grip(&self, i: usize) -> f32 { self.motor() * self.limb(L_ARM + i) * self.limb(L_FORE + i) * self.limb(L_HAND + i) }
+    fn arm(&self, i: usize) -> f32 { self.motor() * self.bones(L_ARM + i) * self.bones(L_FORE + i) }
+    /// Hold something in the fingers. They need the forearm, not the upper arm.
+    pub fn clasp(&self, i: usize) -> f32 {
+        self.motor() * self.bones(L_FORE + i) * self.bones(L_HAND + i) * self.strength(i, Act::Close) * (0.6 + 0.4 * self.strength(i, Act::Open))
+    }
+    /// Lift with a bent elbow, or draw something in.
+    pub fn pull(&self, i: usize) -> f32 { self.clasp(i) * self.arm(i) * self.strength(i, Act::Pull) * (0.3 + 0.7 * self.strength(i, Act::Reach)) }
+    /// Hold something away, or drive it from the body.
+    pub fn push(&self, i: usize) -> f32 { self.clasp(i) * self.arm(i) * self.strength(i, Act::Push) * (0.3 + 0.7 * self.strength(i, Act::Reach)) }
+    /// Swing a tool. It takes the whole arm.
+    pub fn grip(&self, i: usize) -> f32 {
+        let elbow = 0.5 * (self.strength(i, Act::Pull) + self.strength(i, Act::Push));
+        self.clasp(i) * self.arm(i) * (0.25 + 0.75 * elbow) * (0.25 + 0.75 * self.strength(i, Act::Reach))
+    }
+    /// Drag, lift or dig with both arms. One good arm manages part of it.
+    pub fn heave(&self) -> f32 {
+        let (left, right) = (self.pull(0), self.pull(1));
+        0.4 * max(left, right) + 0.6 * min(left, right)
+    }
+    /// Whether neither hand can hold anything.
+    pub fn handless(&self) -> bool { self.active && max(self.clasp(0), self.clasp(1)) < 0.1 }
     pub fn leg(&self, i: usize) -> f32 {
-        let spine: f32 = [CHEST, BELLY, HIPS].iter().map(|&p| self.function(p, SPINAL, 10.)).product();
-        self.motor() * spine * self.function(HIPS, BONE, 48.) * self.limb(L_THIGH + i) * self.limb(L_CALF + i) * self.limb(L_FOOT + i)
+        let spine: f32 = [CHEST, BELLY, HIPS].iter().map(|&p| self.function(p, SPINAL, 5.)).product();
+        self.motor() * spine * self.bones(HIPS) * self.bones(L_THIGH + i) * self.bones(L_CALF + i) * self.bones(L_FOOT + i)
+            * [(Act::Hip, 0.7), (Act::Knee, 0.9), (Act::Fold, 0.4), (Act::Spring, 0.65), (Act::Lift, 0.35)].iter().map(|&(act, needs)| 1. - needs * (1. - self.strength(i, act))).product::<f32>()
     }
     pub fn pace(&self) -> f32 {
         let (left, right) = (self.leg(0), self.leg(1));
         (0.37 * max(left, right) + 0.63 * min(left, right)) * (0.52 + 0.48 * self.breath)
     }
-    pub fn draw(&self) -> f32 { min(self.grip(0), self.grip(1)) * (0.35 + 0.65 * self.breath) }
+    /// The left arm pushes the bow away and the right one pulls the string.
+    pub fn draw(&self) -> f32 { min(self.push(0), self.pull(1)) * (0.35 + 0.65 * self.breath) }
     pub fn vision(&self) -> f32 { 0.5 * (self.sight(0) + self.sight(1)) * self.alert() }
     /// Total leak rate, into the body cavity or out through the skin.
     pub fn leak(&self, cavity: bool) -> f32 {
@@ -146,7 +224,7 @@ impl Human {
             VESSEL | VEIN => 0.,
             _ if cavity => d(LIVER) * 0.00015 + d(SPLEEN) * 0.00017 + d(HEART) * 0.0004
                 + (d(LEFT_KIDNEY) + d(RIGHT_KIDNEY)) * 0.00010 + (d(LEFT_LUNG) + d(RIGHT_LUNG)) * 0.00004
-                + (d(STOMACH) + d(BOWEL) + d(BLADDER)) * 0.000023,
+                + (d(STOMACH) + d(BOWEL) + d(BLADDER)) * 0.000023 + d(WOMB) * 0.00008,
             _ => d(SKIN) * 0.00029 + d(MUSCLE) * 0.000065,
         }
     }
@@ -155,8 +233,8 @@ impl Human {
         let mut vessels = Vec::new();
         for (&id, &loss) in &self.wounds {
             let (part, p) = ((id >> 24) as usize, Self::site(id));
-            match sections()[part].at(p) {
-                SKIN => self.fluid.open(part as i32, p, skin_normal(part, p), loss),
+            match self.plan().at(part, p) {
+                SKIN => self.fluid.open(part as i32, p, self.plan().skin(part, p).map_or(-Z, |s| s.2), loss),
                 VESSEL | VEIN => vessels.push((part as i32, p, loss * 7.)),
                 HEART.. => vessels.push((part as i32, p, loss * 0.24)),
                 _ => {}
@@ -171,7 +249,8 @@ impl Human {
             let cells = circulation().cells.len() as f32;
             self.fluid.init(circulation(), self.blood, self.internal);
             let strength = self.pump();
-            self.circuit.pump(&mut self.fluid, dt, strength, self.effort, &self.lost);
+            let bore = &self.plan().bore;
+            self.circuit.pump(&mut self.fluid, dt, strength, self.effort, &self.lost, bore);
             // Only an open wound can bleed.
             for part in if self.wounds.is_empty() { 0..0 } else { 0..PARTS } {
                 if self.lost[part].iter().all(|&l| l == 0.) { continue; }
@@ -197,8 +276,17 @@ impl Human {
         let (left, right) = (self.leg(0), self.leg(1));
         if left == 0. && right == 0. { return "Legs unresponsive"; }
         if min(left, right) < 0.9 { return if left < right { "Left leg weak" } else { "Right leg weak" }; }
-        let (bow, draw) = (self.grip(0), self.grip(1));
-        if min(bow, draw) < 0.9 { return if bow < draw { "Bow hand weak" } else { "Draw hand weak" }; }
+        let arms = [self.grip(0), self.grip(1)];
+        if min(arms[0], arms[1]) < 0.9 {
+            let i = (arms[1] < arms[0]) as usize;
+            let (hand, pull, push) = (self.clasp(i), self.strength(i, Act::Pull), self.strength(i, Act::Push));
+            return match () {
+                _ if hand < min(pull, push) => ["Left hand weak", "Right hand weak"][i],
+                _ if pull < 0.9 && pull < push => ["Left arm cannot pull well", "Right arm cannot pull well"][i],
+                _ if push < 0.9 => ["Left arm cannot push well", "Right arm cannot push well"][i],
+                _ => ["Left arm weak", "Right arm weak"][i],
+            };
+        }
         if self.pump() < 0.97 { return "Weak pulse"; }
         if self.lungs() < 0.97 { return "Short of breath"; }
         if self.leak(true) > 0.0003 { return "Internal bleeding"; }
@@ -206,7 +294,7 @@ impl Human {
     }
     pub fn mark(&self) -> V3 {
         let t = &TARGETS[self.target as usize];
-        self.pose[t.part].point(t.at)
+        self.pose[t.part].point(self.plan().aim[self.target as usize])
     }
     pub fn camera(&self) -> Eye {
         let mut e = self.view;
@@ -324,9 +412,9 @@ impl Human {
         if drop.age > 0.84 { return false; }
         let i = drop.part as usize;
         let p = shaping::inverse_point(&self.pose[i], *next);
-        let Some((local, f)) = envelope(&sections()[i], p) else { return false };
+        let Some((local, f, normal)) = self.plan().skin(i, p) else { return false };
         if f < 0.1 || distance_squared(p, local) > sq(0.019) { return false; }
-        let normal = self.pose[i].direction(skin_normal(i, local));
+        let normal = self.pose[i].direction(normal);
         let at = self.pose[i].point(local);
         let motion = (at - self.previous[i].point(local)) / dt;
         let relative = drop.v - motion;
@@ -341,12 +429,13 @@ impl Human {
     pub fn contact(&self, next: &mut V3, drop: &mut BloodDrop, dt: f32) {
         if drop.film && self.runoff(next, drop, dt) { return; }
         drop.film = false;
-        for (i, shape) in sections().iter().enumerate() {
+        let plan = self.plan();
+        for i in 0..PARTS {
             let p = shaping::inverse_point(&self.pose[i], *next);
-            if vabs(p).gt(shape.bounds + 0.006).any() { continue; }
-            let Some((local, f)) = envelope(shape, p) else { continue };
+            if vabs(p).gt(plan.bounds[i] + 0.006).any() { continue; }
+            let Some((local, f, normal)) = plan.skin(i, p) else { continue };
             if f >= 1.05 || f < 0.00001 { continue; }
-            let normal = self.pose[i].direction(skin_normal(i, local));
+            let normal = self.pose[i].direction(normal);
             let surface = self.pose[i].point(local);
             let shift = surface - self.previous[i].point(local);
             let motion = shift / max(dt, length(shift) * 0.33);
@@ -365,10 +454,12 @@ impl Human {
         let mut pass = Passage::default();
         let mut spans = Vec::with_capacity(PARTS);
         let (mut begin, mut finish, mut reach) = (1f32, 0f32, 0f32);
-        for (p, section) in sections().iter().enumerate() {
+        let plan = self.plan();
+        let mut worst = [-1; PARTS];
+        for p in 0..PARTS {
             let a = shaping::inverse_point(&self.previous[p], start);
             let d = (shaping::inverse_point(&self.pose[p], end) - a) * fraction;
-            let bounds = section.bounds + (edge + Self::PITCH);
+            let bounds = plan.bounds[p] + (edge + Self::PITCH);
             if vmin(a, a + d).gt(bounds).any() || vmax(a, a + d).lt(-bounds).any() { continue; }
             let (mut first, mut last) = (0f32, 1f32);
             for ((a, d), b) in a.array().into_iter().zip(d.array()).zip(bounds.array()) {
@@ -393,13 +484,20 @@ impl Human {
                 for span in &mut spans {
                     if t < span.first || t > span.last { continue; }
                     let at = span.a + t * span.d;
-                    let id = Self::address(span.part, at + side * span.across);
+                    let here = Self::address(span.part, at + side * span.across);
                     let seen = &mut span.seen[ray];
-                    if seen.0 == id { if seen.1 == Seen::Severed { break; } else { continue; } }
+                    if seen.0 == here { if seen.1 == Seen::Severed { break; } else { continue; } }
+                    // Around a joint two sections hold the same tissue. Its
+                    // owner keeps the wound, so nothing is cut twice.
+                    let (mut id, mut tissue) = (here, plan.at(span.part, Self::site(here)));
+                    if tissue == AIR && let Some((owner, there, _)) = plan.joined(span.part, Self::site(here)) && owner != span.part {
+                        id = Self::address(owner, there);
+                        tissue = plan.at(owner, Self::site(id));
+                    }
+                    if tissue == AIR { *seen = (here, Seen::Air); continue; }
                     let paid = self.wounds.get(&id).copied().unwrap_or(0.);
-                    if paid >= 1. { *seen = (id, Seen::Severed); break; }
-                    let tissue = sections()[span.part].at(Self::site(id));
-                    if tissue == AIR { *seen = (id, Seen::Air); continue; }
+                    if paid >= 1. { *seen = (here, Seen::Severed); break; }
+                    let owner = (id >> 24) as usize;
                     if pass.initial == 0. {
                         pass.initial = enter(t);
                         pass.energy = pass.initial;
@@ -408,20 +506,29 @@ impl Human {
                     let rank = match tissue { VEIN | NERVE | TENDON | VESSEL => 4, SPINAL.. => 5, BONE => 3, MUSCLE => 2, _ => 1 };
                     if rank > self.priority {
                         self.priority = rank;
-                        self.last_part = span.part as i32;
+                        self.last_part = owner as i32;
                         self.last_tissue = tissue as i32;
+                        self.last_name = plan.name(plan.what(owner, Self::site(id)));
                     }
                     let work = MATERIALS[tissue].work;
                     let cost = work * (1. - paid);
                     let used = min(cost, pass.energy);
-                    pass.spent[span.part] += used;
-                    pass.center[span.part] += used * at;
-                    if tissue == SKIN { self.circuit.channels[Circulation::node(span.part, Circulation::CAPILLARY)].leak += 1.35 * used / work; }
+                    // Whoever owns the tissue takes the push, and holds what
+                    // stops in it.
+                    pass.spent[owner] += used;
+                    pass.center[owner] += used * if owner == span.part { at } else { Self::site(id) };
+                    if rank > worst[owner] { worst[owner] = rank; pass.tissue[owner] = tissue; }
+                    if tissue == SKIN { self.circuit.channels[Circulation::node(owner, Circulation::CAPILLARY)].leak += 1.35 * used / work; }
                     if cost >= pass.energy {
                         self.damage(id, tissue, min(1., paid + pass.energy / work));
-                        return Passage { energy: 0., part: span.part as i32, anchor: at, ..pass };
+                        let (mut part, mut anchor) = (span.part, at);
+                        if owner != part {
+                            let q = shaping::inverse_point(&self.pose[owner], self.pose[part].point(at));
+                            if !vabs(q).gt(plan.bounds[owner]).any() { (part, anchor) = (owner, q); }
+                        }
+                        return Passage { energy: 0., part: part as i32, anchor, ..pass };
                     }
-                    *seen = (id, Seen::Severed);
+                    *seen = (here, Seen::Severed);
                     self.damage(id, tissue, 1.);
                     pass.energy -= cost;
                     break;

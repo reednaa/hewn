@@ -6,7 +6,9 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
-pub const VERSION: i32 = 25;
+pub const VERSION: i32 = 26;
+/// The last version whose people had a rounded body without named parts.
+const ROUNDED: i32 = 25;
 /// The last version without a generator revision. Its worlds are all faceted.
 const UNREVISED: i32 = 23;
 /// The last version with two bits for the species of wood.
@@ -115,6 +117,7 @@ pub struct Archive<'a> {
 impl<'a> Archive<'a> {
     fn old_layout(&self)->bool {self.import.is_some_and(|v|v<22)}
     fn unrevised(&self) -> bool { self.import.is_some_and(|v| v <= UNREVISED) }
+    fn rounded(&self) -> bool { self.import.is_some_and(|v| v <= ROUNDED) }
     fn old_fracture(&self)->bool {self.import==Some(18)}
     fn old_flag(&mut self)->Res{
         let mut legacy=false;
@@ -213,6 +216,8 @@ impl<'a> Archive<'a> {
             fields!(self;v.stride,v.step_distance,v.crouch,v.height,v.speed,v.brush_distance,v.airborne,v.right_foot,v.swimming,v.velocity);
             check(length(v.velocity)<200. && v.height.abs()<500. && v.speed.abs()<200.)?;
             w.as_player(i,|w,_|->Res{
+                // Older saves do not say which body someone has.
+                if self.reading { w.body.build = w.build_of(w.party.active); }
                 self.human(&mut w.body)?;
                 check(!w.body.practice)?;
                 self.physiology(w)?;
@@ -810,17 +815,27 @@ impl<'a> Archive<'a> {
         check(within(&[body.blood, body.internal, body.breath, body.reach, body.crouch, body.moving, body.effort], 1.))?;
         for frame in &mut body.pose { fields!(self; *frame); }
         if self.reading { body.previous = body.pose; }
+        let (rounded, own) = (self.rounded(), body.build);
+        if !rounded {
+            let mut build = body.build as u8;
+            fields!(self; build);
+            check(build < 2)?;
+            body.build = crate::skin::Build::from_index(build as usize);
+        }
         let wounds = std::mem::take(&mut body.wounds);
         self.wounds(&wounds, 4000000, |id, loss| {
             let part = (id >> 24) as usize;
             check(part < PARTS)?;
-            let tissue = anatomy::sections()[part].at(Human::site(id));
+            let tissue = if rounded { anatomy::rounded()[part].at(Human::site(id)) } else { body.plan().at(part, Human::site(id)) };
             check(tissue != AIR)?;
-            body.damage(id, tissue, loss);
+            if rounded { body.wounds.insert(id, loss); } else { body.damage(id, tissue, loss); }
             Ok(())
         })?;
         if !self.reading { body.wounds = wounds; }
-        if self.old_layout(){return Ok(())}
+        if self.old_layout(){
+            body.become_build(own, |part, p| (anatomy::rounded()[part].at(p), ""));
+            return Ok(())
+        }
         let c=&mut body.care;
         fields!(self; c.stable,c.healing,c.refill);
         check(positive(&[c.stable,c.healing,c.refill]))?;
@@ -834,6 +849,7 @@ impl<'a> Archive<'a> {
             d.item=item.unwrap();
             check(matches!(d.item.form,Form::Bandage|Form::Splint))
         })?;
+        if rounded { body.become_build(own, |part, p| (anatomy::rounded()[part].at(p), "")); }
         Ok(())
     }
     fn shaft(&mut self, sh: &mut Shaft, body: &anatomy::Human, arm: &Forearm, party:&crate::party::Party) -> Res {
@@ -855,8 +871,15 @@ impl<'a> Archive<'a> {
                 };
                 fields!(self; sh.part, sh.anchor, sh.axis);
                 check((0..anatomy::PARTS as i32).contains(&sh.part) && !body.wounds.is_empty())?;
-                check(!vabs(sh.anchor).gt(anatomy::sections()[sh.part as usize].bounds + V3::splat(0.008)).any())?;
-                &body.pose[sh.part as usize]
+                check(!vabs(sh.anchor).gt(vmax(body.plan().bounds[sh.part as usize], if self.rounded() { anatomy::rounded()[sh.part as usize].bounds } else { V3::ZERO }) + V3::splat(0.008)).any())?;
+                let frame = &body.pose[sh.part as usize];
+                if self.reading && self.rounded() {
+                    // Older sections were rounder. Keep the shaft in this one.
+                    let b = body.plan().bounds[sh.part as usize];
+                    let inside = vmax(-b, vmin(b, sh.anchor));
+                    if inside != sh.anchor { sh.anchor = inside; sh.point = frame.point(inside); }
+                }
+                frame
             }
             Impact::Arm => {
                 fields!(self; sh.anchor, sh.axis);
@@ -1170,7 +1193,9 @@ impl<'a> Archive<'a> {
         if self.old_layout(){w.body.active=self.src[self.cursor..].starts_with(&BODY.to_le_bytes());}else{fields!(self; w.body.active);}
         if w.body.active {
             check(!w.arm.active)?;
+            if self.reading { w.body.build = w.chosen; }
             self.human(&mut w.body)?;
+            if self.reading { w.chosen = w.body.build; }
         }
         if w.body.active || w.arm.active { self.physiology(w)?; }
         if !self.old_layout(){self.guests(w)?;}
@@ -1215,14 +1240,14 @@ pub fn resume(fresh: &mut World, eye: &mut Eye, time: &mut f32, bytes: &[u8]) ->
     let (body, sum) = bytes.split_last_chunk().unwrap();
     check(u32::from_le_bytes(*sum) == checksum(body))?;
     let mut reader = Archive::reader(body);
-    reader.import = vintage(bytes).map(|v| v.0).filter(|v| matches!(v, 22..=24));
+    reader.import = vintage(bytes).map(|v| v.0).filter(|v| matches!(v, 22..=25));
     reader.scene(fresh, eye, time)
 }
 /// One-way import into a fresh staged world. Never change an older file
 /// in place or infer missing mineral geometry from arbitrary cell addresses.
 pub fn import_survival(w:&mut World, eye:&mut Eye,time:&mut f32,bytes:&[u8])->Res {
     let Some((v,_))=vintage(bytes) else{return check(false)};
-    if matches!(v,VERSION|22..=24){return resume(w,eye,time,bytes)}
+    if matches!(v,VERSION|22..=25){return resume(w,eye,time,bytes)}
     if !matches!(v,18|19){return Err(Error::new(format!("No survival importer for version {v}")))}
     check(bytes.len()<=MAX_SIZE)?;
     let (body,sum)=bytes.split_last_chunk().unwrap();

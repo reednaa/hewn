@@ -28,13 +28,6 @@ vertex Shell humanBounds(uint vid [[vertex_id]],uint id [[instance_id]],
     point*=dims;
     return {project(p.origin.xyz+basis*(point*p.extent.w),u),point,id};
 }
-vertex float4 humanShadow(uint vid [[vertex_id]],uint id [[instance_id]],
-                          device const packed_float3* v [[buffer(0)]],constant U& u [[buffer(1)]],
-                          device const HumanPose* poses [[buffer(3)]]){
-    HumanPose p=poses[id];
-    float3 world=p.origin.xyz+float3x3(p.x.xyz,p.y.xyz,p.z.xyz)*float3(v[vid]);
-    return float4(nearPos(world,u),1);
-}
 float3 humanNormal(uint tag){
     float2 q=float2(tag%15,tag/15)/7.-1.;
     float3 n=float3(q,1.-abs(q.x)-abs(q.y));

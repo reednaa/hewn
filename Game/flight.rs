@@ -165,7 +165,8 @@ impl Thrown {
             if v.y < w.ground(v.x, v.z) || !Actions::clear(w, hand, v) { return None; }
         }
         body.object = w.survival.inv.take_id(chosen.id)?;
-        let speed = min(14.5, (74. / (body.skin.kg + 0.25)).sqrt());
+        let arm = if w.body.active { w.body.grip(1) } else { 1. };
+        let speed = min(14.5, (74. / (body.skin.kg + 0.25)).sqrt()) * arm;
         body.velocity = unit(aim + eye.top() * 0.073 - eye.right() * 0.053) * speed;
         body.omega = eye.right() * min(9., speed * 0.49) + aim * 1.22;
         Some(body)

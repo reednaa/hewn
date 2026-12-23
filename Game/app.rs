@@ -417,8 +417,11 @@ impl Play {
             match code {
                 key::Q => body.inspect = !body.inspect,
                 key::M => {
+                    // Muscles first, then what lies beneath, then skin again.
                     let same = body.inspect && body.inside && body.vascular == shift;
-                    (body.inside, body.vascular, body.inspect) = (!same, shift && !same, true);
+                    let deeper = same && !shift && body.peel == 0;
+                    body.peel = deeper as u8;
+                    (body.inside, body.vascular, body.inspect) = (!same || deeper, shift && !same, true);
                 }
                 key::R if practice && shift => return Some(After::Restart),
                 key::R if practice => {

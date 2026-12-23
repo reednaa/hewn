@@ -38,7 +38,7 @@ steps to leave a trail. Compare the two loss counters with a fresh lung shot.
 | **J / K** | Cycle 33 points on the body, including a forearm vein. The gold ring and the cross-section follow the chosen point. Left and right refer to the player. |
 | **R** | Launch one of your arrows from the indicated side. The shot is aimed when fired. Moving can make it miss. |
 | **Esc**, then **Shift+click** | Shoot through the point you click from the current viewing angle. Try a gap between an arm and the ribs. Click without Shift to capture the mouse again. |
-| **M** | Show the skeleton, organs and major vessels. Press again to return to the skin. |
+| **M** | Take off the skin to show the muscles. Press again for bones, organs, vessels and nerves, and once more to return to the skin. |
 | **Shift+M** | Show circulation through the arteries, tissue beds and veins. Press again to return to the skin. The simulation keeps running as you switch views. |
 | **Q** | Switch between orbiting the body and first-person play. With the mouse captured, move it horizontally in inspection to rotate. Scroll to zoom toward the selected site. |
 | **E** | Recover a lodged arrow in inspection. Tissue damage remains. |
@@ -56,22 +56,39 @@ Try an eye shot in first person to see the loss of peripheral vision on that sid
 ![An arrow lodged in the left knee reduces stride while both hands retain their grip](Images/Body/Knee.png)
 
 **The skin.** Players and guests wear one of two bodies modelled in Blender.
-Choose **View → Body → Man** or **Woman**. Each guest keeps one of the two. The skin
-([`Game/skin.rs`](../Game/skin.rs)) bends with the sections described below, but
-hits are still worked out on those rounder sections, so an arrow can
-stop slightly above or below the skin you see. Its wound is painted on the
-nearest skin. Everyone is nude until there are clothes to make. The pictures on this
-page still show the earlier painted outfit. Edit the bodies as described in
-[`Art/Body`](../Art/Body/README.md).
+Choose **View → Body → Man** or **Woman**. Each guest keeps one of the two.
+Everyone is nude until there are clothes to make. The pictures on this
+page still show the earlier painted outfit and the older insides. Edit the
+bodies as described in [`Art/Body`](../Art/Body/README.md).
 
-[Anatomy](../Game/anatomy.rs) defines 17 moving regions with tapered
-cross-sections. The simulation samples skin, fat, muscle, tendons, nerves,
-vessels, bones, both eyes, the brain and cord, airway, lungs, heart, abdominal
-organs and bladder. [Human](../Game/human.rs) tracks 2 mm material sites and
-damaged fibres in local space. The [renderer](../Game/human_art.rs) uses
-those same frames. Motion, cover, mass and remaining energy decide the outcome.
-The selected target supplies a launch direction. The dark marks in the slice
-show damage near that plane. Wounds elsewhere stay with their original region.
+**What lies beneath it.** Each body is a solid of 2 mm cells
+([`Game/body_plan.rs`](../Game/body_plan.rs)). Every cell belongs to one of about
+1,700 named bones, muscles, tendons, vessels, nerves and organs, fitted to that
+body from a medical atlas. The skin you see, what an arrow meets and what
+**M** shows are the same body. [The credits](../CREDITS.md) list which parts are
+our own approximations. Vessels and nerves thinner than a cell are missing.
+
+**What a wound costs.** [Human](../Game/human.rs) counts how much of each
+structure is cut through, and each motion asks for its own muscles, tendons,
+nerves and bones:
+
+| Cut | What it costs |
+| --- | --- |
+| Biceps | Pulling the string, lifting and dragging. The arm still pushes. |
+| Triceps | Holding the bow away. The arm still pulls. |
+| Radial nerve | Straightening the elbow and opening the hand |
+| Median or ulnar nerve | Half of the grasp each |
+| Shin bone or Achilles tendon | Pushing off, so pace, stride and jumps |
+| Sciatic nerve | The knee's bend and the whole foot |
+| Carotid artery or jugular vein | Fast loss of blood |
+
+Swinging, throwing, digging, dragging timber, crafting, building, bandaging,
+swimming and shooting all ask the same body. Someone who can hold nothing in
+either hand drops what they drag and cannot pick anything up.
+
+The body still moves as 17 sections that share the tissue around each joint, so
+muscles do not bulge or slide. Older saves keep their wounds: each one moves to
+the nearest tissue of the same kind.
 
 ### Following one shot
 
@@ -84,7 +101,7 @@ restricts onward flow. The game uses a five-litre scale for the readout.
 Red indicates arterial flow and violet indicates venous return. The bands
 move with the volume transported. **Shift+M** shows rates for both sides.
 
-[The renderer](../Game/human_voxels.rs) samples the body and vessels at 2 mm.
+[The renderer](../Game/human_voxels.rs) draws the body's own 2 mm cells.
 The packet count determines fluid volume independently of the render grid.
 [Metal](../Shaders/Human.metal) skips empty blocks and stops at the first visible
 cell. People with matching body sections share those blocks. Movement updates

@@ -447,4 +447,5 @@ def main(root, fit_path, out):
     np.savez_compressed(out, arm=ours.arm, hinge=ours.hinge, side=ours.side, **{f"digit:{d}": j for d, j in ours.digits.items()}, kind=volume, owner=holder, low=lo, cell=CELL, names=np.array(names), classes=np.array(CLASSES), controls=src, targets=dst, keys=np.array(both))
 
 
-main(*sys.argv[sys.argv.index("--") + 1 :])
+if __name__ == "__main__":
+    main(*sys.argv[sys.argv.index("--") + 1 :])

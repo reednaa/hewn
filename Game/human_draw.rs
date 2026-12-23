@@ -14,8 +14,6 @@ const _: () = assert!(size_of::<Instance>() == 128);
 #[derive(Default)]
 pub struct Batch {
     pub volume: Option<Buffer>,
-    pub shadow: Option<Buffer>,
-    pub vertices: i32,
     pub occupied: i32,
     pub last: u32,
     pub lower: V3,
@@ -31,7 +29,7 @@ pub struct Coat { tint: Buffer, last: u32 }
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Wearer { bones: [Bone; BONES], pale: V4 }
-pub struct Worn { model: usize, coat: Buffer, wearer: Wearer, crown: bool }
+pub struct Worn { model: usize, coat: Buffer, wearer: Wearer, crown: bool, hidden: bool }
 /// Beyond this distance the coarse skin looks the same.
 const NEAR: f32 = 7.;
 /// Rigid motion only changes a 128-byte record. Parts with the same
@@ -46,7 +44,6 @@ pub struct HumanDraw {
     pub bytes: usize,
     pub surface: Option<Pipeline>,
     pub ms_surface: Option<Pipeline>,
-    pub depth: Option<Pipeline>,
     pub skin: Option<Pipeline>,
     pub ms_skin: Option<Pipeline>,
     pub skin_depth: Option<Pipeline>,
@@ -59,29 +56,53 @@ pub struct HumanDraw {
 }
 
 impl HumanDraw {
-    pub fn add(&mut self, device: &DeviceRef, body: &Human, part: usize, layer: Layer) -> Res {
-        let f = &body.pose[part];
-        let key = &mut self.key;
+    /// What sets the look of one section inside.
+    fn look(key: &mut Vec<u32>, body: &Human, part: usize, layer: Layer) {
         key.clear();
-        key.extend([part as u32, layer as u32]);
-        if layer == Layer::Anatomy { key.extend(body.lost[part].iter().map(|&amount| (amount as f32).to_bits())); }
-        if !self.batches.contains_key(&key[..]) {
-            let mut model = HumanVoxels::default();
-            let mut source = Mesh::default();
-            model.bake(body, part, layer, &mut source);
-            let volume = Buffer::with(device, &model.data).ok_or_else(|| Error::new("Player voxel buffer allocation failed"))?;
-            let mut batch = Batch { volume: Some(volume), occupied: model.occupied, lower: model.lower, size: model.size, ..Batch::default() };
-            if !source.v.is_empty() {
-                batch.vertices = source.v.len() as i32;
-                let shadow = FrameUpload::buffer(device, source.v.len() * 3 * size_of::<f32>())?;
-                // SAFETY: fresh storage, not referenced by any command.
-                let out = unsafe { shadow.slice_mut::<[f32; 3]>(source.v.len()) };
-                for (o, v) in out.iter_mut().zip(&source.v) { *o = (v.pos() - model.lower).array(); }
-                batch.shadow = Some(shadow);
-            }
-            self.batches.insert(key.clone(), batch);
+        key.extend([part as u32, layer as u32, body.build as u32]);
+        // A section also shows what its neighbours carry around the joint.
+        for i in (0..anatomy::PARTS).filter(|&i| i == part || crate::body_plan::PARENT[i] == part || crate::body_plan::PARENT[part] == i) {
+let mut mark = 0xcbf2_9ce4_8422_2325u64;
+            for (&id, _) in body.wounds.range((i as i32) << 24..(i as i32 + 1) << 24).filter(|w| *w.1 >= 1.) { mark = (mark ^ id as u64).wrapping_mul(0x100_0000_01b3); }
+            key.extend([mark as u32, (mark >> 32) as u32]);
         }
-        let batch = self.batches.get_mut(&key[..]).unwrap();
+    }
+    /// Build the sections of a view that are not there yet, side by side, so
+    /// that opening the view does not hold up the frame for long.
+    fn build(&mut self, device: &DeviceRef, body: &Human, layer: Layer, parts: &[usize]) -> Res {
+        let mut missing = Vec::new();
+        for &part in parts {
+            Self::look(&mut self.key, body, part, layer);
+            if !self.batches.contains_key(&self.key[..]) { missing.push((part, self.key.clone())); }
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            let mut done = Vec::new();
+            while let Some(&(part, _)) = missing.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                let mut model = HumanVoxels::default();
+                model.bake(body, part, layer);
+                done.push((part, model));
+            }
+            done
+        };
+        let built: Vec<_> = if missing.len() < 2 { work() } else {
+            std::thread::scope(|s| {
+                let threads: Vec<_> = (0..min(missing.len() as i32, 8)).map(|_| s.spawn(work)).collect();
+                threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+            })
+        };
+        for (part, model) in built {
+            let volume = Buffer::with(device, &model.data).ok_or_else(|| Error::new("Player voxel buffer allocation failed"))?;
+            let batch = Batch { volume: Some(volume), occupied: model.occupied, lower: model.lower, size: model.size, last: self.frame, ..Batch::default() };
+            let key = missing.iter().find(|m| m.0 == part).unwrap().1.clone();
+            self.batches.insert(key, batch);
+        }
+        Ok(())
+    }
+    pub fn add(&mut self, device: &DeviceRef, body: &Human, part: usize, layer: Layer, f: &crate::shaping::shaping::Frame) -> Res {
+        Self::look(&mut self.key, body, part, layer);
+        if !self.batches.contains_key(&self.key[..]) { self.build(device, body, layer, &[part])?; Self::look(&mut self.key, body, part, layer); }
+        let batch = self.batches.get_mut(&self.key[..]).unwrap();
         batch.last = self.frame;
         let vec = |p: V3, a: f32| v4(p.x, p.y, p.z, a);
         let c = &body.circuit.channels;
@@ -131,7 +152,7 @@ impl HumanDraw {
         let pose = skin.pose(person);
         // Linear light, as the shader unpacks colours.
         let wearer = Wearer { bones: std::array::from_fn(|i| Bone::new(&pose[i])), pale: v4(0.60, 0.49, 0.40, Skin::pallor(person)) };
-        self.worn.push(Worn { model: first + level, coat, wearer, crown });
+        self.worn.push(Worn { model: first + level, coat, wearer, crown, hidden: false });
         self.count += 1;
         Ok(())
     }
@@ -142,14 +163,19 @@ impl HumanDraw {
             // The player looks out of their own head, so they do not see it.
             return self.wear(device, person, !player || person.inspect, from);
         }
-        let layer = if person.vascular { Layer::BloodView } else { Layer::Anatomy };
-        for i in 0..anatomy::PARTS {
+        // The whole skin still casts the shadow and shows in water.
+        self.wear(device, person, true, from)?;
+        self.worn.last_mut().unwrap().hidden = true;
+        let layer = if person.vascular { Layer::BloodView } else if person.peel == 0 { Layer::Muscles } else { Layer::Deep };
+        let motion = person.build.skin().carried(person);
+        let seen: Vec<usize> = (0..anatomy::PARTS).filter(|&i| {
             let f = &person.pose[i];
-            let half = anatomy::sections()[i].bounds + 0.055;
+            let half = person.plan().bounds[i] + 0.055;
             let radius = vabs(f.x) * half.x + vabs(f.y) * half.y + vabs(f.z) * half.z;
-            if view.is_some_and(|v| !v.sees(&Bounds { lo: f.origin - radius, hi: f.origin + radius })) { continue; }
-            self.add(device, person, i, layer)?;
-        }
+            view.is_none_or(|v| v.sees(&Bounds { lo: f.origin - radius, hi: f.origin + radius }))
+        }).collect();
+        self.build(device, person, layer, &seen)?;
+        for i in seen { self.add(device, person, i, layer, &motion[i])?; }
         Ok(())
     }
     pub fn prepare(&mut self, device: &DeviceRef, world: &World, upload: &mut FrameUpload, from: V3, view: Option<&Frustum>) -> Res {
@@ -183,7 +209,7 @@ impl HumanDraw {
         let mut first = 0;
         for b in self.batches.values_mut().filter(|b| !b.instances.is_empty()) {
             self.calls += 1;
-            self.bytes += b.volume.as_ref().map_or(0, |v| v.size()) + b.shadow.as_ref().map_or(0, |v| v.size());
+            self.bytes += b.volume.as_ref().map_or(0, |v| v.size());
             b.offset = first * size_of::<Instance>();
             // SAFETY: the slot's previous readers have completed.
             unsafe { poses.write(first, &b.instances); }
@@ -198,6 +224,7 @@ impl HumanDraw {
             let state = if shadow { &self.skin_depth } else if ms { &self.ms_skin } else { &self.skin };
             e.setRenderPipelineState(state.as_ref().expect("skin pipeline"));
             for (i, w) in self.worn.iter().enumerate() {
+                if w.hidden && !shadow && !mirror { continue; }
                 let m = &self.models[w.model];
                 e.vertex_buffer(Some(&m.points), 0, 0);
                 e.vertex_buffer(self.wearers.as_ref(), i * size_of::<Wearer>(), 3);
@@ -206,18 +233,15 @@ impl HumanDraw {
                 e.indexed_triangles(&m.index, 0, m.region[if w.crown || shadow || mirror { REGIONS } else { CROWN }]);
             }
         }
-        if self.batches.values().all(|b| b.instances.is_empty()) { return; }
-        let state = if shadow { &self.depth } else if ms { &self.ms_surface } else { &self.surface };
+        if shadow || mirror || self.batches.values().all(|b| b.instances.is_empty()) { return; }
+        let state = if ms { &self.ms_surface } else { &self.surface };
         e.setRenderPipelineState(state.as_ref().expect("player pipeline"));
         for b in self.batches.values() {
-            if b.instances.is_empty() || (shadow && b.vertices == 0) { continue; }
+            if b.instances.is_empty() { continue; }
             e.vertex_buffer(self.poses.as_ref(), b.offset, 3);
-            if shadow { e.vertex_buffer(b.shadow.as_ref(), 0, 0); }
-            else {
-                e.fragment_buffer(self.poses.as_ref(), b.offset, 3);
-                e.fragment_buffer(b.volume.as_ref(), 0, 0);
-            }
-            e.triangle_instances(0, if shadow { b.vertices as usize } else { 18 }, b.instances.len());
+            e.fragment_buffer(self.poses.as_ref(), b.offset, 3);
+            e.fragment_buffer(b.volume.as_ref(), 0, 0);
+            e.triangle_instances(0, 18, b.instances.len());
         }
     }
 }

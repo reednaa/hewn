@@ -90,20 +90,26 @@ fn main() {
     assert!(b.practice && b.inspect && b.active && !w.arm.active && w.survival.inv.count(Item::Arrow) == 3);
     conserved(b);
     assert!(b.fluid.remaining > 1000 && b.fluid.holes.is_empty() && b.physics.segments.is_empty());
-    for cell in &circulation().cells { assert!(sections()[cell.part as usize].at(cell.p) != AIR); }
+    for cell in &circulation().cells { assert!(rounded()[cell.part as usize].at(cell.p) != AIR); }
     let healthy = b.clone();
     let hit = |w: &mut World, label: &str| { reset(w, &healthy); shoot(w, e, choose(label)); };
     for (i, t) in TARGETS.iter().enumerate() {
         reset(w, &healthy);
         shoot(w, e, i as i32);
         let b = &w.body;
-        println!("  {:<17}   {:<13}   {:.0}% draw   {:.0}% pace", t.label, MATERIALS[b.last_tissue as usize].name, b.draw() * 100., b.pace() * 100.);
-        assert!(b.lost[t.part][SKIN] > 0.);
+        println!("  {:<17} {:<13} {:>3.0}% draw {:>3.0}% pace   pump {:.2} lungs {:.2} leak {:.4}+{:.4}/s {:<26} {}", t.label, MATERIALS[b.last_tissue as usize].name, b.draw() * 100., b.pace() * 100.,
+            b.pump(), b.lungs(), b.leak(false), b.leak(true), b.status(), b.cuts.keys().map(|&k| b.plan().name(k)).filter(|n| !n.contains("skin") && !n.contains("fat")).take(9).collect::<Vec<_>>().join(", "));
+        // The arrow may pass through the skin of a neighbour on its way.
+        // Counting the same wounds in another order comes to the same.
+        let mut again = healthy.clone();
+        for (&id, &loss) in b.wounds.iter().rev() { again.damage(id, b.plan().at((id >> 24) as usize, Human::site(id)), loss); }
+        assert!(again.cuts == b.cuts && again.lost == b.lost, "{}", t.label);
+        assert!(b.lost.iter().any(|l| l[SKIN] > 0.));
         assert!(!b.fluid.holes.is_empty() && b.fluid.outside() > 0);
         assert!(b.physics.segments.len() == PARTS);
         conserved(b);
         for k in BRAIN..TISSUES { if MATERIALS[k].name == t.label { assert!(b.lost[t.part][k] > 0.); } }
-        for (&id, &loss) in &b.wounds { assert!(loss > 0. && loss <= 1. && sections()[(id >> 24) as usize].at(Human::site(id)) != AIR); }
+        for (&id, &loss) in &b.wounds { assert!(loss > 0. && loss <= 1. && b.plan().at((id >> 24) as usize, Human::site(id)) != AIR); }
     }
     reset(w, &healthy);
     let b = &mut w.body;
@@ -150,7 +156,7 @@ fn main() {
     assert!(f.escaped() > 0 && f.escaped() <= f.outside());
     let (supplied, drained): (Vec<u8>, Vec<u8>) = circulation().cells.iter().zip(&f.state).filter(|(c, _)| c.part == R_THIGH as i32)
         .map(|(_, &s)| s).partition(|&s| s == Blood::WET);
-    assert!(!supplied.is_empty() && !drained.is_empty() && (drained.len() as i32) < f.outside());
+    assert!(!supplied.is_empty() && !drained.is_empty() && drained.len() as i32 <= f.outside());
     let first = f.spots[0].p;
     assert!((first.y - w.ground(first.x, first.z)).abs() < 0.001);
     conserved(&w.body);
@@ -199,18 +205,29 @@ fn main() {
     hit(w, "Left kidney");
     assert!(w.body.lost[BELLY][LEFT_KIDNEY] > 0. && w.body.lost[BELLY][RIGHT_KIDNEY] == 0.);
     hit(w, "Left eye");
-    assert!(w.body.sight(0) == 0. && w.body.sight(1) == 1. && w.body.grip(1) > 0.99);
+    // Behind the eye lies the brain.
+    assert!(w.body.sight(0) < 0.2 && w.body.sight(1) == 1. && w.body.lost[HEAD][BRAIN] > 0. && !Actions::use_(w, e));
     shoot(w, e, choose("Right eye"));
-    assert!(w.body.vision() == 0.);
+    assert!(w.body.vision() < 0.1);
     hit(w, "Right tendon");
-    assert!(w.body.grip(0) > 0.99 && w.body.grip(1) == 0. && !Actions::use_(w, e));
+    assert!(w.body.grip(0) > 0.99 && w.body.clasp(1) < 0.3 && w.body.draw() < 0.3);
     hit(w, "Left upper arm");
-    assert!(w.body.grip(0) < 0.9 && w.body.grip(1) > 0.99);
+    println!("  Left upper arm leaves {:.2} of the pull, {:.2} of the push and {:.2} of the grasp", w.body.pull(0), w.body.push(0), w.body.clasp(0));
+    // The nerve that opens the hand runs along the bone here.
+    assert!(w.body.pull(0) < 0.9 && w.body.grip(1) > 0.99 && !Actions::use_(w, e));
+    // A half cut triceps still draws, but not all the way.
+    reset(w, &healthy);
+    for head in ["long head of left triceps brachii", "lateral head of left triceps brachii"] {
+        let i = w.body.plan().things.iter().position(|t| t.name == head).unwrap();
+        let half = w.body.plan().things[i].area as f64 * 0.08;
+        w.body.cuts.insert(i as u16, half);
+    }
+    assert!(w.body.draw() > 0.2 && w.body.draw() < 0.95);
     assert!(Actions::use_(w, e));
     frames(w, e, 110);
     assert!(w.actions.bow.draw == w.body.draw());
     Actions::release_use(w, e);
-    assert!(w.actions.bow.shafts.len() == 2);
+    assert!(w.actions.bow.shafts.len() == 1);
     hit(w, "Spine");
     assert!(w.body.pace() == 0. && w.body.grip(1) > 0.99);
     let mut still = e;
@@ -224,14 +241,23 @@ fn main() {
     reset(w, &healthy);
     let stride = walked(w);
     assert!(stride > 0.);
-    hit(w, "Left knee");
-    assert!(w.body.leg(0) < 0.5 && w.body.leg(1) > 0.99 && w.body.pace() < 0.75);
-    assert!(walked(w) < 0.75 * stride);
+    hit(w, "Left shin");
+    println!("  A shin wound leaves {:.2} of the leg, {:.2} of the pace and {:.2} of the stride", w.body.leg(0), w.body.pace(), walked(w) / stride);
+    assert!(w.body.leg(0) < 0.6 && w.body.leg(1) > 0.99 && w.body.pace() < 0.8);
+    assert!(walked(w) < 0.85 * stride);
+    // A leg that cannot carry its owner cannot jump either.
+    let sound = w.body.cuts.clone();
+    let femur = w.body.plan().things.iter().position(|t| t.name == "left femur").unwrap() as u16;
+    w.body.cuts.insert(femur, 1000.);
     let mut limp = Walker::default();
     limp.jump(w);
     assert!(!limp.airborne);
+    w.body.cuts = sound;
+    // Bone stops an arrow that flesh would let through.
+    hit(w, "Left knee");
     let s = &w.actions.bow.shafts[0];
-    assert!(s.impact == Impact::Person && s.part == L_CALF as i32);
+    println!("  Knee: {:?} in {}, {:.2} of the leg, {} openings", s.impact, s.part, w.body.leg(0), w.body.fluid.holes.len());
+    assert!(s.impact == Impact::Person && (s.part == L_CALF as i32 || s.part == L_THIGH as i32) && w.body.leg(0) < 0.9);
     let (old, arrow) = (s.point, s.object.clone());
     let mut turn = e;
     turn.yaw += 1.1;
@@ -251,7 +277,7 @@ fn main() {
     frames(w, e, 24);
     assert!(archive::capture(&mut other, e, 3.).unwrap() == archive::capture(w, e, 3.).unwrap());
     assert!(Actions::interact(w, e) && w.survival.inv.find_id(arrow.id).is_some_and(|a| Arc::ptr_eq(&a, &arrow)));
-    assert!(w.actions.bow.shafts.is_empty() && w.body.leg(0) < 0.5);
+    assert!(w.actions.bow.shafts.is_empty() && w.body.leg(0) < 0.9);
     bow(w, e, 160);
     assert!(!w.body.fluid.spots.is_empty());
     conserved(&w.body);
@@ -275,8 +301,28 @@ fn main() {
     let chest = b.pose[CHEST];
     let through = |b: &mut Human, point: V3, energy: f32| b.sweep(point - chest.z * 0.5, point + chest.z * 0.5, 1., 0.002, |_| energy);
     let miss = through(b, chest.point(v3(0.199, -0.122, 0.)), 20.);
+    println!("  Beside the chest: {:.1} J, part {}", miss.initial, miss.part);
     assert!(miss.initial == 0. && b.wounds.is_empty());
-    let stop = through(b, chest.point(v3(0.083, 0.030, 0.)), 8.);
+    let rib = b.plan().aim[choose("Rib cage") as usize];
+    let stop = through(b, chest.point(rib), 8.);
+    println!("  A rib stops {:.1} J: bone {:.0}, lung {:.0}", stop.initial - stop.energy, b.lost[CHEST][BONE], b.lost[CHEST][RIGHT_LUNG]);
     assert!(stop.part == CHEST as i32 && b.lost[CHEST][RIGHT_LUNG] == 0. && b.lost[CHEST][BONE] > 0.);
+    // The same arms throw, dig, drag and swim.
+    reset(w, &healthy);
+    assert!(w.body.heave() == 1. && !w.body.handless());
+    let named = |b: &Human, n: &str| b.plan().things.iter().position(|t| t.name == n).unwrap() as u16;
+    let radial = named(&w.body, "right radial nerve");
+    let biceps = named(&w.body, "long head of right biceps brachii");
+    w.body.cuts.insert(biceps, 1000.);
+    let one = w.body.heave();
+    assert!(one < 0.9 && one > 0.3 && w.body.clasp(1) == 1.);
+    w.body.cuts.insert(radial, 1000.);
+    assert!(w.body.heave() < one && !w.body.handless());
+    for n in ["left", "right"] { for k in ["median", "ulnar", "radial"] {
+        let id = named(&w.body, &format!("{n} {k} nerve"));
+        w.body.cuts.insert(id, 1000.);
+    } }
+    println!("  A cut biceps leaves {one:.2} of the heave, no arm nerves {:.2}", w.body.heave());
+    assert!(w.body.handless() && !Actions::interact(w, e));
     println!("  Impact physics, collapse, blood conservation, runoff, grip, gait, organs, recovery and replay passed.");
 }

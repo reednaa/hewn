@@ -189,6 +189,7 @@ impl Actions {
     }
     pub fn build(w: &mut World, e: Eye, remove: bool) -> bool {
         if !w.housing.active { return false; }
+        if w.body.handless() { return Self::refuse(w, "Neither hand can hold anything"); }
         let bench = !remove && w.housing.free_build && w.housing.candidate.member.as_ref().is_some_and(|a|a.form==Form::Bench);
         let ok = if remove { Housing::remove(w, e) } else { Housing::place(w, e) };
         w.actions.flash(w.housing.feedback.clone());
@@ -234,6 +235,7 @@ impl Actions {
         if held { id } else { -1 }
     }
     pub fn harvest(w: &mut World, id: i32, e: Eye) -> bool {
+        if w.body.handless() { return Self::refuse(w, "Neither hand can hold anything"); }
         let s = &mut w.survival;
         if !s.active(id) { return false; }
         let k = id as usize;
@@ -257,6 +259,7 @@ impl Actions {
         if w.actions.swing > 0. || w.actions.bow.drawing || Self::tool_engaged(w) || w.survival.inv.hauled().is_some() {
             return Self::refuse(w, "Free your hands first");
         }
+        if w.body.active && w.body.grip(1) < 0.1 { return Self::refuse(w, "Right arm cannot throw"); }
         let Some(thrown) = Thrown::launch(w, e, chosen) else { return Self::refuse(w, "Leave room for the whole object") };
         w.actions.airborne.moving.push(thrown);
         if w.actions.held == chosen.item { Self::equip(w, Item::Count); }
@@ -298,10 +301,14 @@ impl Actions {
             if w.bed.hit(e.p, e.forward(), 2.65).is_some_and(|p| w.housing.trace(e.p, p).is_some()) {
                 return Self::refuse(w, "Clear the floor before digging");
             }
+            let heave = if w.body.active { w.body.heave() } else { 1. };
+            if heave < 0.1 { return Self::refuse(w, "Arms too weak to dig"); }
             if !w.tool.start(&w.bed, e) {
                 let full = w.tool.load.volume() != 0;
                 return Self::refuse(w, if full { "Tip out the load first" } else { "Aim down at clear ground in the meadow" });
             }
+            // Weak arms cut a shallower slice.
+            w.tool.resistance = saturate(w.tool.resistance + 1. - heave);
             w.actions.sound(Cue::Gravel);
             return true;
         }
@@ -335,6 +342,7 @@ impl Actions {
     /// can still be present and worn, so this is a disjoint range of atoms,
     /// never ownership of the source record itself.
     pub fn recover_chip(w: &mut World, eye: Eye, quiet: bool) -> bool {
+        if w.body.handless() { return !quiet && Self::refuse(w, "Neither hand can hold anything"); }
         let mut pick = w.forest.debris.aimed_slab(eye, Survival::REACH, |p| Self::visible(w, eye, p));
         let mut best = 0.083;
         let fallback = if pick.is_some() { &[][..] } else { w.forest.debris.chips.as_slice() };
@@ -393,6 +401,7 @@ impl Actions {
     }
     pub fn interact(w: &mut World, e: Eye) -> bool {
         if w.housing.active { return false; }
+        if w.body.handless() { return Self::refuse(w, "Neither hand can hold anything"); }
         let empty = !valid_item(w.actions.held);
         if empty && Self::recover_chip(w, e, true) { return true; }
         let shaft = Self::embedded(w, e);
@@ -799,7 +808,7 @@ impl Actions {
     /// Everything the player holds, throws or wears, appended to `w.moving`.
     pub fn draw(w: &mut World, eye: Eye) {
         let mut mesh = std::mem::take(&mut w.moving);
-        w.body.build = w.build_of(w.party.active);
+        w.body.suit(w.build_of(w.party.active));
         w.body.hold = Self::draw_into(w, eye, &mut mesh);
         if w.body.active { w.body.draw_care(&mut mesh); }
         else {

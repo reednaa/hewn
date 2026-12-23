@@ -402,9 +402,9 @@ impl Renderer {
             ms_ground: None, ms_marker: None, ms_meadow: None,
         };
         crate::skin::ready()?;
+        crate::body_plan::ready()?;
         let humans = HumanDraw {
             surface: Some(make("humanBounds", Some("humanPixel"), LIT)?),
-            depth: Some(make("humanShadow", None, DEPTH_ONLY)?),
             skin: Some(make("skinned", Some("surface"), LIT)?),
             skin_depth: Some(make("skinnedShadow", None, DEPTH_ONLY)?),
             ..HumanDraw::default()

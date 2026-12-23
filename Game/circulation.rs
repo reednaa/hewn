@@ -45,7 +45,7 @@ impl Circulation {
             let k = c.part as usize;
             let lane = index[k] % 10;
             index[k] += 1;
-            let id = match sections()[k].at(c.p) {
+            let id = match rounded()[k].at(c.p) {
                 HEART => if i % 2 != 0 { Self::LEFT } else { Self::RIGHT },
                 LEFT_LUNG => Self::LUNG_L,
                 RIGHT_LUNG => Self::LUNG_R,
@@ -92,7 +92,7 @@ impl Circulation {
     }
     /// Passive pressure of each compartment from its filling.
     fn relax(&mut self) { for c in &mut self.channels { c.pressure = c.rest * sq(c.fill()); } }
-    pub fn pump(&mut self, blood: &mut Blood, dt: f32, strength: f32, effort: f32, lost: &[[f64; TISSUES]; PARTS]) {
+    pub fn pump(&mut self, blood: &mut Blood, dt: f32, strength: f32, effort: f32, lost: &[[f64; TISSUES]; PARTS], bore: &[[f32; 2]; PARTS]) {
         self.init(blood);
         if dt <= 0. { return; }
         self.rate = if strength > 0. { (1.26 + 0.83 * effort) * (0.55 + 0.45 * strength) } else { 0. };
@@ -112,10 +112,10 @@ impl Circulation {
             let mut conductance = e.conductance;
             if e.from < Self::LEFT {
                 if e.to < Self::LEFT { conductance *= 1. + 0.45 * effort; }
-                let lost = &lost[e.from / 3];
+                let (lost, bore) = (&lost[e.from / 3], bore[e.from / 3]);
                 match e.from % 3 {
-                    Self::ARTERIAL => conductance *= 1. - 0.93 * saturate(lost[VESSEL] as f32 / 19.),
-                    Self::VENOUS => conductance *= 1. - 0.90 * saturate(lost[VEIN] as f32 / 9.),
+                    Self::ARTERIAL => conductance *= 1. - 0.93 * saturate(lost[VESSEL] as f32 / bore[0]),
+                    Self::VENOUS => conductance *= 1. - 0.90 * saturate(lost[VEIN] as f32 / bore[1]),
                     _ => {}
                 }
             }

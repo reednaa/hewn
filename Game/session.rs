@@ -200,7 +200,7 @@ impl Session {
         if !options.native_window() { renderer.configure(options.width, options.height, options.aa, options.display)?; }
         let mut slots = PlaySlots::default();
         let shot = options.shot.as_str();
-        let body = matches!(shot, "bleeding" | "flow" | "collapse" | "blood" | "veins" | "crowd" | "body" | "anatomy" | "bodyhit" | "bodyview");
+        let body = matches!(shot, "bleeding" | "flow" | "collapse" | "blood" | "veins" | "crowd" | "body" | "anatomy" | "organs" | "bodyhit" | "bodyview");
         let arm = matches!(shot, "arm" | "armhit");
         if body || arm {
             if options.study || options.scene != 0 { fail!("Use the cove for {} practice", if body { "body" } else { "the arm" }); }
@@ -251,7 +251,8 @@ impl Session {
         let collapse = shot == "collapse";
         let w = &mut *self.world;
         w.body.vascular = matches!(shot, "blood" | "flow" | "veins");
-        w.body.inside = shot == "anatomy" || w.body.vascular;
+        w.body.inside = matches!(shot, "anatomy" | "organs") || w.body.vascular;
+        w.body.peel = (shot == "organs") as u8;
         if flowing || w.body.vascular { w.body.target = 19; }
         if shot == "veins" { w.body.target = anatomy::TARGET_COUNT - 1; w.body.zoom = 0.32; }
         if shot == "crowd" {

@@ -91,7 +91,7 @@ fn reachable(w: &World, e: Eye, b: &Human, part: usize, at: V3, own: bool) -> bo
     {
         return false;
     }
-    if !(0..2).any(|k| w.body.grip(k) > 0.1 && !(own && (part == L_HAND + k || part == L_FORE + k || part == L_ARM + k))) {
+    if !(0..2).any(|k| w.body.clasp(k) > 0.1 && !(own && (part == L_HAND + k || part == L_FORE + k || part == L_ARM + k))) {
         return false;
     }
     let p = b.pose[part].point(at);
@@ -255,11 +255,10 @@ impl Human {
         if self.care.healing >= 1. {
             self.care.healing -= 1.;
             let mut wounds = std::mem::take(&mut self.wounds);
-            self.fibres.clear();
-            self.lost = [[0.; TISSUES]; PARTS];
+            self.recount();
             for (id, n) in &mut wounds {
                 let i = (*id >> 24) as usize;
-                let tissue = sections()[i].at(Self::site(*id));
+                let tissue = self.plan().at(i, Self::site(*id));
                 if matches!(tissue, SKIN | FAT) || (tissue == MUSCLE && *n < 1.) {
                     *n -= 1. / 240.;
                 }

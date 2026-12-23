@@ -267,7 +267,8 @@ impl HUD {
             self.row(44., 261., 359., "Internal loss", CREAM, &format!("{} mL", b.fluid.ml(b.fluid.inside)), CORAL);
             if b.last_part < 0 { self.label(44., 393., "No wounds", 16., MUTED); }
             else {
-                let wound = format!("{}   /   {}", anatomy::NAMES[b.last_part as usize], anatomy::MATERIALS[b.last_tissue as usize].name);
+                let name = if b.last_name.is_empty() { anatomy::MATERIALS[b.last_tissue as usize].name.to_string() } else { b.last_name[..1].to_uppercase() + &b.last_name[1..] };
+                let wound = format!("{}   /   {name}", anatomy::NAMES[b.last_part as usize]);
                 self.label_fit(44., 393., &wound, 16., CORAL, Body, 0., 217.);
             }
         }
@@ -311,8 +312,8 @@ impl HUD {
         self.line(c.x - 2., c.y - 2., 4., 4., CREAM, 1.);
         let mouse = ui.locked;
         self.keys(v2(top.x + 24., corner.y - 176.), 258., &[("Q     First person", CREAM),
-            (if b.inside && !b.vascular { "M    Show clothing" } else { "M    Show anatomy" }, MINT),
-            (if vessels { "Shift+M    Show clothing" } else { "Shift+M    Blood voxels" }, CORAL),
+            (if !b.inside || b.vascular { "M    Show muscles" } else if b.peel == 0 { "M    Show bones and organs" } else { "M    Show skin" }, MINT),
+            (if vessels { "Shift+M    Show skin" } else { "Shift+M    Show blood vessels" }, CORAL),
             (if mouse { "Mouse   Rotate" } else { "Click   Capture mouse" }, CREAM), ("Scroll   Zoom to target", MUTED)]);
         if b.practice {
             self.keys(v2(corner.x - 285., corner.y - 149.), 261., &[("Hold click   Test draw", CREAM), ("E    Recover arrow", MINT),
@@ -354,20 +355,20 @@ impl HUD {
         const HALF: i32 = 42;
         const SCALE: f32 = 1.72;
         let (cx, cy) = (130., 183.);
-        let section = &anatomy::sections()[t.part];
-        let pixel = (max(section.bounds.x, section.bounds.z) + 0.005) / HALF as f32;
+        let (plan, at) = (b.plan(), b.plan().aim[b.target as usize]);
+        let pixel = (max(plan.bounds[t.part].x, plan.bounds[t.part].z) + 0.005) / HALF as f32;
         if self.body_target != Some(b.target) {
             self.body_target = Some(b.target);
-            self.body_runs = section_runs(HALF, |x, z| section.at(v3(x * pixel, t.at.y, -z * pixel)));
+            self.body_runs = section_runs(HALF, |x, z| plan.at(t.part, v3(x * pixel, at.y, -z * pixel)));
         }
         for run in &self.body_runs {
             self.ink.line(cx + run.x as f32 * SCALE, cy + run.y as f32 * SCALE, SCALE * run.width as f32, SCALE + 0.18, anatomy::MATERIALS[run.kind].color, 1.);
         }
-        let x = cx + SCALE * t.at.x / pixel;
+        let x = cx + SCALE * at.x / pixel;
         for i in -9..=9 { self.line(x - 1., cy + (8 * i) as f32, 2., 4., CREAM, 0.95); }
         for (&id, &loss) in b.wounds.iter().filter(|(id, _)| (**id >> 24) as usize == t.part) {
             let p = anatomy::Human::site(id);
-            if (p.y - t.at.y).abs() < 0.013 {
+            if (p.y - at.y).abs() < 0.013 {
                 self.line(cx + SCALE * p.x / pixel - 1., cy - SCALE * p.z / pixel - 1., 3., 3., NIGHT, loss);
             }
         }

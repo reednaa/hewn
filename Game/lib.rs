@@ -55,6 +55,7 @@ pub mod grass_contact;
 pub mod grass_pose;
 pub mod handcraft;
 pub mod limb;
+pub mod body_plan;
 pub mod skin;
 pub mod limbing;
 pub mod hauling;

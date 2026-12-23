@@ -176,7 +176,7 @@ impl Carving {
         if !w.carving.active() || dt <= 0. {
             return;
         }
-        if w.body.active && (w.body.physics.falling || w.body.motor() <= 0.) {
+        if w.body.active && (w.body.physics.falling || w.body.handless()) {
             return Self::stop(w);
         }
         w.carving.elapsed += dt;

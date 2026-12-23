@@ -74,6 +74,11 @@ harness = false
 path = "Tests/adaptive.rs"
 
 [[test]]
+name = "body"
+path = "Tests/body.rs"
+harness = false
+
+[[test]]
 name = "skin"
 path = "Tests/skin.rs"
 harness = false

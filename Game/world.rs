@@ -563,6 +563,8 @@ impl World {
     }
     fn advance_frame(&mut self, eye: Eye, dt: f64, defer:bool, publish:bool) {
         let _simulation = crate::profile::Phase::Simulation.begin();
+        if self.body.active { self.body.suit(self.build_of(self.party.active)); }
+        for i in 0..self.party.players.len() { let build = self.build_of(self.party.players[i].id); self.party.players[i].body.suit(build); }
         self.guest_steps(dt,publish);
         crate::aid::advance(self,eye,dt as f32);
         crate::logbook::weather(self, eye, dt as f32);
