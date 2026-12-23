@@ -52,6 +52,7 @@ pub mod grass_bend;
 pub mod grass_contact;
 pub mod grass_pose;
 pub mod handcraft;
+pub mod limb;
 pub mod limbing;
 pub mod hauling;
 pub mod headland;
