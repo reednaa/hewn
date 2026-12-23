@@ -23,7 +23,7 @@ pub(crate) fn fallen(t: &Sprout) -> bool { t.dead && t.seed & 7 < 5 && t.height 
 /// Rot runs from the first soft spots to wood a hand can crush.
 fn rot(t: &Sprout) -> u8 { 30 + (hash32(t.seed ^ 0xd3ca7) % if fallen(t) { 170 } else { 90 }) as u8 }
 
-fn foliage(species: Species, warmth: f32, r: &mut RNG, grove: f32) -> C {
+pub(crate) fn foliage(species: Species, warmth: f32, r: &mut RNG, grove: f32) -> C {
     let turn = smooth(0.42, 0.8, warmth);
     match species {
         Species::Pine => mix_color(0x2f5240, 0x6f8c45, 0.3 * r.f() + 0.6 * grove),

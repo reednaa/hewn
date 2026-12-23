@@ -3,7 +3,8 @@
 //! footing sound for weeks: thickness, bark, contact with the ground, species
 //! and wetness make the whole difference.
 use crate::world::work::strength;
-use crate::nature::{Exposure, SPELL, damp, exposure};
+use crate::woodland;
+use crate::nature::{self, Exposure, SPELL, damp, exposure};
 use crate::world::treeparts::{self, Species};
 use crate::world::*;
 use std::sync::Arc;
@@ -83,7 +84,8 @@ fn lying(w: &mut World, batch: u64) {
     wood.retain_mut(|b| {
         if !b.resting || b.hinge >= 0 || b.record.is_some() && b.shape.limbs.is_empty() || !turn(b.id, batch) { return true; }
         let radius = b.shape.limbs.iter().filter(|l| l.role != TreeRole::Foliage).map(|l| l.r0).fold(0., f32::max);
-        let p = b.pose.origin;
+        // Wood cut from a tree has its shape in the coordinates of the map.
+        let p = b.shape.limbs.first().map_or(b.pose.origin, |l| b.pose.point((l.a + l.b) * 0.5));
         let n = grades(life(species(&b.shape), radius, true, Contact::Lying, exposure(w, p, damp(w, p.xz()))), b.id, age);
         if n == 0 { return true; }
         b.shape.decay = b.shape.decay.saturating_add(n);
@@ -99,9 +101,15 @@ fn lying(w: &mut World, batch: u64) {
     w.forest.wood = wood;
     // A stump softens too, but its roots keep it in place.
     let mut struck = false;
+    let mut grown = Vec::new();
     for k in 0..w.forest.trees.len() {
         let t = &w.forest.trees[k];
-        if !t.cut.felled || t.shape.decay == DUST || !turn(t.shape.tree_id, batch) { continue; }
+        if !turn(t.shape.tree_id, batch) { continue; }
+        if sprouts(w, k) {
+            if nature::chance(t.shape.tree_id, age, 9) < SPELL / BUD && sprout(w, k) { grown.push(k..k + 1); }
+            continue;
+        }
+        if !t.cut.felled || t.shape.decay == DUST { continue; }
         let p = t.base;
         let wet = 0.25 + 0.75 * damp(w, p.xz());
         let radius = t.shape.limbs.first().map_or(0.05, |l| l.r0);
@@ -113,7 +121,60 @@ fn lying(w: &mut World, batch: u64) {
     }
     // A blow that was worked out on the harder wood no longer holds.
     if struck || softer { w.forest.windup = None; }
+    if !grown.is_empty() { w.forest.windup = None; w.forest.rebuild_trees(&grown); }
     if gone { w.forest.rebuild(false); }
+}
+/// Seconds between two steps in the growth of a cut plant.
+const BUD: f32 = 240.;
+/// Hazel and willow live on in the ground. One that lost wood grows it again.
+fn sprouts(w: &World, k: usize) -> bool {
+    let t = &w.forest.trees[k];
+    t.cut.changed && !t.falling() && t.shape.decay < 13 && matches!(t.shape.limbs.first().map(|l| (l.role, treeparts::species(&t.shape, l))), Some((TreeRole::Trunk, Species::Hazel | Species::Willow)))
+}
+/// Lengthen the shortest shoot, or start another. The shoots are wood like
+/// any other: they can be broken off, and then grow once more.
+fn sprout(w: &mut World, k: usize) -> bool {
+    const MOST: usize = 7;
+    const TALL: f32 = 1.3;
+    let t = &w.forest.trees[k];
+    let p = t.base.xz();
+    if w.terrain.is_some() && w.water.height(p) > w.ground(p.x, p.y) + 0.3 { return false; }
+    let limbs = &t.shape.limbs;
+    let wood = |l: &TreeLimb| l.role == TreeRole::Branch;
+    let stems = limbs.iter().filter(|l| wood(l) && l.parent == 0).count();
+    let mut r = RNG::new(hash32(t.shape.tree_id as u32 ^ w.age as u32));
+    // A trunk that stands has a crown of its own.
+    if !t.cut.felled && t.height > 3. { return false; }
+    let shortest = (0..limbs.len()).filter(|&i| wood(&limbs[i]) && limbs[i].r0 <= woodland::SHOOT && limbs[i].net_volume == 0.
+        && !limbs.iter().any(|c| wood(c) && c.parent == i as i32)).filter_map(|i| {
+        // Only what grew straight from the stool goes on growing.
+        let (mut at, mut length) = (i, 0.);
+        loop {
+            let l = &limbs[at];
+            if l.r0 > woodland::SHOOT { return None; }
+            length += distance(l.a, l.b);
+            if l.parent == 0 { break; }
+            at = l.parent as usize;
+        }
+        (length < TALL).then_some((length, i))
+    }).min_by(|a, b| a.0.total_cmp(&b.0));
+    let species = treeparts::species(&t.shape, &limbs[0]);
+    let tint = crate::undergrowth::foliage(species, w.terrain.as_ref().map_or(0.5, |g| g.warmth), &mut r, 0.5);
+    let (parent, a, along, foot) = if stems < MOST && (shortest.is_none() || r.chance(0.3)) {
+        let foot = &limbs[0];
+        let top = if t.cut.felled { t.cut.pivot.y - 0.05 } else { foot.b.y };
+        let y = clamp(top, min(foot.a.y, foot.b.y), max(foot.a.y, foot.b.y));
+        let along = saturate((y - foot.a.y) / (foot.b.y - foot.a.y));
+        let out = radial(r.f() * TAU);
+        (0, blend(foot.a, foot.b, along) + out * (blend(foot.r0, foot.r1, along) * 0.9), Y + out * 0.7, woodland::SHOOT)
+    } else if let Some((_, i)) = shortest {
+        let l = &limbs[i];
+        (i as i32, l.b, unit(l.b - l.a), l.r1)
+    } else { return false };
+    let t = &mut w.forest.trees[k];
+    woodland::sprout(&mut t.shape, species, &mut r, parent, a, along, foot, tint);
+    if !t.leaves.points.is_empty() { t.leaves.fit(&t.shape); }
+    true
 }
 
 /// Members and lashings of everything that was built.

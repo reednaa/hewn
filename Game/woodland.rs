@@ -137,6 +137,17 @@ pub fn bush(g: &mut Mesh, species: Species, r: &mut RNG, base: V3, h: f32, tint:
     }
 }
 
+/// Radius at the foot of a young shoot.
+pub const SHOOT: f32 = 0.0055;
+/// Add a hand's breadth to a shoot, or start one on the limb `parent`.
+pub fn sprout(g: &mut Mesh, species: Species, r: &mut RNG, parent: i32, a: V3, along: V3, foot: f32, tint: C) {
+    let k = if species == Species::Willow { &SALLOW } else { &HAZEL };
+    let tip = a + unit(along + radial(r.f() * TAU) * 0.18 + Y * 0.12) * r.range(0.08, 0.14);
+    let limb = treeparts::rod(g, parent, TreeRole::Branch, a, tip, foot, foot * 0.9, 5, shade(k.bark, 1.1), k.species);
+    let s = Shoot { species: k.species, length: k.leaf[0] * 0.6, width: k.leaf[1] * 0.6, tint: shade(tint, r.range(0.9, 1.14)) };
+    tuft(g, r, limb, tip, tip - a, 3, 0.8, &s, 1.06, a);
+}
+
 #[cfg(test)]
 mod checks {
     use super::*;

@@ -132,6 +132,44 @@ fn rot() {
     for (name, h) in table { println!("  {name}: {h:.0} h until it falls apart, {:.0} h until it is a quarter weaker", h * 0.28); }
     assert!(table.windows(2).all(|p| p[0].1 < p[1].1));
 }
+/// A hazel cut to its stool grows back, shoot by shoot, and a dead one never does.
+fn coppice() {
+    let mut w = Box::new(World::new());
+    w.revision = WorldSpec::WOODS;
+    w.generate(7);
+    w.build(None).unwrap();
+    let hazel: Vec<usize> = (0..w.forest.trees.len()).filter(|&k| { let t = &w.forest.trees[k]; t.height < 3. && t.shape.decay == 0 && treeparts::species(&t.shape, &t.shape.limbs[0]) == Species::Hazel }).take(2).collect();
+    for &k in &hazel {
+        let t = &mut w.forest.trees[k];
+        let stool = t.shape.limbs[0];
+        t.shape.v.truncate(stool.count as usize);
+        t.shape.limbs.truncate(1);
+        t.shape.grids.clear();
+        t.shape.scars.clear();
+        (t.cut.changed, t.leaves, t.stir) = (true, Default::default(), 0.);
+    }
+    w.forest.trees[hazel[1]].shape.decay = 200;
+    w.forest.rebuild(true);
+    let wood = |w: &World, k: usize| w.forest.trees[k].shape.limbs.iter().filter(|l| l.role == TreeRole::Branch).count();
+    elapse(&mut w, 1.);
+    let first = wood(&w, hazel[0]);
+    elapse(&mut w, 6.);
+    let t = &w.forest.trees[hazel[0]];
+    assert!(treeparts::valid(&t.shape), "the shoots are not sound timber");
+    let top = t.shape.limbs.iter().map(|l| l.b.y).fold(0., f32::max) - t.base.y;
+    println!("  a cut hazel has {first} pieces of new wood after an hour, {} after seven, {top:.2} m high", wood(&w, hazel[0]));
+    assert!(first > 2 && wood(&w, hazel[0]) > first && (0.6..2.).contains(&top) && t.shape.decay == 0);
+    assert_eq!(wood(&w, hazel[1]), 0, "rotten wood came back to life");
+    let eye = w.spawn;
+    let bytes = archive::capture(&mut w, eye, 0.).unwrap();
+    let mut copy = Box::new(World::new());
+    copy.revision = WorldSpec::WOODS;
+    copy.generate(7);
+    copy.build(None).unwrap();
+    let (mut e, mut time) = (Eye::default(), 0.);
+    archive::resume(&mut copy, &mut e, &mut time, &bytes).unwrap();
+    assert!(archive::capture(&mut copy, e, time).unwrap() == bytes);
+}
 /// Thousands of chips sink into the ground and none of their mass is lost.
 fn chips() {
     let mut w = world();
@@ -252,7 +290,7 @@ fn main() {
     let begin = std::time::Instant::now();
     rot();
     std::thread::scope(|s| {
-        let jobs: [fn(); 7] = [holes, prints, cut_grass, chips, posts, reload, classic];
+        let jobs: [fn(); 8] = [holes, prints, cut_grass, chips, posts, reload, classic, coppice];
         let threads: Vec<_> = jobs.into_iter().map(|j| s.spawn(j)).collect();
         for t in threads { t.join().unwrap(); }
     });
