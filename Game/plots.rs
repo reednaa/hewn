@@ -140,6 +140,7 @@ impl Plots {
         }
         Blossoms::grow_from(w, begin);
         w.stone_damage.close_end(&mut w.props);
+        w.meadow.revision += 1;
         w.forest.rebuild(true);
         let (mut lo, mut hi) = (V2::splat(f32::INFINITY), V2::splat(f32::NEG_INFINITY));
         for &k in &list { lo = vmin(lo, w.plots.low(k)); hi = vmax(hi, w.plots.low(k) + SIDE as f32); }
@@ -149,25 +150,30 @@ impl Plots {
         WaterSystem::barriers(w);
         grown
     }
-    fn one(w: &mut World, g: &WorldGenerator, e: &Ecology, k: i32) -> Res {
-        let low = w.plots.low(k);
-        let (mut stems, mut bushes, mut trunks) = (Vec::new(), Vec::new(), Vec::new());
+    /// Every tree and bush of a plot. The flag tells a bush.
+    pub(crate) fn each(&self, k: usize, mut visit: impl FnMut(&Stem, bool)) {
+        for &i in &self.held[k].0 { visit(&self.stems[i as usize], false); }
+        for &i in &self.held[k].1 { visit(&self.bushes[i as usize], true); }
+    }
+    /// A plot with what stands in and around it.
+    fn area<'a>(&self, g: &'a WorldGenerator, k: i32, margin: f32) -> Area<'a> {
+        let mut trunks = Vec::new();
         for z in -1..=1 { for x in -1..=1 {
-            let (i, j) = (k % w.plots.across + x, k / w.plots.across + z);
-            if i < 0 || j < 0 || i >= w.plots.across || j >= w.plots.across { continue; }
-            let (a, b) = &w.plots.held[(j * w.plots.across + i) as usize];
-            let own = x == 0 && z == 0;
-            for t in a.iter().map(|&i| w.plots.stems[i as usize]) {
-                trunks.push(Support { p: t.p, radius: 0.04 * t.height, tree: 0 });
-                if own { stems.push(t); }
-            }
-            for t in b.iter().map(|&i| w.plots.bushes[i as usize]) {
-                trunks.push(Support { p: t.p, radius: 0.05 + 0.045 * t.height, tree: 0 });
-                if own { bushes.push(t); }
-            }
+            let (i, j) = (k % self.across + x, k / self.across + z);
+            if i < 0 || j < 0 || i >= self.across || j >= self.across { continue; }
+            self.each((j * self.across + i) as usize, |t, bush| {
+                trunks.push(Support { p: t.p, radius: if bush { 0.05 + 0.045 * t.height } else { 0.04 * t.height }, tree: 0 });
+            });
         } }
-        let mut area = Area { g, plot: Some(Near { low, margin: 4., trunks, rocks: Vec::new() }) };
-        let covered = boulders(&area, e, w);
+        Area { g, plot: Some(Near { low: self.low(k), margin, trunks, rocks: Vec::new() }) }
+    }
+    /// Places and sizes of the boulders in a plot.
+    pub(crate) fn boulders(&self, g: &WorldGenerator, e: &Ecology, k: i32) -> Vec<(V2, f32)> { boulders(&self.area(g, k, 0.), e) }
+    fn one(w: &mut World, g: &WorldGenerator, e: &Ecology, k: i32) -> Res {
+        let (mut stems, mut bushes) = (Vec::new(), Vec::new());
+        w.plots.each(k as usize, |t, bush| if bush { bushes.push(*t) } else { stems.push(*t) });
+        let mut area = w.plots.area(g, k, 4.);
+        let covered = boulders(&area, e);
         let near = area.plot.as_mut().unwrap();
         near.margin = 0.;
         near.rocks = covered;

@@ -103,7 +103,7 @@ fn still_sea() {
     full.spring = i as i32;
     full.supply = 0.;
     for _ in 0..18 {
-        for grid in [&mut f, &mut full] { coupled(&mut w, grid, |w| F::advance(w, 1. / 30.)); }
+        for grid in [&mut f, &mut full] { coupled(&mut w, grid, |w| { let eye = w.spawn; F::advance(w, eye, 1. / 30.) }); }
     }
     assert_eq!((f.incoming, f.outgoing), (full.incoming, full.outgoing));
     assert_eq!(f.route, full.route);

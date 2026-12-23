@@ -5,7 +5,9 @@ use crate::metal::{Buffer, DeviceRef, Draw, EncoderRef, MTLIndexType, MTLPrimiti
 use crate::visibility::{Batches, Bounds, Frustum};
 use crate::work_ranges::work_each;
 use crate::world::World;
+use crate::far_land::{BLOCK, FarLand};
 use std::collections::BTreeMap;
+use std::sync::mpsc::Receiver;
 
 type P = PageManager;
 
@@ -24,12 +26,77 @@ pub struct Page {
     revision: i32, fine_revision: i32,
 }
 #[derive(Default)]
-pub struct ValleyDraw { manager: PageManager, pub pages: Vec<Page>, pub eye: V2, center: usize, land: Extent, fan: Option<Buffer> }
+pub struct ValleyDraw {
+    manager: PageManager, pub pages: Vec<Page>, pub eye: V2, center: usize, land: Extent, fan: Option<Buffer>,
+    /// Pages with ground of their own. All of them, in a small world.
+    active: Vec<usize>,
+    /// The rest of a wide land, and the blocks of it that pages replace.
+    pub far: FarLand,
+    ready: Vec<bool>,
+    running: Vec<(usize, Receiver<Res<Vec<(usize, Geometry, Bounds)>>>)>,
+}
 impl ValleyDraw {
     /// Pages with their full mesh resident.
     pub fn detailed(&self) -> usize { self.pages.iter().filter(|p| p.full.count > 0).count() }
+    /// Pages are kept this far from the eye, and built a little nearer.
+    const KEEP: f32 = 105.;
+    const BUILD: f32 = 80.;
+    /// Ground of one page as it was grown.
+    fn page(device: &DeviceRef, g: &WorldGenerator, i: usize) -> Res<(Geometry, Bounds)> {
+        let m = P::distant(g, i, None);
+        let (mut coarse, mut bounds) = (Geometry::default(), Bounds::default());
+        for v in &m.v { bounds.include_vertex(v); }
+        bounds.lo -= v3(0.08, 1.5, 0.08);
+        bounds.hi += v3(0.08, 1.5, 0.08);
+        coarse.set(device, &m)?;
+        Ok((coarse, bounds))
+    }
+    fn block_distance(land: Extent, eye: V2, block: usize) -> f32 {
+        let side = land.metres / BLOCK;
+        let low = v2((block as i32 % side * BLOCK) as f32, (block as i32 / side * BLOCK) as f32) - land.half();
+        distance(eye, vclamp(eye, low, low + BLOCK as f32))
+    }
+    /// Pages on a block of a wide land.
+    fn pages_of(land: Extent, block: usize) -> Vec<usize> {
+        const N: i32 = BLOCK / WorldSpec::PAGE;
+        let (block, side) = (block as i32, land.metres / BLOCK);
+        (0..N * N).map(|k| ((block / side * N + k / N) * land.side() + block % side * N + k % N) as usize).collect()
+    }
+    /// Follow the eye through a wide land.
+    fn stream(&mut self, device: &DeviceRef, eye: V2) -> Res {
+        let Some(g) = self.manager.generator.clone() else { return Ok(()) };
+        let land = self.land;
+        for i in (0..self.running.len()).rev() {
+            let result = match self.running[i].1.try_recv() { Ok(r) => r, Err(std::sync::mpsc::TryRecvError::Empty) => continue, Err(_) => Err(crate::error::Error::new("Terrain worker stopped")) };
+            let (block, _) = self.running.remove(i);
+            for (id, coarse, bounds) in result? {
+                // The full mesh may have arrived first.
+                let page = &mut self.pages[id];
+                (page.coarse, page.bounds, page.revision) = (coarse, bounds, 0);
+                self.active.push(id);
+            }
+            self.ready[block] = true;
+        }
+        for block in 0..self.ready.len() {
+            if !self.ready[block] || Self::block_distance(land, eye, block) < Self::KEEP { continue; }
+            self.ready[block] = false;
+            let gone = Self::pages_of(land, block);
+            self.active.retain(|i| !gone.contains(i));
+            for i in gone { self.pages[i] = Page::default(); self.manager.queued[i] = false; }
+        }
+        if self.running.len() >= 2 { return Ok(()); }
+        let next = (0..self.ready.len()).filter(|&b| !self.ready[b] && !self.running.iter().any(|r| r.0 == b))
+            .map(|b| (Self::block_distance(land, eye, b), b)).filter(|d| d.0 < Self::BUILD).min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, block)) = next else { return Ok(()) };
+        let device = objc2::Message::retain(device);
+        if let Some(work) = crate::scheduler::try_background(move || objc2::rc::autoreleasepool(|_| {
+            Self::pages_of(land, block).into_iter().map(|i| Self::page(&device, &g, i).map(|(c, b)| (i, c, b))).collect()
+        })) { self.running.push((block, work)); }
+        Ok(())
+    }
     pub fn reset(&mut self, device: &DeviceRef, w: &World) -> Res {
         self.pages.clear();
+        (self.active, self.ready, self.running, self.far) = Default::default();
         self.manager = PageManager::default();
         let Some(terrain) = &w.base.terrain else { return Ok(()) };
         if self.fan.is_none() { self.fan = Buffer::with(device, &FAN); }
@@ -39,29 +106,36 @@ impl ValleyDraw {
         self.land = land;
         let start = P::index(land, w.spawn.p.xz());
         // Each page is built and uploaded by one worker.
-        let mut work: Vec<(Page, Res)> = (0..self.manager.queued.len()).map(|_| (Page::default(), Ok(()))).collect();
-        work_each(&mut work, |i, (page, result)| {
-            let m = P::distant(g, i, None);
-            for v in &m.v { page.bounds.include_vertex(v); }
-            page.bounds.lo -= v3(0.08, 1.5, 0.08);
-            page.bounds.hi += v3(0.08, 1.5, 0.08);
-            *result = page.coarse.set(device, &m);
+        self.active = (0..self.manager.queued.len()).collect();
+        if w.plots.used() {
+            self.far = FarLand::new(device, g, &w.plots)?;
+            self.ready = (0..self.far.blocks.len()).map(|b| Self::block_distance(land, w.spawn.p.xz(), b) < Self::BUILD).collect();
+            self.active = (0..self.ready.len()).filter(|&b| self.ready[b]).flat_map(|b| Self::pages_of(land, b)).collect();
+        }
+        self.pages.resize_with(self.manager.queued.len(), Page::default);
+        let active = &self.active;
+        let mut work: Vec<(Page, Res)> = active.iter().map(|_| (Page::default(), Ok(()))).collect();
+        work_each(&mut work, |k, (page, result)| {
+            let i = active[k];
+            *result = Self::page(device, g, i).map(|(c, b)| (page.coarse, page.bounds) = (c, b));
             if result.is_ok() && P::range(land, i, start) <= 1 { *result = P::fine(device, g, i).map(|full| page.full = full); }
         });
-        for (i, (page, result)) in work.into_iter().enumerate() {
+        for (&i, (page, result)) in self.active.iter().zip(work) {
             result?;
             self.manager.queued[i] = page.full.count > 0;
-            self.pages.push(page);
+            self.pages[i] = page;
         }
         Ok(())
     }
     pub fn focus(&mut self, device: &DeviceRef, b: &Bed, eye: V2) -> Res {
         self.eye = eye;
         self.center = P::index(b.extent, eye);
-        let ValleyDraw { manager, pages, center, .. } = self;
+        if self.far.used() { self.stream(device, eye)?; }
+        let ValleyDraw { manager, pages, center, active, .. } = self;
         manager.prepare(device, eye, |id, full| pages[id].full = full)?;
         let Some(g) = &b.terrain else { return Ok(()) };
-        for (i, page) in pages.iter_mut().enumerate() {
+        for &i in active.iter() {
+            let page = &mut pages[i];
             if page.revision != b.revision {
                 if (0..P::PANELS).any(|k| b.stamps[P::patch(b.extent, i, k)] > page.revision) { page.coarse.set(device, &P::distant(g, i, Some(b)))?; }
                 page.revision = b.revision;
@@ -92,7 +166,9 @@ impl ValleyDraw {
     }
     pub fn draw(&self, encoder: &EncoderRef, view: Option<&Frustum>, flat: bool) {
         let fan = self.fan.as_ref().filter(|_| flat);
-        for (i, p) in self.pages.iter().enumerate() {
+        if self.far.used() { self.far.draw_ground(encoder, view, |b| self.ready[b]); }
+        for &i in &self.active {
+            let p = &self.pages[i];
             if view.is_some_and(|v| !v.sees(&p.bounds)) { continue; }
             if p.full.count == 0 || P::distance2(self.land, self.eye, i) > sq(7.5) { p.coarse.draw(encoder, None); continue; }
             // Test intact runs against their original panel bounds. An edit

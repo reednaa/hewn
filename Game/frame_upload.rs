@@ -77,8 +77,13 @@ impl FrameUpload {
     /// so a recovering stem cannot retain a stale joint after leaving flex.
     pub fn meadow(&mut self, device: &DeviceRef, m: &Meadow, slot: &[i32]) -> Res {
         if slot.is_empty() || self.grass_revision == m.revision { return Ok(()); }
-        let first = self.poses.is_none();
-        if first { self.poses = Some(Self::buffer(device, slot.len() * size_of::<GrassPose>())?); }
+        // More land brings more blades. Leave room for some of them.
+        let first = self.poses.is_none() || self.fractions.len() != slot.len();
+        let bytes = slot.len() * size_of::<GrassPose>();
+        if self.poses.as_ref().is_none_or(|b| b.size() < bytes) {
+            let spare = if self.fractions.is_empty() { 0 } else { bytes / 2 };
+            self.poses = Some(Self::buffer(device, bytes + spare)?);
+        }
         let dst = unsafe { self.poses.as_ref().unwrap().slice_mut::<GrassPose>(slot.len()) };
         let still = |retained: f32| GrassPose { retained, joints: [0; 3] };
         if first {

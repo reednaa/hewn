@@ -267,6 +267,8 @@ pub struct Renderer {
     retained: Option<Buffer>,
     last_grass: i32,
     stem_count: usize,
+    /// Plots of a wide land that have been handed over.
+    grown: usize,
     edits: Vec<Geometry>,
     horizon: Geometry,
     far_patch: Vec<Cluster>,
@@ -456,7 +458,7 @@ impl Renderer {
             baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), downwood: TreeBuffers::default(), grove: Grove::default(), reduced: true, waits: false, forms: Vec::new(), reach: 1., eye: V3::ZERO, leafy: Vec::new(),
             last_structure: -1, last_stone: -1, grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
             debris, active, stem_slot: Vec::new(), water: ReflectionWindow::default(), look: 1, inspect: 0,
-            stems: None, retained: None, last_grass: -1, stem_count: 0,
+            stems: None, retained: None, last_grass: -1, stem_count: 0, grown: 0,
             edits: (0..PATCH_COUNT).map(|_| Geometry::default()).collect(), horizon: Geometry::default(),
             far_patch: vec![Cluster::default(); PATCH_COUNT], detail: vec![false; PATCH_COUNT],
             shadow_center: V2::ZERO, shadow_height: 1., supports: None, anchors: None, footing: Vec::new(), last_bed: -1,
@@ -720,6 +722,7 @@ impl Renderer {
         vertices / 3 + self.stem_count as i32 * 6
     }
     fn sync(&mut self, w: &World, upload: &mut FrameUpload) -> Res {
+        self.follow_land(w)?;
         self.sync_mineral(w)?;
         let device = &self.device;
         self.litter.append(device, &w.litter.mesh, w.litter.revision, upload.submitted.as_ref())?;
@@ -788,6 +791,7 @@ impl Renderer {
             let opaque = pass == Pass::Opaque;
             self.terrain.draw(e, view);
             self.objects.draw(e, view);
+            if opaque { self.valley_draw.far.draw_plants(e, view, self.valley_draw.eye); }
             self.draw_trees(e, trees, if opaque { Tissue::Wood } else { Tissue::All }, ms);
             if opaque { self.draw_pickups(e, view, ms, false); } else { self.pickups.draw(e, view); }
             self.structures.draw(e, None);
@@ -1004,6 +1008,61 @@ impl Renderer {
         self.previous = Uniforms::default();
         Ok(())
     }
+    /// Hand over the blades that were planted since the last time, bin by bin.
+    fn plant_blades(&mut self, w: &World) -> Res {
+        let (m, first) = (&w.meadow, self.stem_count);
+        let total = m.stems.len();
+        self.stem_slot.resize(total, 0);
+        if total == first { return Ok(()); }
+        let bytes = total * size_of::<Stem>();
+        if self.stems.as_ref().is_none_or(|b| b.size() < bytes) {
+            // Only a land that grows needs room for more.
+            let spare = if w.plots.used() { bytes } else { 0 };
+            let next = Buffer::shared(&self.device, bytes + spare).ok_or_else(|| Error::new("Blade allocation failed"))?;
+            // SAFETY: both buffers hold `first` blades, which never change.
+            if let Some(old) = &self.stems { unsafe { next.write(0, old.slice::<Stem>(first)); } }
+            self.stems = Some(next);
+        }
+        // SAFETY: no command reads past the blades that it was given.
+        let dst = unsafe { self.stems.as_ref().unwrap().slice_mut::<Stem>(total) };
+        let mut cursor = first;
+        let place = |s: &Stem, bound: f32, bounds: &mut Bounds| {
+            let drift = bound + length(s.shape.zw());
+            bounds.include(s.base.xyz() - v3(drift, 1.2, drift));
+            bounds.include(s.base.xyz() + v3(drift, s.base.w, drift));
+        };
+        let bins: Vec<usize> = if first == 0 { (0..m.bins.len()).collect() } else {
+            let mut bins: Vec<usize> = m.stems[first..].iter().map(|s| m.bin(&w.bed, s.cell)).collect();
+            bins.sort_unstable();
+            bins.dedup();
+            bins
+        };
+        for bin in bins {
+            let mut bounds = Bounds::default();
+            let start = cursor;
+            for root in m.bins[bin].iter().filter(|r| r.id as usize >= first) {
+                let s = &m.stems[root.id as usize];
+                dst[cursor] = *s;
+                place(s, root.bound, &mut bounds);
+                self.stem_slot[root.id as usize] = cursor as i32;
+                cursor += 1;
+            }
+            if cursor > start { self.grass_batches.groups.push(Cluster { bounds, start: start as i32, count: (cursor - start) as i32 }); }
+        }
+        debug_assert!(cursor == total);
+        self.stem_count = total;
+        Ok(())
+    }
+    /// Follow a land that grew since the last frame.
+    fn follow_land(&mut self, w: &World) -> Res {
+        if self.grown == w.plots.grown.len() { return Ok(()); }
+        self.grown = w.plots.grown.len();
+        self.plant_blades(w)?;
+        self.valley_draw.far.follow(&w.plots);
+        if let Some(f) = &mut self.flowers && f.follow(&self.device, w).is_none() { self.flowers = None; }
+        self.last_stone = -1;
+        Ok(())
+    }
     /// Publish a new landscape.
     pub fn upload(&mut self, w: &World) -> Res {
         self.flowers=crate::flower_compute::Flowers::new(&self.device,w);
@@ -1037,36 +1096,16 @@ impl Renderer {
         self.focus_ground(w, w.camera(0.).p)?;
         self.last_bed = -1;
         self.last_grass = -1;
-        self.stem_count = w.meadow.stems.len();
         self.grass_batches.groups.clear();
         self.uploads = FrameUploads::default();
         self.water = ReflectionWindow::default();
         self.debris.reset();
         self.active.reset();
         self.stem_slot.clear();
-        self.stem_slot.resize(self.stem_count, 0);
-        if self.stem_count != 0 {
-            let stems = Buffer::shared(&self.device, self.stem_count * size_of::<Stem>()).ok_or_else(|| Error::new("Blade allocation failed"))?;
-            // SAFETY: fresh storage, not referenced by any command.
-            let dst = unsafe { stems.slice_mut::<Stem>(self.stem_count) };
-            let mut cursor = 0;
-            for bin in w.meadow.bins.iter().filter(|bin| !bin.is_empty()) {
-                let mut bounds = Bounds::default();
-                let start = cursor;
-                for root in bin {
-                    let s = &w.meadow.stems[root.id as usize];
-                    dst[cursor] = *s;
-                    let drift = root.bound + length(s.shape.zw());
-                    bounds.include(s.base.xyz() - v3(drift, 1.2, drift));
-                    bounds.include(s.base.xyz() + v3(drift, s.base.w, drift));
-                    self.stem_slot[root.id as usize] = cursor as i32;
-                    cursor += 1;
-                }
-                self.grass_batches.groups.push(Cluster { bounds, start: start as i32, count: bin.len() as i32 });
-            }
-            debug_assert!(cursor == self.stem_count);
-            self.stems = Some(stems);
-        }
+        self.stem_count = 0;
+        self.stems = None;
+        self.plant_blades(w)?;
+        self.grown = w.plots.grown.len();
         self.grove.fill(&self.device, &w.forest.distant())?;
         self.with_upload(None, |r, upload| r.sync(w, upload))
     }

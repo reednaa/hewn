@@ -19,7 +19,7 @@ const STUMPS: u64 = 0x57a3b9e10d42;
 const TRUNKS: u64 = 0xda2a6721d857;
 
 /// Whether a dead tree has come down. The rest stand until something fells them.
-fn fallen(t: &Sprout) -> bool { t.dead && t.seed & 7 < 5 && t.height > 2.6 }
+pub(crate) fn fallen(t: &Sprout) -> bool { t.dead && t.seed & 7 < 5 && t.height > 2.6 }
 /// Rot runs from the first soft spots to wood a hand can crush.
 fn rot(t: &Sprout) -> u8 { 30 + (hash32(t.seed ^ 0xd3ca7) % if fallen(t) { 170 } else { 90 }) as u8 }
 
@@ -35,6 +35,10 @@ fn foliage(species: Species, warmth: f32, r: &mut RNG, grove: f32) -> C {
         Species::Willow => mix_color(0x7d9a5c, 0xa3b56c, r.f()),
         Species::Hazel => mix_color(mix_color(0x62873a, 0x86a248, r.f()), 0xd0a63c, turn * 0.8),
     }
+}
+/// The colour that a tree or bush gets when it is grown.
+pub(crate) fn tone(g: &WorldGenerator, t: &Sprout, bush: bool) -> C {
+    foliage(t.species, g.warmth, &mut RNG::new(t.seed), if bush { 0.5 } else { g.field(t.p * 0.038, 83) })
 }
 /// Remove everything too thin to outlive the tree.
 pub fn bare(m: &mut Mesh, finest: f32) {

@@ -315,10 +315,10 @@ fn quarry(g: &WorldGenerator, woods: Option<&Ecology>, r: &mut RNG, p: V2, h: f3
     Some(size)
 }
 /// Where rock covers the ground near a plot, for things that need soil.
-pub(crate) fn boulders(area: &Area, e: &Ecology, w: &World) -> Vec<(V2, f32)> {
+pub(crate) fn boulders(area: &Area, e: &Ecology) -> Vec<(V2, f32)> {
     let mut out = Vec::new();
     let _ = scatter(area, 65, 3, |Site { mut r, p, h, .. }| {
-        if let Some(size) = quarry(area, Some(e), &mut r, p, h) && area.clear(&w.trunks, p, size) { out.push((p, size * 1.25)); }
+        if let Some(size) = quarry(area, Some(e), &mut r, p, h) && area.clear(&[], p, size) { out.push((p, size * 1.25)); }
         Ok(())
     });
     out

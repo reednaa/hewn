@@ -45,6 +45,23 @@ impl Flowers {
         }
         Some(Self { kernel, points, count: src.len(), runs: Vec::new() })
     }
+    /// Take in the heads of new land. Frames in flight only read what was
+    /// there before, or keep the old buffer.
+    pub fn follow(&mut self, device: &DeviceRef, w: &World) -> Option<()> {
+        let src = &w.meadow.flowers.points;
+        if src.len() <= self.count { return Some(()); }
+        let mut first = self.count;
+        if self.points.size() < src.len() * size_of::<Point>() {
+            self.points = Buffer::shared(device, src.len() * 3 / 2 * size_of::<Point>())?;
+            first = 0;
+        }
+        for (k, v) in src.iter().enumerate().skip(first) {
+            // SAFETY: no command reads past the old count, and there is room.
+            unsafe { self.points.write(k, &[Point { p: [v.p.x, v.p.y, v.p.z], tint: v.tint, n: [v.n.x, v.n.y, v.n.z], material: PETAL }]); }
+        }
+        self.count = src.len();
+        Some(())
+    }
     fn encode(
         &mut self,
         device: &DeviceRef,
