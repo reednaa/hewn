@@ -333,8 +333,10 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
     if(Cut&&kind&&u.paint.y==0.&&i.bary.x>=0.){
         float3 across=dfdx(i.p);
         Blade b=foliage(i.bary,kind,leaves);
-        // Ending here also saves the light and shadow of an empty pixel.
-        if(b.cover<.5){discard_fragment();return 0.;}
+        // Ending here also saves the light and shadow of an empty pixel. On a
+        // plate seen edge-on the pixel centre can lie far past its tip, where
+        // there is no tissue. Without that test some such pixels turned black.
+        if(b.cover<.5||i.bary.x>1.5){discard_fragment();return 0.;}
         uint species=(kind&7)-1;
         float3 leafy=albedo*(.60+.72*b.tone);
         leafy=mix(leafy,leafy*(species==Maple?float3(1.13,.94,.70):float3(.92,1.05,1.10)),b.tone-.4);
