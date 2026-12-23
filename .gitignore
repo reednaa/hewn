@@ -33,3 +33,6 @@ target/
 /Trials/Performance/*-capture.txt
 !/Trials/Performance/CutThrough-capture.txt
 /Trials/Performance/*.log
+
+# Built by Art/Body/build.py, and too large to keep
+/Art/Body/Atlas/

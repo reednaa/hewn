@@ -465,7 +465,8 @@ def build_missing(vol, kind, named, bone, order, skin_v, skin_f, low, shape, at,
 def prepare(root):
     """The atlas as labelled voxels, the same for both bodies."""
     store = arm.Atlas(root)
-    store.name.update(NAMES)
+    store.name.update({e: n for e, n in NAMES.items() if e in store.paths})
+    store.name.update(store.renamed)
     # Twins that share one name get their side.
     for e, n in store.name.items():
         if not re.search(r"\b(left|right)\b", n):
@@ -990,7 +991,6 @@ def main(root, fit_path, skin_path, sex, out):
         origin[n] = (p[m].min(0).round(3).tolist(), p[m].max(0).round(3).tolist(), int(m.sum()))
     print("SECTIONS", origin)
 
-    np.savez_compressed(out + ".npz", atlas_x=kind(vol[:, :, ::2])[::2, ::2], ours=tk[grid], lo=lo, low=low, own=own, cells=cells.astype(np.int16))
     for lv in ("t2", "t6", "t10"):
         o1, o2 = a.spine_at(a.level[lv]) + [0, -0.055, 0], b.spine_at(b.level[lv]) + [0, -0.055, 0]
         print("CAGE", lv, [(d, *(round(float(support(f.cage, o, np.array(w, float), o[2]) or 0), 3) for f, o in ((a, o1), (b, o2)))) for d, w in (("front", (0, -1, 0)), ("side", (-1, 0, 0)), ("back", (0, 1, 0)))], "spine y", round(float(o1[1]), 3), round(float(o2[1]), 3))

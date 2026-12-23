@@ -25,6 +25,18 @@ LONG = re.compile(r"flexor (carpi|digitorum|pollicis longus)|extensor|palmaris l
 BONES = re.compile(r"humerus|radius$|ulna$|scapula$|clavicle|metacarpal bone|phalanx|capitate|hamate|lunate|pisiform|scaphoid|trapezium|trapezoid|triquetral")
 
 
+def edited():
+    """Edited parts by element: the file, or None for a removed part, and the
+    name, or None if it kept its own."""
+    folder, found = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Edits"), {}
+    for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+        if f.endswith(".obj"):
+            path = os.path.join(folder, f)
+            head = open(path, encoding="utf-8").readline().strip()
+            found[f[:-4]] = (None if head == "# removed" else path, head[7:] if head.startswith("# name ") else None)
+    return found
+
+
 class Atlas:
     def __init__(self, root):
         self.paths, names = {}, defaultdict(set)
@@ -43,6 +55,15 @@ class Atlas:
                 used[n] += 1
         # The most specific name is the one shared by the fewest elements.
         self.name = {e: min(sorted(names[e]), key=lambda n: (used[n], -len(n))) for e in self.paths if names[e]}
+        # Parts edited by hand stand in for the originals. See edits.py.
+        self.renamed = {}
+        for e, (path, name) in edited().items():
+            if path is None:
+                self.paths.pop(e, None), self.name.pop(e, None)
+            else:
+                self.paths[e] = path
+                if name:
+                    self.name[e] = self.renamed[e] = name
 
     def mesh(self, e):
         ids, remap, faces = {}, [], []

@@ -3,7 +3,8 @@
 blender -b --python Art/Body/anatomy.py -- <folder of the unpacked atlas> <output folder>
 
 One mesh per part, named in English, in metres, facing -Y. Meshes that both
-halves of the atlas share are stored once. The parts are sorted into files so
+halves of the atlas share are stored once. Parts in `Edits` replace the
+originals. The parts are sorted into files so
 that none is too large for GitHub.
 """
 import glob
@@ -14,6 +15,10 @@ from collections import defaultdict
 
 import bpy
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from atlas import edited  # noqa: E402
+from edits import mark  # noqa: E402
 
 KINDS = (("nerves", r"nerve|brain|gyrus|cereb|spinal cord|ventric|thalam|nucle|pons|medulla|retina|optic|eyeball|lens|cornea|sclera|iris|lobule|cortex|callosum|hippocamp|fornix|insula|putamen|pallid"),
          ("vessels", r"arter|vein|aort|vena|venous|sinus|atri|ventricle|valve|heart|vascular|trunk"),
@@ -37,6 +42,13 @@ def main(folder, out):
     files = {}
     for path in glob.glob(os.path.join(folder, "x", "*", "*.obj")) + glob.glob(os.path.join(folder, "x", "*", "*", "*.obj")):
         files.setdefault(os.path.basename(path)[:-4], path)
+    for f, (path, n) in edited().items():
+        if path is None:
+            files.pop(f, None)
+        else:
+            files[f] = path
+            if n:
+                name[f] = n
     groups = defaultdict(list)
     for f in sorted(files):
         n = name.get(f, f)
@@ -71,6 +83,8 @@ def main(folder, out):
             o["atlas_file"], o["atlas_name"] = f, n
             home.objects.link(o)
             points += len(u)
+            o["made"], o["made_as"], o["made_name"] = mark(o), o.name, n
+        bpy.context.scene["parts"] = ",".join(f for f, _ in parts)
         path = os.path.join(out, f"{kind}.blend")
         bpy.ops.wm.save_as_mainfile(filepath=path, compress=True)
         print("SAVED", kind, len(parts), "parts,", points, "vertices,", os.path.getsize(path) >> 20, "MB")
