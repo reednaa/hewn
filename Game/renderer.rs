@@ -9,6 +9,7 @@ pub use crate::valley_draw::*;
 use crate::error::{Error, Res, fail};
 use crate::metal::{Buffer, Commands, CommandsRef, Compute, DepthState, Device, DeviceRef, Draw, EncoderRef, Kernel, Library, Pipeline, Queue,
     Texture, TextureRef, done, function, kernel, ns_string, shader_source, size};
+use crate::pass_profile;
 use crate::work_ranges::{Shared, work_ranges};
 use objc2::rc::Retained;
 use objc2::{AnyThread, Message};
@@ -277,6 +278,7 @@ fn attachment(rp: &MTLRenderPassDescriptor, i: usize, texture: Option<&TextureRe
     a
 }
 fn encoder(cmd: &CommandsRef, rp: &MTLRenderPassDescriptor, label: &NSString) -> Retained<EncoderRef> {
+    pass_profile::attach(rp, label);
     let e = cmd.renderCommandEncoderWithDescriptor(rp).expect("render encoder");
     e.setLabel(Some(label));
     e
@@ -773,6 +775,7 @@ impl Renderer {
         e.vertex_buffer(self.retained.as_ref(), 0, 3);
         let draw = |first: i32, count: i32| {
             let (first, count) = (first as usize, count as usize);
+            pass_profile::count(18 * count);
             // Inspection needs independent barycentric coordinates per triangle.
             unsafe {
                 if self.inspect == 1 {

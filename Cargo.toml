@@ -7,7 +7,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["NSA
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFAttributedString", "CFDictionary", "CFNumber", "bitflags", "block2", "dispatch2", "libc", "objc2", "std"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGError", "CGImage", "CGPath", "CGRemoteOperation", "bitflags", "block2", "dispatch2", "libc", "objc2", "objc2-metal", "std"] }
 objc2-core-text = { version = "0.3", default-features = false, features = ["CTFont", "CTLine", "CTStringAttributes", "bitflags", "block2", "libc", "objc2", "objc2-core-graphics", "std"] }
-objc2-metal = { version = "0.3", default-features = false, features = ["MTLArgument", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLDepthStencil", "MTLDevice", "MTLDrawable", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes", "bitflags", "block2", "dispatch2", "objc2-core-foundation", "std"] }
+objc2-metal = { version = "0.3", default-features = false, features = ["MTLArgument", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLCounters", "MTLDepthStencil", "MTLDevice", "MTLDrawable", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes", "bitflags", "block2", "dispatch2", "objc2-core-foundation", "std"] }
 rayon-core = "1.13"
 
 [package]
@@ -370,6 +370,10 @@ path = "Trials/Performance/debris_culling.rs"
 [[example]]
 name = "frame_rate"
 path = "Trials/Performance/frame_rate.rs"
+
+[[example]]
+name = "dense_grove"
+path = "Trials/Performance/dense_grove.rs"
 
 [[example]]
 name = "frame_upload"

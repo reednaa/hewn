@@ -17,6 +17,7 @@ pub mod math;
 pub mod medium;
 pub mod mesh;
 pub mod metal;
+pub mod pass_profile;
 pub mod profile;
 pub mod scheduler;
 pub mod shell;
