@@ -1,0 +1,260 @@
+//! Hours of weather over the same hole, bare and protected, and over grass,
+//! chips and posts. Nothing may appear or vanish outside nature's account.
+use hewn::archive;
+use hewn::field_run::*;
+use hewn::nature::elapse;
+use hewn::weathering::{Contact, life};
+use std::sync::Arc;
+use treeparts::Species;
+
+fn world() -> Box<World> {
+    let mut w = Box::new(World::new());
+    w.generate(7);
+    w.build(None).unwrap();
+    w
+}
+/// Level, dry and open ground.
+fn plot(w: &World, skip: usize) -> V2 {
+    let g = w.terrain.as_ref().unwrap();
+    let mut left = skip;
+    for i in 0..40000 {
+        let p = v2((i % 200) as f32, (i / 200) as f32) - 100.;
+        let h = g.height(p);
+        let even = (0..8).all(|k| (g.height(p + radial(k as f32 * TAU / 8.).xz() * 1.5) - h).abs() < 0.22);
+        let clear = w.forest.trees.iter().all(|t| distance(t.base.xz(), p) > 4.) && h - g.level(p) > 1.5
+            && !w.rock_index.trace(&w.props, up(p, h + 3.), up(p, h - 0.5), &mut { V3::ZERO });
+        if !even || !clear { continue; }
+        if left == 0 { return p; }
+        left -= 25.min(left);
+    }
+    panic!("no open ground");
+}
+/// Dig a round hole and carry the soil away.
+fn dig(w: &mut World, at: V2, radius: f32, depth: f32) -> Mix {
+    let mut load = Mix::default();
+    w.bed.nearby_mut(at, radius, |bed, id| {
+        let c = &mut bed.cells[id as usize];
+        if distance(c.site, at) > radius || c.fixed { return; }
+        load += &c.extract(c.units(depth));
+        bed.touch(id);
+    });
+    w.bed.update_meshes();
+    load
+}
+fn depth(w: &World, at: V2) -> f32 { let mut d = 0f32; w.bed.nearby(at, 0.2, |_, c| d = min(d, c.offset())); -d }
+/// A slab of split wood, standing in for whatever a player would build.
+fn slab(id: u64, half: V3) -> ArtifactRef {
+    let mut a = Artifact { item: Item::Stick, id, grams: 4000, length: 2. * half.y, diameter: 0.08, form: Form::Board, ..Default::default() };
+    a.shape.block(V3::ZERO, half, 0x8a6a48, TIMBER);
+    Arc::new(a)
+}
+fn fit(w: &mut World, a: ArtifactRef, pose: shaping::Frame) {
+    let pin = pose.origin;
+    w.housing.structure.nodes.push(work::Joint { member: Some(a), capacity: 1.0e6, pin, pose, parent: 1, ..Default::default() });
+    w.housing.restore_frame();
+}
+fn flat(p: V3) -> shaping::Frame { shaping::Frame { origin: p, ..Default::default() } }
+
+fn holes() {
+    let mut worlds: Vec<(&str, Box<World>, Mix)> = ["bare", "lined", "roofed"].into_iter().map(|name| {
+        let mut w = world();
+        let at = plot(&w, 0);
+        let load = dig(&mut w, at, 0.5, 0.45);
+        let y = w.terrain.as_ref().unwrap().height(at);
+        if name == "roofed" { fit(&mut w, slab(901, v3(1.6, 0.02, 1.6)), flat(up(at, y + 1.2))); }
+        if name == "lined" {
+            for k in 0..12 {
+                let turn = k as f32 * TAU / 12.;
+                let n = radial(turn);
+                let pose = shaping::Frame { origin: up(at, y - 0.15) + n * 0.5, x: v3(-n.z, 0., n.x), y: Y, z: cross(v3(-n.z, 0., n.x), Y) };
+                fit(&mut w, slab(910 + k, v3(0.16, 0.42, 0.012)), pose);
+            }
+        }
+        (name, w, load)
+    }).collect();
+    let mut table = Vec::new();
+    for (name, w, load) in &mut worlds {
+        let at = plot(w, 0);
+        let mut row = vec![depth(w, at)];
+        for _ in 0..5 {
+            elapse(w, 1.);
+            assert!(w.bed.conserved(load), "{name}: soil is unaccounted for");
+            row.push(depth(w, at));
+        }
+        println!("Hole {name:>6}: {} cm, {} disturbed columns", row.iter().map(|d| format!("{:.0}", d * 100.)).collect::<Vec<_>>().join(" "), w.bed.modified.len());
+        table.push(row);
+    }
+    let [bare, lined, roofed] = [&table[0], &table[1], &table[2]];
+    assert!(bare[1] < 0.42 && bare[5] < 0.2, "an open hole must become a dip");
+    assert!(lined[5] > bare[5] + 0.1, "a lining holds the wall");
+    assert!(roofed[5] > bare[5] + 0.05, "a roof keeps the walls dry");
+}
+fn prints() {
+    let mut w = world();
+    let at = plot(&w, 0);
+    for k in 0..6 { w.step_on_soil(at + X.xz() * (0.4 * k as f32), v2(1., 0.), 1.4, 2.); }
+    let before = w.bed.modified.len();
+    assert!(before > 0);
+    let deep = (0..w.bed.cells.len()).map(|i| w.bed.cells[i].offset().abs()).fold(0., f32::max);
+    elapse(&mut w, 0.15);
+    let shallow = (0..w.bed.cells.len()).map(|i| w.bed.cells[i].offset().abs()).fold(0., f32::max);
+    elapse(&mut w, 1.5);
+    println!("Footprints: {:.1} mm, {:.1} mm after 9 minutes, {before} columns, then {}", deep * 1000., shallow * 1000., w.bed.modified.len());
+    assert!(shallow < 0.5 * deep && w.bed.modified.is_empty() && w.bed.conserved(&Mix::default()));
+}
+fn cut_grass() {
+    let mut w = world();
+    let total = w.meadow.total();
+    let ids: Vec<i32> = (0..w.meadow.stems.len() as i32).step_by(97).take(800).collect();
+    for &i in &ids {
+        let s = w.meadow.stems[i as usize];
+        let at = s.interface_at(0.3);
+        w.meadow.sever(i, at, s.base.xyz(), s.base.xyz() + Y * 0.1, V3::ZERO);
+    }
+    let fallen = std::mem::take(&mut w.meadow.airborne);
+    w.meadow.settled.extend(fallen);
+    let mut history = Vec::new();
+    for _ in 0..8 {
+        elapse(&mut w, 0.5);
+        assert!(w.meadow.conserved() && w.meadow.total() == total, "grass is unaccounted for");
+        history.push((w.meadow.settled.len(), ids.iter().filter(|&&i| w.meadow.retained[i as usize] == 1.).count()));
+    }
+    println!("Cut grass, clippings and whole blades each half hour: {history:?}");
+    assert!(history[1].0 < 80 && history[7].1 == 800 && w.meadow.withered == 0);
+}
+fn rot() {
+    let open = hewn::nature::Exposure { wet: 0.6, roofed: false, drowned: false, flow: 0. };
+    let dry = hewn::nature::Exposure { wet: 0.1, roofed: true, ..open };
+    let hours = |s, r, bark, damp, at| life(s, r, bark, damp, at) / 3600.;
+    let table = [("twig in the litter", hours(Species::Pine, 0.006, true, Contact::Lying, open)), ("shed branch", hours(Species::Pine, 0.03, true, Contact::Lying, open)),
+        ("pine post in the ground", hours(Species::Pine, 0.05, false, Contact::Foot, open)), ("pine beam in the open", hours(Species::Pine, 0.05, false, Contact::Clear, open)),
+        ("oak beam in the open", hours(Species::Oak, 0.05, false, Contact::Clear, open)), ("pine beam under a roof", hours(Species::Pine, 0.05, false, Contact::Clear, dry))];
+    for (name, h) in table { println!("  {name}: {h:.0} h until it falls apart, {:.0} h until it is a quarter weaker", h * 0.28); }
+    assert!(table.windows(2).all(|p| p[0].1 < p[1].1));
+}
+/// Thousands of chips sink into the ground and none of their mass is lost.
+fn chips() {
+    let mut w = world();
+    let at = plot(&w, 0);
+    let mut r = RNG::new(5);
+    for k in 0..3000u32 {
+        let p = at + r.disk() * 2.;
+        let mineral = k % 3 == 0;
+        let mut c = WoodChip { origin: 77 + k as u64, uid: k + 1, atoms: vec![k as i32], milligrams: if k == 0 { 90_000 } else { 200 + (k % 50) as i32 * 40 }, settled: true, mineral, ..Default::default() };
+        c.shape.block(V3::ZERO, v3(0.006, 0.002, 0.004), 0xd8b070, if mineral { STONE } else { TIMBER });
+        c.pose.origin = up(p, w.ground(p.x, p.y) + 0.002);
+        w.forest.debris.chips.push(c);
+    }
+    w.forest.debris.rebuild();
+    let sum = |w: &World| w.forest.debris.chips.iter().map(|c| c.milligrams as i64).sum::<i64>() + w.forest.returned.iter().sum::<i64>();
+    let (natural, total) = (w.forest.debris.natural, sum(&w));
+    let mut left = Vec::new();
+    for _ in 0..8 { elapse(&mut w, 0.5); left.push(w.forest.debris.chips.len() - natural); assert!(sum(&w) == total, "chips are unaccounted for"); }
+    println!("3000 chips, left each half hour: {left:?}");
+    assert!(left[0] > 500 && left[7] < 60);
+    assert!(w.forest.debris.chips.iter().any(|c| c.milligrams == 90_000), "a workable stone must stay");
+}
+/// Exposed posts weaken and fall under a load that they carried when new.
+fn posts() {
+    let mut w = world();
+    let at = plot(&w, 0);
+    let mut stand = |k: u64, species: Species, roof: bool| {
+        let p = at + v2(k as f32 * 3. - 3., 0.);
+        let mut shape = Mesh { tree_id: 5000 + k, ..Default::default() };
+        treeparts::rod(&mut shape, -1, TreeRole::Trunk, -Y * 0.7, Y * 0.7, 0.05, 0.05, 8, 0x8a6a48, species);
+        let a = Arc::new(Artifact { item: Item::Stick, id: 700 + k, grams: 5000, length: 1.4, diameter: 0.1, shape, ..Default::default() });
+        let y = w.ground(p.x, p.y);
+        w.housing.structure.nodes.push(work::Joint { member: Some(a), capacity: 1.0e4, pin: up(p, y), pose: flat(up(p, y + 0.7)), ..Default::default() });
+        if roof {
+            fit(&mut w, slab(800 + k, v3(1., 0.02, 1.)), flat(up(p, y + 1.6)));
+            w.housing.structure.nodes.last_mut().unwrap().parent = 700 + k;
+        }
+    };
+    stand(0, Species::Pine, false);
+    stand(1, Species::Oak, false);
+    stand(2, Species::Pine, true);
+    let strength = |w: &World, id: u64| w.housing.structure.nodes.iter().find(|j| j.article().id == id).map_or(0., |j| j.capacity / 1.0e4);
+    for _ in 0..30 { elapse(&mut w, 1.); }
+    let [pine, oak, dry] = [700, 701, 702].map(|id| strength(&w, id));
+    println!("Strength after 30 hours: pine {pine:.2}, oak {oak:.2}, pine under a roof {dry:.2}");
+    assert!(pine < oak && oak < 1. && pine + 0.1 < dry && pine > 0.3);
+}
+/// Stopping halfway makes no difference.
+fn reload() {
+    let mut w = world();
+    let at = plot(&w, 0);
+    let load = dig(&mut w, at, 0.4, 0.3);
+    w.bed.impact(at + 1.2, 0.3, load);
+    w.bed.update_meshes();
+    elapse(&mut w, 0.4);
+    let eye = w.camera(0.);
+    let bytes = archive::capture(&mut w, eye, 0.).unwrap();
+    let mut copy = world();
+    let (mut e, mut t) = (Eye::default(), 0.);
+    archive::resume(&mut copy, &mut e, &mut t, &bytes).unwrap();
+    for x in [&mut w, &mut copy] { elapse(x, 0.6); }
+    assert!(archive::capture(&mut w, eye, 0.).unwrap() == archive::capture(&mut copy, e, t).unwrap(), "a reload changed the weather");
+    // Soil thrown out of the world outlives the hole it came from.
+    let far = plot(&w, 50);
+    let lost = dig(&mut w, far, 0.15, 0.01);
+    w.tool.escaped += &lost;
+    elapse(&mut w, 2.5);
+    assert!(archive::capture(&mut w, eye, 0.).is_ok(), "escaped soil blocked the save");
+    let carried = w.tool.inventory();
+    assert!(w.bed.conserved(&carried));
+    // A copied clod is still caught, with every ledger in use.
+    let id = *w.bed.modified.iter().next().unwrap();
+    let id = w.bed.addresses.find(id).unwrap();
+    w.bed.cells[id as usize].loose.amount[1] += 50;
+    assert!(!w.bed.conserved(&carried));
+}
+/// The valley of the first saves lives by the same laws.
+fn classic() {
+    let mut w = Box::new(World::new());
+    w.build(None).unwrap();
+    let at = v2(1.4, 6.);
+    let load = dig(&mut w, at, 0.4, 0.3);
+    w.tool.escaped += &load;
+    let before = depth(&w, at);
+    elapse(&mut w, 3.);
+    println!("Classic hole: {:.0} cm, {:.0} cm after 3 hours", before * 100., depth(&w, at) * 100.);
+    assert!(depth(&w, at) < 0.7 * before && w.bed.conserved(&w.tool.inventory()));
+}
+/// An existing save, named on the command line, ages and saves again.
+fn earlier(path: &str) {
+    let bytes = archive::load(path.as_ref()).unwrap();
+    let (version, revision) = archive::vintage(&bytes).unwrap();
+    let mut w = Box::new(World::new());
+    w.revision = revision;
+    w.generate(archive::world_seed(&bytes).unwrap());
+    w.build(None).unwrap();
+    let (mut e, mut t) = (Eye::default(), 0.);
+    archive::import_survival(&mut w, &mut e, &mut t, &bytes).unwrap();
+    println!("Version {version}: {:.1} MB, {} chips, {} disturbed columns, {} joints", bytes.len() as f32 * 1e-6, w.forest.debris.chips.len() - w.forest.debris.natural, w.bed.modified.len(), w.housing.structure.nodes.len());
+    let (mut worst, mut sum, mut n) = (0f64, 0., 0);
+    for _ in 0..5 {
+        for _ in 0..240 {
+            let begin = std::time::Instant::now();
+            w.age = (w.age / 120 + 1) * 120;
+            w.forest.now = w.age;
+            hewn::nature::advance(&mut w);
+            let ms = begin.elapsed().as_secs_f64() * 1e3;
+            worst = worst.max(ms); sum += ms; n += 1;
+        }
+        elapse(&mut w, 0.9);
+        let bytes = archive::capture(&mut w, e, t).unwrap();
+        println!("  {:.1} MB, {} chips, {} columns, {} joints; a pass takes {:.2} ms, at worst {worst:.1}", bytes.len() as f32 * 1e-6, w.forest.debris.chips.len() - w.forest.debris.natural, w.bed.modified.len(), w.housing.structure.nodes.len(), sum / n as f64);
+        worst = 0.;
+    }
+}
+fn main() {
+    if let Some(path) = std::env::args().nth(1) { return earlier(&path); }
+    let begin = std::time::Instant::now();
+    rot();
+    std::thread::scope(|s| {
+        let jobs: [fn(); 7] = [holes, prints, cut_grass, chips, posts, reload, classic];
+        let threads: Vec<_> = jobs.into_iter().map(|j| s.spawn(j)).collect();
+        for t in threads { t.join().unwrap(); }
+    });
+    println!("{:.1} s", begin.elapsed().as_secs_f32());
+}

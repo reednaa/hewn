@@ -53,13 +53,20 @@ impl Mix {
         }
         self.portions.push(p);
     }
+    /// Soil whose origin nature has blurred: the amount without an interval.
+    pub fn blurred(&self) -> [Units; SUBSTANCES] {
+        let mut rest = self.amount;
+        for p in &self.portions { rest[p.kind as usize] -= p.count as Units; }
+        rest
+    }
+    /// No component can have more intervals than material.
     pub fn accounted(&self) -> bool {
         let mut totals = [0; SUBSTANCES];
         for p in &self.portions {
             if p.kind as usize >= SUBSTANCES || p.count == 0 { return false; }
             totals[p.kind as usize] += p.count as Units;
         }
-        totals == self.amount
+        totals.iter().zip(self.amount).all(|(&known, all)| known <= all)
     }
     #[inline] pub fn volume(&self) -> Units { self.amount[0] + self.amount[1] + self.amount[2] + self.amount[3] }
     pub fn kg(&self) -> f64 {
@@ -186,7 +193,8 @@ impl Column {
     pub fn repose(&self) -> f32 {
         // Higher slopes persist in cohesive material. Loose grains flow first.
         const DRY: [f32; SUBSTANCES] = [0.61, 0.82, 1.18, 0.74];
-        DRY[self.cover() as usize] + 0.33 * self.moisture + if self.loose.volume() != 0 { 0. } else { 0.18 }
+        // Damp grains cling together. Soaked ones float apart.
+        DRY[self.cover() as usize] + 0.33 * self.moisture - 1.9 * max(0., self.moisture - 0.74) + if self.loose.volume() != 0 { 0. } else { 0.18 }
     }
     pub fn albedo(&self) -> C {
         let mut tint = mix_color(FRESH[CLAY as usize], self.color, smooth(0., 0.018, self.metres(self.top)));

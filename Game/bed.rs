@@ -151,6 +151,9 @@ pub struct Bed {
     /// Serialises activation, which keeps the handles of the parallel stores equal.
     growth: Mutex<()>,
     pub modified: BTreeSet<i32>,
+    /// Soil that nature has taken from the disturbed columns since the world
+    /// began, less what it has returned to them.
+    pub nature: [Units; SUBSTANCES],
     pub changes: Vec<i32>,
     pub stamps: Vec<i32>,
     pub pending: Vec<i32>,
@@ -775,6 +778,7 @@ impl Bed {
             for j in start..start + 6 { self.stamp(self.rims[j as usize].other); }
             return;
         }
+        self.modified.insert(id);
         let (x, y) = (id % Self::COLS, id / Self::COLS);
         self.mark(Self::block(x, y));
         self.wake(id);
@@ -934,7 +938,9 @@ impl Bed {
     /// Move only the exposed layer toward its steepest unstable neighbour.
     /// The height change divides by both cell areas so unequal cells settle
     /// without creating volume. Each affected neighbour wakes for the next tick.
-    pub fn settle(&mut self) {
+    pub fn settle(&mut self) { self.settle_behind(|_, _| false); }
+    /// `held` tells whether something solid stands between two points.
+    pub fn settle_behind(&mut self, held: impl Fn(V3, V3) -> bool) {
         if self.active.is_empty() { return; }
         let mut processing = std::mem::take(&mut self.processing);
         processing.clear();
@@ -956,7 +962,7 @@ impl Bed {
                 let diff = height - b.elevation();
                 let stable = max(a.base - b.base, limit * distance(a.site, b.site));
                 let excess = diff - stable;
-                if excess > loss { loss = excess; downhill = j; }
+                if excess > loss && !held(up(a.site, height), up(b.site, b.elevation())) { loss = excess; downhill = j; }
             }
             if downhill < 0 { continue; }
             let loose = a.loose.volume();
@@ -977,15 +983,44 @@ impl Bed {
         self.refresh_junctions(&corners);
         self.corners = corners;
     }
-    /// Verify that every removed interval still exists exactly once. A
-    /// duplicated clod of the same mass cannot cover up a missing original.
+    /// Give a column its original layers back. The difference is nature's.
+    pub(crate) fn heal(&mut self, id: i32) {
+        let c = &mut self.cells[id as usize];
+        let subsoil = c.units(0.95);
+        let top = c.initial - subsoil;
+        for k in 0..SUBSTANCES { self.nature[k] += c.loose.amount[k]; }
+        self.nature[c.skin as usize] -= top - c.top;
+        self.nature[CLAY as usize] -= subsoil - c.subsoil;
+        c.loose = Mix::default();
+        (c.top, c.subsoil) = (top, subsoil);
+        let source = if self.terrain.is_some() { c.source as i32 } else { id };
+        self.touch(id);
+        self.modified.remove(&source);
+    }
+    /// Handle of a disturbed column, from its entry in `modified`.
+    pub(crate) fn disturbed(&self, source: i32) -> i32 {
+        if self.terrain.is_some() { self.addresses.find(source).expect("modified column") } else { source }
+    }
+    pub(crate) fn is_disturbed(&self, id: i32) -> bool {
+        self.modified.contains(&if self.terrain.is_some() { self.cells[id as usize].source as i32 } else { id })
+    }
+    pub(crate) fn tile_of(&self, source: i32) -> i32 {
+        if self.terrain.is_some() { Self::patch_of(source) } else { Self::block(source % Self::COLS, source / Self::COLS) }
+    }
+    /// Verify that no removed interval exists twice, and that the soil without
+    /// an interval matches the gaps they leave, for each substance. While soil is
+    /// loose or carried, a duplicated clod cannot cover up a missing original.
+    /// Once it has settled only its substance and volume are still known.
     pub fn conserved(&self, carried: &Mix) -> bool {
         if !carried.accounted() { return false; }
         let mut parts = carried.portions.clone();
+        let mut blurred = carried.blurred();
+        for (b, n) in blurred.iter_mut().zip(self.nature) { *b += n; }
         for c in self.cells.iter() {
             if !c.loose.portions.is_empty() || c.loose.volume() != 0 {
                 if !c.loose.accounted() { return false; }
                 parts.extend_from_slice(&c.loose.portions);
+                for (b, n) in blurred.iter_mut().zip(c.loose.blurred()) { *b += n; }
             }
         }
         parts.sort_unstable_by_key(|p| (p.source, p.kind, p.start, p.count));
@@ -997,15 +1032,19 @@ impl Bed {
                 j += 1;
                 if p.kind as u32 != c.skin && p.kind as u32 != CLAY { return false; }
                 let end = if p.kind as u32 == CLAY { &mut subsoil } else { &mut top };
-                if *end != p.start as Units { return false; }
-                *end += p.count as Units;
+                if *end > p.start as Units { return false; }
+                blurred[p.kind as usize] -= p.start as Units - *end;
+                *end = p.start as Units + p.count as Units;
             }
-            subsoil == c.units(0.95) && top + subsoil == c.initial
+            let depth = c.units(0.95);
+            blurred[CLAY as usize] -= depth - subsoil;
+            blurred[c.skin as usize] -= c.initial - depth - top;
+            subsoil <= depth && top <= c.initial - depth
         };
         let ok = if self.terrain.is_some() {
             self.modified.iter().all(|&s| whole(&self.cells[self.addresses.find(s).expect("modified column") as usize]))
         } else { self.cells.iter().all(whole) };
-        ok && j == parts.len()
+        ok && j == parts.len() && blurred == [0; SUBSTANCES]
     }
     pub fn inventory(&self) -> Mix {
         let mut result = Mix::default();

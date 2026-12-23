@@ -185,9 +185,11 @@ impl Shovel {
             } else { bed.impact(p.p.xz(), p.radius, p.matter); }
         }
     }
-    pub fn advance(&mut self, bed:&mut Bed, eye:Eye, dt:f64){self.advance_inner(bed,eye,dt,true)}
-    pub(crate) fn personal(&mut self, bed:&mut Bed, eye:Eye, dt:f64){self.advance_inner(bed,eye,dt,false)}
-    fn advance_inner(&mut self, bed:&mut Bed, eye:Eye, dt:f64, settle:bool){
+    pub fn advance(&mut self, bed:&mut Bed, eye:Eye, dt:f64){self.advance_inner(bed,eye,dt,Some(|_: V3, _: V3| false))}
+    /// The same, in a world where walls can hold the soil.
+    pub(crate) fn advance_behind(&mut self, bed:&mut Bed, eye:Eye, dt:f64, held: impl Fn(V3, V3) -> bool){self.advance_inner(bed,eye,dt,Some(held))}
+    pub(crate) fn personal(&mut self, bed:&mut Bed, eye:Eye, dt:f64){self.advance_inner(bed,eye,dt,None::<fn(V3, V3) -> bool>)}
+    fn advance_inner(&mut self, bed:&mut Bed, eye:Eye, dt:f64, settle:Option<impl Fn(V3, V3) -> bool>){
         self.remainder += dt;
         while self.remainder >= Self::TICK as f64 - 1.0e-9 {
             self.remainder -= Self::TICK as f64;
@@ -201,9 +203,9 @@ impl Shovel {
             self.pose = self.locate(eye);
             if self.progress >= Self::REACH_TIME && self.progress <= Self::REACH_TIME + Self::SWEEP_TIME { self.excavate(bed); }
             if pouring { self.emit(Self::TICK, eye); } else { self.release = 0.; }
-            if settle { self.integrate(bed, Self::TICK); bed.settle(); }
+            if let Some(held) = &settle { self.integrate(bed, Self::TICK); bed.settle_behind(held); }
         }
         self.pose = self.locate(eye);
-        if settle { bed.update_meshes(); }
+        if settle.is_some() { bed.update_meshes(); }
     }
 }

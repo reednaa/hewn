@@ -115,12 +115,17 @@ pub fn trunks(w: &mut World, g: &WorldGenerator, stems: &[Sprout]) {
         for k in 0..5 {
             let direction = radial(turn + k as f32 * 1.26);
             let p = t.p + direction.xz() * (height * 0.5 + 0.35);
-            if !WorldSpec::inside(p, 0.) || !clear(&w.trunks, p, 0.6) { continue; }
+            // The whole length needs room, not only the middle.
+            let free = (0..=6).all(|i| {
+                let q = p + direction.xz() * (height * (i as f32 / 6. - 0.5));
+                WorldSpec::inside(q, 0.) && w.trunks.iter().all(|s| distance_squared(s.p, t.p) < 0.0001 || distance(s.p, q) > s.radius + 0.3)
+            });
+            if !free { continue; }
             let mut shape = Mesh { decay: rot(t), ..Default::default() };
             treeparts::record(&mut shape, id);
             grow(&mut shape, t.species, &mut RNG::new(t.seed), -Y * (height * 0.5), height, 0x526743, 1);
             bare(&mut shape, 0.014);
-            if fall(w, shape, p, direction, height, true) { break; }
+            if fall(w, shape, up(p, g.height(p)), direction, height, true) { break; }
         }
     }
 }
@@ -142,7 +147,11 @@ fn shed(id: u64, slot: i32, species: Species, decay: u8) -> ArtifactRef {
         let tip = p + (side + Y * r.range(0.6, 1.4)) * r.range(0.05, 0.14);
         treeparts::rod(&mut m, limbs[k], TreeRole::Branch, p, tip, max(0.0025, rad * 0.45), 0.0015, 4, shade(bark, 0.88 + 0.03 * i as f32), species);
     }
-    treeparts::to_artifact(&m, id).expect("a shed branch is sound timber")
+    let mut a = treeparts::to_artifact(&m, id).expect("a shed branch is sound timber");
+    // The low bits place each piece of a pile beside the others.
+    let own = std::sync::Arc::make_mut(&mut a);
+    own.seed = own.seed & !31 | (slot & 31) as u32;
+    a
 }
 
 /// Everything a hand can pick up: shed wood, stone, flax, reeds and brambles.

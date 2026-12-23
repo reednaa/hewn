@@ -73,6 +73,9 @@ of those differences for a player to make an informed choice.
 - Inventory labels and counts summarize real objects. A recipe describes the
   work and the required properties. Neither can replace an object with a generic
   unit. A planned structure describes how to fit what the player has.
+- An object keeps its identity until nature has physically taken it apart. Chips
+  sink into the soil, wood rots and prints close, at rates set by moisture, shelter
+  and the material. What they were made of goes into nature's account.
 - A cheaper simulation or a distant view may hide detail. It must preserve
   enough information to restore the same object and its physical consequences.
 
@@ -250,6 +253,18 @@ Two rules keep these interactions consistent.
   into steel stays in the fragments when it breaks.
 - **Preserve material identity.** Changing simulation detail must never turn a pebble
   into sand. Crushing it can.
+
+## Nature takes back what nobody protects
+
+Every change is slowly absorbed by the land, by the same laws for everyone.
+
+- **Holes fill by natural processes alone.** Bare walls creep and slump, soaked ones
+  faster. Silt gathers in the hollow and turf closes over it.
+- **Protection is physical, never a flag.** A wall touching the soil holds it. A roof
+  keeps the rain out. A player who wants a permanent hole has to build one.
+- **Better materials last.** Wet, contact with the soil, thickness, bark and species
+  decide how fast wood weakens. The prompt on a member says how it is and why, while
+  there is still time to act. Stone does not weaken.
 
 ## Moments we are designing for
 

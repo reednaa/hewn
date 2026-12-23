@@ -6,7 +6,11 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
-pub const VERSION: i32 = 25;
+pub const VERSION: i32 = 26;
+/// The last version in which nature left every change as it was.
+const UNTENDED: i32 = 25;
+/// More soil, grass or wood than any world can hand to nature.
+const LEDGER: i64 = 1 << 50;
 /// The last version without a generator revision. Its worlds are all faceted.
 const UNREVISED: i32 = 23;
 /// The last version with two bits for the species of wood.
@@ -252,6 +256,7 @@ impl<'a> Archive<'a> {
                 b.touch(slot);
             }
         }
+        if self.import.is_none_or(|v| v > UNTENDED) { for n in &mut b.nature { fields!(self; *n); check((-LEDGER..LEDGER).contains(n))?; } }
         let mut active: Vec<i32> = if self.generated { b.active.iter().map(|&i| b.cells[i as usize].source as i32).collect() } else { b.active.clone() };
         // Activation grows a column, so refuse a repeated source before that.
         let mut seen = FastSet::default();
@@ -272,7 +277,7 @@ impl<'a> Archive<'a> {
         for p in &w.party.players {carried+=&p.tool.load;}
         if self.reading {
             b.update_meshes();
-            if let Some(before) = before { check((0..SUBSTANCES).all(|k| b.inventory().amount[k] + carried.amount[k] == before.amount[k]))?; }
+            if let Some(before) = before { check((0..SUBSTANCES).all(|k| b.inventory().amount[k] + carried.amount[k] + b.nature[k] == before.amount[k]))?; }
         }
         check(b.conserved(&carried))
     }
@@ -282,6 +287,7 @@ impl<'a> Archive<'a> {
         let before = self.reading.then(|| m.total());
         fields!(self; m.clock, m.remainder, m.random.seed, m.cuts, m.mower.clearance, m.mower.equipped);
         check((0..=1000000).contains(&m.cuts) && m.clock >= 0. && m.remainder.abs() < 0.02 && (0.04..=0.24).contains(&m.mower.clearance))?;
+        if self.import.is_none_or(|v| v > UNTENDED) { fields!(self; m.withered); check((-LEDGER..LEDGER).contains(&m.withered))?; }
         for cut in &mut m.retained { fields!(self; *cut); check(within(&[*cut], 1.))?; }
         m.archive(self)?;
         let stems = m.stems.len() as i32;
@@ -524,6 +530,7 @@ impl<'a> Archive<'a> {
         fields!(self; f.cuts, f.chips.seed, i.stone_atoms, i.rock_impacts, i.displaced, i.peak_stone, i.peak_earth, i.point,
             i.branch_breaks, i.branch_bonds, i.peak_strain, i.peak_bend, i.break_point);
         check(i.stone_atoms >= 0 && i.rock_impacts >= 0 && i.displaced >= 0 && i.branch_breaks >= 0 && i.branch_bonds >= 0 && positive(&[i.peak_strain, i.peak_bend]))?;
+        if self.import.is_none_or(|v| v > UNTENDED) { for n in &mut f.returned { fields!(self; *n); check((0..LEDGER).contains(n))?; } }
         for tree in &mut f.trees {
             let cut = &mut tree.cut;
             fields!(self; cut.removed, cut.direction, cut.pivot, cut.moving, cut.radius, cut.felled, cut.changed);
@@ -652,6 +659,7 @@ impl<'a> Archive<'a> {
             check(chip.source_sites.is_empty())?;
         }
         fields!(self; chip.pose);
+        if self.import.is_none_or(|v| v > UNTENDED) { fields!(self; chip.buried); check((0. ..1.).contains(&chip.buried))?; }
         self.geometry(&mut chip.shape)
     }
     pub fn minerals(&mut self, w: &mut World) -> Res {
@@ -1215,14 +1223,14 @@ pub fn resume(fresh: &mut World, eye: &mut Eye, time: &mut f32, bytes: &[u8]) ->
     let (body, sum) = bytes.split_last_chunk().unwrap();
     check(u32::from_le_bytes(*sum) == checksum(body))?;
     let mut reader = Archive::reader(body);
-    reader.import = vintage(bytes).map(|v| v.0).filter(|v| matches!(v, 22..=24));
+    reader.import = vintage(bytes).map(|v| v.0).filter(|v| matches!(v, 22..=25));
     reader.scene(fresh, eye, time)
 }
 /// One-way import into a fresh staged world. Never change an older file
 /// in place or infer missing mineral geometry from arbitrary cell addresses.
 pub fn import_survival(w:&mut World, eye:&mut Eye,time:&mut f32,bytes:&[u8])->Res {
     let Some((v,_))=vintage(bytes) else{return check(false)};
-    if matches!(v,VERSION|22..=24){return resume(w,eye,time,bytes)}
+    if matches!(v,VERSION|22..=25){return resume(w,eye,time,bytes)}
     if !matches!(v,18|19){return Err(Error::new(format!("No survival importer for version {v}")))}
     check(bytes.len()<=MAX_SIZE)?;
     let (body,sum)=bytes.split_last_chunk().unwrap();

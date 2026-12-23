@@ -173,7 +173,8 @@ impl<'a> Ecology<'a> {
             sum += rgb(TONE[k]) * share;
             total += share;
         }
-        sum / total
+        // A steep bank by the water suits nothing. It shows bare earth.
+        if total > 0. { sum / total } else { rgb(TONE[Biome::Crag as usize]) }
     }
     /// The species that sheds its branches at a place.
     pub fn leader(&self, p: V2, biome: Biome) -> Species {

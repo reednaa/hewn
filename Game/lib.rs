@@ -35,6 +35,8 @@ pub mod display;
 pub mod distant_ground;
 pub mod ecology;
 pub mod undergrowth;
+pub mod nature;
+pub mod weathering;
 pub mod edge_wear;
 pub mod exhibit;
 pub mod field_run;

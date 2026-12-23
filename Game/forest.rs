@@ -209,6 +209,8 @@ pub struct Forest {
     pub cuts: u32,
     pub debris: WoodDebris,
     pub chips: RNG,
+    /// Milligrams of wood and of plain stone that became soil.
+    pub returned: [i64; 2],
     pub last: ForestDamage,
     pub landing: Landing,
     pub feedback: String,
@@ -223,7 +225,7 @@ impl Default for Forest {
     fn default() -> Self {
         Forest { trees: vec![], wood: vec![], spans: vec![], standing: Mesh::default(), index: ContactIndex::default(),
             revision: 0, active: 0, bed_revision: 0, root_revision: 0, root_vertices: 0, root_spans: 0, support_revision: -1, house_revision: -1,
-            cuts: 0, debris: WoodDebris::default(), chips: RNG::new(187043), last: Default::default(), landing: Default::default(),
+            cuts: 0, debris: WoodDebris::default(), chips: RNG::new(187043), returned: [0; 2], last: Default::default(), landing: Default::default(),
             feedback: String::new(), windup: None, now: 0, wounds: Mesh::default(), islands: Default::default() }
     }
 }

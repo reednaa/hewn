@@ -169,7 +169,7 @@ pub struct Session {
 
 impl Session {
     /// Folders of earlier versions this build can still open, newest first.
-    const EARLIER: [&'static str; 6] = ["v24", "v23", "v22", "v19", "v18", "v17"];
+    const EARLIER: [&'static str; 7] = ["v25", "v24", "v23", "v22", "v19", "v18", "v17"];
     fn save_directory(&self) -> PathBuf { self.options.save_root.join(format!("v{}", archive::VERSION)) }
     pub fn worlds(&self) -> PathBuf { self.save_directory().join("Worlds") }
     pub fn new_file(&self, seed: u64) -> PathBuf {
@@ -444,7 +444,7 @@ impl Session {
         if !path.exists() && self.world.terrain.is_none() {
             // Practice modes began with version 22. Older files only import survival.
             let survival = self.ui.survival && self.slots.mode==0;
-            for directory in &Self::EARLIER[..if survival { 6 } else { 3 }] {
+            for directory in &Self::EARLIER[..if survival { 7 } else { 4 }] {
                 let old=self.options.save_root.join(directory).join(path.file_name().unwrap());
                 if old.is_file(){path=old;break}
             }

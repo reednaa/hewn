@@ -83,6 +83,10 @@ pub struct Meadow {
     max_width: f32,
     pub bins: Vec<Vec<Root>>,
     pub airborne: Vec<Cutting>, pub settled: Vec<Cutting>, pub outside: Vec<Cutting>,
+    /// Micrograms of cut grass that withered away, less what has grown again.
+    pub withered: i64,
+    /// Counts the times that blades grew longer, for the renderer.
+    pub grown: i32,
     pub cuts: i32, pub revision: i32, pub bed_revision: i32,
     pub clock: f32,
     pub remainder: f64,
@@ -101,7 +105,7 @@ impl Meadow {
         Meadow { stems: Vec::new(), retained: Vec::new(), flex: GrassBends::default(), contact: GrassContact::default(), flowers: Blossoms::NONE,
             candidates: Vec::new(), uprooted: Vec::new(), expanded: false, stride: Layout::ACROSS, lines: Layout::DOWN,
             start_grid: v2(Layout::X0, Layout::Z0), checked: Vec::new(), landing_revision: 0, max_lean: 0., max_width: 0., bins: Vec::new(),
-            airborne: Vec::new(), settled: Vec::new(), outside: Vec::new(), cuts: 0, revision: 0, bed_revision: 0, clock: 0., remainder: 0.,
+            airborne: Vec::new(), settled: Vec::new(), outside: Vec::new(), withered: 0, grown: 0, cuts: 0, revision: 0, bed_revision: 0, clock: 0., remainder: 0.,
             mower: Mower::PARKED, random: RNG::new(31973) }
     }
     /// Run `work` with the meadow and its surrounding world side by side.
@@ -323,9 +327,9 @@ impl Meadow {
         blades + heads
     }
     fn cuttings(&self) -> impl Iterator<Item = &Cutting> { self.airborne.iter().chain(&self.settled).chain(&self.outside) }
-    pub fn total(&self) -> i64 { self.standing() + self.cuttings().map(|c| self.weight(c)).sum::<i64>() }
-    /// A cut keeps the exact original blade interval. Ordered by
-    /// source, all the fragments must tile [retained,1] without gaps.
+    pub fn total(&self) -> i64 { self.standing() + self.cuttings().map(|c| self.weight(c)).sum::<i64>() + self.withered }
+    /// A cut keeps the exact original blade interval. Ordered by source, the
+    /// fragments fill [retained,1] without overlap. What is missing withered.
     pub fn conserved(&self) -> bool {
         if self.retained.len() != self.stems.len() { return false; }
         if self.cuttings().any(|c| c.source < 0 || c.source as usize >= self.stems.len() || !(c.lo >= 0. && c.lo < c.hi && c.hi <= 1.)) { return false; }
@@ -334,10 +338,12 @@ impl Meadow {
         pieces.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         let mut top = self.retained.clone();
         for (id, lo, hi) in pieces {
-            if lo != top[id as usize] { return false; }
+            if lo < top[id as usize] { return false; }
             top[id as usize] = hi;
         }
-        top.iter().all(|&h| h == 1.)
+        // Every blade and flower once stood whole.
+        let whole: i64 = self.stems.iter().map(|s| s.micrograms(1.)).sum::<i64>() + self.flowers.heads.iter().map(|h| h.micrograms).sum::<i64>();
+        top.iter().all(|&h| h <= 1.) && self.total() == whole
     }
     pub fn sever(&mut self, id: i32, fraction: f32, base: V3, tip: V3, impulse: V3) {
         let old = self.retained[id as usize];

@@ -264,6 +264,16 @@ Aim at an installed member and press **X** to recover it. Removing a support can
 
 For a compact example, use the **A-frame shelter** guide on level ground. The first placement fixes the site ahead of you. Bring one long log at a time and reopen **Designs** at the bench to continue. Twelve alternating rafters form the roof. The Sheltered indicator checks overhead coverage. To weave a screen, choose two wooden rails, drag to set the gap and use **+ −** to set the number of fibres. The finished assembly can itself become a wall, door or roof piece.
 
+## Keep what you build
+
+The land slowly takes back every change. Footprints close within minutes, chips sink into the litter within the hour and cut grass grows again in an hour or two. An open hole knee deep is a shallow dip after five hours.
+
+- Line a pit with boards, logs or stone and its walls stay up. Put a roof over it to keep the soil dry.
+- Wood rots where it is wet. Keep timber off the ground and under a roof. Oak lasts more than twice as long as pine.
+- Look at a fitted piece with empty hands to read its condition and the cause.
+
+Time stands still while the game is closed.
+
 ## Build and inspect
 
 Run `make body` for [The Living Body](Docs/Body.md#the-living-body). Click the

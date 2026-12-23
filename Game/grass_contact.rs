@@ -349,6 +349,16 @@ impl GrassContact {
         self.next.push(current);
         unchanged.is_none_or(|old| old.revisit)
     }
+    /// Blades grew at these places. A body resting there has to bend them.
+    pub(crate) fn revisit(&mut self, grown: &[V2]) {
+        let mut any = false;
+        for l in &mut self.fixed {
+            if !grown.iter().any(|&p| p.ge(l.lo - 0.1).all() && p.le(l.hi + 0.1).all()) { continue; }
+            l.revisit = true;
+            any = true;
+        }
+        if any { self.seen = None; }
+    }
     pub fn update(m: &mut Meadow, w: &World, dt: f32) {
         if m.stems.is_empty() || !(dt > 0.) { return; }
         let mut contact = std::mem::take(&mut m.contact);

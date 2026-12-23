@@ -16,7 +16,7 @@ pub struct FrameUpload {
     pub supports: Option<Buffer>,
     pub anchors: Option<Buffer>,
     pub grass_revision: i32,
-    pub cuts: i32,
+    pub cuts: i32, pub grown: i32,
     pub bed_revision: i32,
     pub support_count: usize,
     pub structure_revision: i32,
@@ -28,7 +28,7 @@ impl Default for FrameUpload {
     fn default() -> FrameUpload {
         FrameUpload {
             submitted: None, people: None, moving: None, flowers: None, poses: None, supports: None, anchors: None,
-            grass_revision: -1, cuts: -1, bed_revision: -1, support_count: 0, structure_revision: -1,
+            grass_revision: -1, cuts: -1, grown: -1, bed_revision: -1, support_count: 0, structure_revision: -1,
             patches: [0; PATCHES], fractions: Vec::new(), bent: Vec::new(),
         }
     }
@@ -85,9 +85,9 @@ impl FrameUpload {
             self.fractions.clone_from(&m.retained);
             for (&at, &f) in slot.iter().zip(&self.fractions) { dst[at as usize] = still(f); }
         }
-        // Only sever() changes a growing blade's retained fraction and it
-        // increments cuts. Footfalls and recovery can skip this scan entirely.
-        if !first && self.cuts != m.cuts {
+        // Only sever() shortens a blade and it increments cuts. Regrowth
+        // counts in grown. Footfalls and recovery can skip this scan entirely.
+        if !first && (self.cuts, self.grown) != (m.cuts, m.grown) {
             for (i, (old, new)) in self.fractions.chunks_mut(64).zip(m.retained.chunks(64)).enumerate() {
                 if old == new { continue; }
                 for (j, (a, &b)) in old.iter_mut().zip(new).enumerate() {
@@ -98,7 +98,7 @@ impl FrameUpload {
                 }
             }
         }
-        self.cuts = m.cuts;
+        (self.cuts, self.grown) = (m.cuts, m.grown);
         for &id in &self.bent {
             let id = id as usize;
             if m.flex.slot[id] < 0 { dst[slot[id] as usize] = still(m.retained[id]); }

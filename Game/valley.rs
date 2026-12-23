@@ -247,7 +247,7 @@ pub fn valley(w: &mut World) -> Res {
         treeparts::record(&mut shape, id);
         let height = r.range(2.6, 4.3);
         plant(&mut shape, revision, treeparts::Species::Pine, &mut r, -Y * (height * 0.5), height, 0x526743, 1);
-        fall(w, shape, p, direction, height, revision > WorldSpec::FACETED);
+        fall(w, shape, up(p, h), direction, height, revision > WorldSpec::FACETED);
         Ok(())
     })?; }
     w.forest.now = w.age;
@@ -333,9 +333,10 @@ fn bury_stones(w: &mut World, g: &WorldGenerator) {
     Survival::restore_world(w);
 }
 /// Lay a fallen crown on the ground around `p`. Reports whether it found a rest.
-pub(crate) fn fall(w: &mut World, mut shape: Mesh, p: V2, direction: V3, height: f32, laid: bool) -> bool {
+/// `at` carries the generated height, which its saved world was grown with.
+pub(crate) fn fall(w: &mut World, mut shape: Mesh, at: V3, direction: V3, height: f32, laid: bool) -> bool {
     let id = shape.tree_id;
-    let h = w.ground(p.x, p.y);
+    let (p, h) = (at.xz(), at.y);
     let mut pose = shaping::along_ref(up(p, h), direction, Y);
     if laid {
         // Lie along the slope rather than across it.

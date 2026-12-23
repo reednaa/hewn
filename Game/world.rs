@@ -567,7 +567,10 @@ impl World {
         crate::handcraft::Carving::advance(self, eye, dt as f32);
         let spade = if self.tool.primitive { self.survival.inv.find(self.actions.held) } else { None };
         if spade.as_ref().is_some_and(|s| s.id != self.tool.implement) { self.tool.fit(spade.as_ref()); }
-        self.tool.advance(&mut self.bed, eye, dt);
+        {
+            let (housing, plates, index, props, forest) = (&self.housing, &self.ordnance.plates, &self.rock_index, &self.props, &self.forest);
+            self.tool.advance_behind(&mut self.bed, eye, dt, |a, b| crate::nature::solid(housing, plates, index, props, forest, a, b));
+        }
         if self.terrain.is_some() { WaterSystem::advance(self, dt); }
         self.moving.v.clear();
         Storage::update(self);

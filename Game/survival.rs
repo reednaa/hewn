@@ -364,7 +364,7 @@ impl Survival {
         let (node, slope) = (&self.nodes[i], self.ground[i]);
         self.geometry.append(&mut self.mesh, node.solid(), |out| if !node.objects.is_empty() { resource_mesh(out, node, slope) });
     }
-    fn redraw(&mut self, i: usize) {
+    pub(crate) fn redraw(&mut self, i: usize) {
         let (node, slope) = (&self.nodes[i], self.ground[i]);
         self.geometry.replace(&mut self.mesh, i, |out| if !node.objects.is_empty() { resource_mesh(out, node, slope) });
         self.revision += 1;

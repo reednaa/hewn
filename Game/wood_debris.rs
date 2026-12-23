@@ -47,6 +47,8 @@ pub struct WoodChip {
     pub cell_origin: V3,
     pub velocity: V3, pub omega: V3,
     pub age: f32,
+    /// How far the litter has taken it in, below the surface it landed on.
+    pub buried: f32,
     pub settled: bool,
     pub foliage: bool, pub crushed: bool, pub mineral: bool,
 }
@@ -250,7 +252,7 @@ impl WoodDebris {
         for (c, g) in self.chips.iter_mut().zip(&self.cache).filter(|(c, _)| c.settled) {
             let q = c.pose.point(g.center).xz();
             if (q + g.radius).lt(low).any() || (q - g.radius).gt(high).any() { continue; }
-            if lift(w, &c.pose, g.center, g.corners(&self.corners)) < -0.00015 { c.settled = false; changed = true; }
+            if lift(w, &c.pose, g.center, g.corners(&self.corners)) - c.buried < -0.00015 { c.settled = false; changed = true; }
         }
         if changed { self.refresh_poses(); }
     }
@@ -282,6 +284,7 @@ impl WoodDebris {
             if length_squared(c.omega) > sq(60.) { c.omega = unit(c.omega) * 60.; }
             sweep.spent += kg * v * v;
             c.age = 0.;
+            c.buried = 0.;
             c.settled = false;
             changed = true;
         }
@@ -338,11 +341,26 @@ impl WoodDebris {
                 }));
                 if !touched { continue; }
             }
-            let dy = lift(w, &chip.pose, g.center, g.corners(&self.corners));
+            let dy = lift(w, &chip.pose, g.center, g.corners(&self.corners)) - chip.buried;
             if dy.abs() <= 0.0015 { continue; }
             if dy < 0. { chip.settled = false; } else { chip.pose.origin.y += dy; }
             changed = true;
         }
+        if changed { self.refresh_poses(); }
+    }
+    /// Let the pieces that `keep` refuses go. The others keep their contact data.
+    pub(crate) fn weather(&mut self, mut keep: impl FnMut(usize, &mut WoodChip) -> Option<bool>) {
+        self.synchronize();
+        let (mut changed, mut at, mut fate) = (false, 0, Vec::with_capacity(self.chips.len()));
+        self.chips.retain_mut(|c| {
+            let answer = keep(at, c);
+            at += 1;
+            changed |= answer.is_some();
+            fate.push(answer.unwrap_or(true));
+            *fate.last().unwrap()
+        });
+        let mut fate = fate.into_iter();
+        self.cache.retain(|_| fate.next().unwrap());
         if changed { self.refresh_poses(); }
     }
     /// A moved support can change the pose of a resting chip. Its material

@@ -109,7 +109,7 @@ impl Actions {
         if joint.form == Form::Book || joint.parts.is_empty() || !matches!(item, Item::Assembly | Item::Bow | Item::Axe | Item::Pick | Item::Spade | Item::Pack) { return false; }
         if item == w.actions.held && (w.actions.swing > 0. || Self::tool_engaged(w)) { return Self::refuse(w, "Finish using the tool first"); }
         let mut next = w.survival.inv.clone();
-        if !next.take_id(joint.id).is_some_and(|a| Arc::ptr_eq(&a, joint)) || !next.put_stock(&joint.parts) {
+        if !next.take_id(joint.id).is_some_and(|a| Arc::ptr_eq(&a, joint)) || !next.put_stock(&crate::weathering::recovered(joint)) {
             return Self::refuse(w, if item == Item::Pack { "Lighten the pack first" } else { "Make room for the parts" });
         }
         // Keep the recovered inputs first in the same order. A new joint
@@ -709,6 +709,7 @@ impl Actions {
             return if distance(target.sight.location, e.p) > 1.16 { "Move closer to reach the bark" } else { "Click   Strike here      Work around the notch" }.into();
         }
         if id >= 0 { return format!("{}{}", if gated { "" } else if empty { "Click   " } else { "E   " }, w.survival.hint(id)); }
+        if empty && let Some(state) = crate::weathering::aimed(w, e) { return state; }
         if target.tree >= 0 && empty { "Bind a cutting tool" }
         else if w.tool.equipped { "Click   Dig" }
         else if own.motion != Motion::Standard { "Click   Use selected grip" }
@@ -758,6 +759,7 @@ impl Actions {
             }
             w.age += 1;
             w.forest.now = w.age;
+            crate::nature::advance(w);
             if let Some(effect)=StoneDamage::advance(w) {
                 w.stone_effect(&effect);
                 w.actions.sound(Cue::Stone);
