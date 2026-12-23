@@ -255,7 +255,7 @@ impl<'a> HouseFailure<'a> {
             let incidence = if length_squared(hit.normal) > 0.5 { dot(unit(hit.motion), hit.normal).abs() } else { 1. };
             let work = hit.energy * sq(incidence);
             let resistance = if a.item == Item::Stone { a.milligrams() as f32 * 1.0e-6 * 9.81 * (0.051 + 0.86 * a.diameter) }
-                else { sq(a.diameter) * (0.12 + 0.88 * a.flex) * if a.item == Item::Cord { 2730. } else { 355. } };
+                else { sq(a.diameter) * (0.12 + 0.88 * a.flex) * if a.item == Item::Cord { 2730. } else { 355. * treeparts::timber(&a.shape).strength } };
             if work < resistance { return false; }
             let item = a.item;
             self.support_loss(slot, index, item);

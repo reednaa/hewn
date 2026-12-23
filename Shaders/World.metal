@@ -161,8 +161,8 @@ Hit placed(uint vid,Vertex a,constant U& u,device const float2* support){
     if(grained){
         // Place in the original stem. See Engine/grain.rs.
         int x=int((a.attrs>>8)&1023)-512,z=int((a.albedo>>24)|((a.normal>>24)&3)<<8)-512;
-        h.rest=float3(float(x)/800.,float(a.attrs>>18)/512.,float(z)/800.);
-        h.attrs=(a.attrs&255)|Grained|((a.normal>>26)&31)<<8;
+        h.rest=float3(float(x)/800.,float(a.attrs>>19)/256.,float(z)/800.);
+        h.attrs=(a.attrs&255)|Grained|((a.normal>>26)&31)<<8|((a.attrs>>18)&1)<<13;
     }else if((a.attrs&255)==Leaf||(a.attrs&255)==Fallen)h.attrs=(a.attrs&255)|((a.normal>>24)&127)<<8;
     else if((a.attrs&255)==Stone&&a.albedo>>24)h.attrs=Stone|(a.albedo>>24)<<8|(a.attrs>>16?Anchored:0);
     h.position=project(p,u);
@@ -307,7 +307,8 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
     }else if(Cut&&m==Wound){
         if(u.paint.y!=0.)discard_fragment();
         uint3 c=uint3(round(i.color*255.));
-        Skin s=wound(i.rest-float3(0,16,0),c.b|c.g<<8|c.r<<16,(i.attrs>>8)&3,(i.attrs>>10)&7,length(fwidth(i.rest))*.6,u.state.x);
+        float3 q=float3(i.rest.x,(i.rest.y-16.)*.25,i.rest.z);
+        Skin s=wound(q,c.b|c.g<<8|c.r<<16,speciesOf(i.attrs),(i.attrs>>10)&7,length(fwidth(q))*.6,u.state.x);
         if(s.height<-1.)discard_fragment();
         albedo=s.albedo;
         n=relief(n,i.p,s.height);
@@ -321,7 +322,7 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
         gloss=s.gloss;
         natural=true;
     }else if(natural){
-        uint species=(i.attrs>>8)&3,girth=(i.attrs>>10)&7;
+        uint species=speciesOf(i.attrs),girth=(i.attrs>>10)&7;
         float pixel=length(fwidth(i.rest))*.6;
         Skin s=m==Handle?timber(i.rest,species,girth,pixel):bark(i.rest,species,girth,pixel);
         // The mesh colour keeps age, scorching and stains.
@@ -337,8 +338,8 @@ template<bool Cut> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow
         if(b.cover<.5){discard_fragment();return 0.;}
         uint species=(kind&7)-1;
         float3 leafy=albedo*(.60+.72*b.tone);
-        leafy=mix(leafy,leafy*(species==Maple?float3(1.13,.94,.70):float3(.92,1.05,1.10)),b.tone-.4);
-        albedo=mix(leafy,species==Maple?float3(.38,.25,.15):species==Fir?float3(.27,.225,.165):float3(.33,.245,.165),b.rib);
+        leafy=mix(leafy,leafy*(broadleaved(species)?float3(1.13,.94,.70):float3(.92,1.05,1.10)),b.tone-.4);
+        albedo=mix(leafy,species==Maple?float3(.38,.25,.15):broadleaved(species)?float3(.36,.31,.17):species==Fir?float3(.27,.225,.165):float3(.33,.245,.165),b.rib);
         n=normalize(n+.42*clamp(b.lift,-1.,1.)*normalize(cross(n,across+1.e-6)));
     }
     float ndl=dot(n,u.sun.xyz);

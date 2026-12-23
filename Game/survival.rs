@@ -196,6 +196,14 @@ impl Survival {
         }
         SourceContact::default()
     }
+    /// Where the object found by `contact` lies now, if it is still there.
+    pub(crate) fn current(&self, hit: &SourceContact) -> Option<SourceContact> {
+        let node = self.node(hit.id)?;
+        let object = hit.object.as_ref()?;
+        let part = node.objects.iter().position(|a| Arc::ptr_eq(a, object))?;
+        let first = self.geometry.first(hit.id) + node.objects[..part].iter().map(|a| a.shape.v.len() as i32).sum::<i32>();
+        Some(SourceContact { part: part as i32, first, pose: forage::resting_frame(node, object, self.ground[hit.id as usize]), ..hit.clone() })
+    }
     /// Remove the object found by `contact`, or put what is left of it back.
     pub fn replace(&mut self, hit: &SourceContact, remnant: Option<ArtifactRef>) -> bool {
         let Some(object) = &hit.object else { return false };

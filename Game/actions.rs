@@ -44,7 +44,7 @@ impl Default for HintTargets {
     fn default() -> HintTargets { HintTargets { body: Self::UNTESTED, resource: Self::UNTESTED, tree: Self::UNTESTED, sight: Default::default() } }
 }
 /// A wall or a stone between two points.
-fn blocked(w: &World, a: V3, b: V3) -> bool { w.housing.trace(a, b).is_some() || w.rock_index.trace(&w.props, a, b, &mut { V3::ZERO }) }
+pub(crate) fn blocked(w: &World, a: V3, b: V3) -> bool { w.housing.trace(a, b).is_some() || w.rock_index.trace(&w.props, a, b, &mut { V3::ZERO }) }
 
 impl Actions {
     pub const PERIOD: f32 = 0.53;
@@ -660,6 +660,7 @@ impl Actions {
         let (own, inv) = (&w.actions, &w.survival.inv);
         let (empty, striking, drawing) = (!valid_item(own.held), own.striking(), own.drawing_tool());
         if let Some(job) = &w.limbing { return job.hint(); }
+        if let Some(job) = &w.breaking { return job.hint(); }
         if w.housing.active { return String::new(); }
         if w.meadow.mower.equipped { return "Click   Rotor      J / K   Cut height".into(); }
         if w.tool.equipped && w.tool.load.volume() != 0 { return "Right hold   Pour      Shift   Throw".into(); }
@@ -690,11 +691,16 @@ impl Actions {
             if let Some(hold) = crate::limbing::Limbing::offer(w, index, target.sight.face) {
                 return format!("E   {} {mass}     Hold E   {hold}     Click   Cut", if timber.mass > 7. || timber.length > 2.2 { "Haul" } else { "Take" });
             }
+            if let Some(how) = crate::breaking::Breaking::offer(w, e, &target.sight) { return format!("E   {} {mass}     Hold E   {how}{}", if timber.mass > 7. || timber.length > 2.2 { "Haul" } else { "Take" }, if striking { "     Click   Cut" } else { "" }); }
             return format!("E   {}{mass}{}", if timber.mass > 7. || timber.length > 2.2 { "Haul wood   " } else { "Take wood   " }, if striking { "    Click   Cut here" } else { "" });
         }
         let id = Self::hint_resource(w, e, target);
         if id >= 0 && let Some(hold) = crate::limbing::Limbing::source_offer(w, e, id) {
             return format!("E   {}     Hold E   {hold}     Click   Cut", w.survival.hint(id));
+        }
+        if index < 0 && let Some(how) = crate::breaking::Breaking::offer(w, e, &target.sight) {
+            let take = if id >= 0 { format!("E   {}     ", w.survival.hint(id)) } else { String::new() };
+            return format!("{take}Hold E   {how}{}", if striking { "     Click   Strike" } else { "" });
         }
         let gated = id >= 0 && valid_item(w.survival.nodes[id as usize].tool);
         if gated && striking { return format!("Click   {}", w.survival.hint(id)); }
@@ -744,6 +750,7 @@ impl Actions {
                 }
             }
             if w.limbing.is_some() { crate::limbing::Limbing::tick(w, eye, TICK); }
+            if w.breaking.is_some() { crate::breaking::Breaking::tick(w, eye, TICK); }
             if w.party.active!=crate::party::HOST {
                 Archery::animate_player(w,TICK,eye);
                 continue;

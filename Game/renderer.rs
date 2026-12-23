@@ -305,9 +305,11 @@ fn transient(device: &DeviceRef, w: i32, h: i32, format: MTLPixelFormat, ms: boo
 /// The needles and leaves of a shoot, at every size. See `drawLeaves`.
 fn draw_leaves(device: &DeviceRef, shaders: &Library, queue: &Queue) -> Res<Texture> {
     const SIDE: i32 = 512;
+    /// Four arrangements for each of the seven kinds of `botany::kind`.
+    const SHOOTS: usize = 28;
     let td = texture_descriptor(SIDE, SIDE, MTLPixelFormat::RGBA8Unorm, true);
     td.setTextureType(MTLTextureType::Type2DArray);
-    unsafe { td.setArrayLength(12); }
+    unsafe { td.setArrayLength(SHOOTS); }
     td.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite);
     td.setStorageMode(MTLStorageMode::Private);
     let sheet = device.newTextureWithDescriptor(&td).ok_or_else(|| Error::new("Leaf texture allocation failed"))?;
@@ -319,7 +321,7 @@ fn draw_leaves(device: &DeviceRef, shaders: &Library, queue: &Queue) -> Res<Text
     for level in 0..sheet.mipmapLevelCount() {
         e.bytes(&(level as u32), 0);
         let side = (SIDE as usize >> level).max(1);
-        e.dispatchThreads_threadsPerThreadgroup(size(side, side, 12), size(side.min(16), side.min(16), 1));
+        e.dispatchThreads_threadsPerThreadgroup(size(side, side, SHOOTS), size(side.min(16), side.min(16), 1));
     }
     e.endEncoding();
     cmd.commit();

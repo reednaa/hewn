@@ -209,12 +209,12 @@ impl Play {
                 c.using = ticks;
                 c.status = "running".into();
             }
-            Key { code, down, shift } => {
+            Key { code, down, shift, repeat } => {
                 if code >= 256 {
                     fail!("Invalid key")
                 }
                 if down {
-                    self.key_down(None, code, shift, false);
+                    self.key_down(None, code, shift, repeat);
                 } else {
                     Input::Release(code).apply(self);
                 }

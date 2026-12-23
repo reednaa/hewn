@@ -3,6 +3,7 @@ pub use engine::{adaptive, contact, debris_culling, error, fracture_patch, geome
 #[cfg(test)] mod adaptive_checks;
 pub mod ordnance;
 pub mod breach;
+pub mod breaking;
 pub mod actions;
 pub mod party;
 pub mod aid;
@@ -136,6 +137,7 @@ pub mod wildlife;
 pub mod windfall;
 pub mod wood_atoms;
 pub mod wood_debris;
+pub mod woodland;
 pub mod work_session;
 pub mod workbench;
 pub mod world;

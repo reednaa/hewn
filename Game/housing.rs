@@ -567,7 +567,7 @@ impl Housing {
             if gap.abs() > 0.03 || w.water_depth(j.pin.xz()) > 0.03 { return issue("Find dry ground beneath the bench"); }
             j.pose.origin.y -= gap;
             j.pin.y -= gap;
-            j.capacity = max(900., 1.4e6 * sq(member.diameter));
+            j.capacity = max(900., 1.4e6 * sq(member.diameter) * treeparts::timber(&member.shape).strength);
         } else if !self.supports_snap() || self.fit == Fit::Join {
             let why = self.structure.seat(w, j, inv, self.supports_snap());
             if !why.is_empty() { return Some(why.into()); }

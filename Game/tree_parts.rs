@@ -2,7 +2,7 @@ pub use crate::artifact::*;
 
 pub mod treeparts {
     use super::*;
-    pub use crate::grain::{Grain, Species, Stock};
+    pub use crate::grain::{Grain, Species, Stock, Wood};
     use std::sync::Arc;
 
     #[derive(Clone, Copy, Debug)]
@@ -39,6 +39,17 @@ pub mod treeparts {
         let k = l.sides as f32 * (TAU / l.sides as f32).sin() / 6.;
         k * distance(l.a, l.b) * (sq(l.r0) + l.r0 * l.r1 + sq(l.r1))
     }
+    /// What a limb is made of, read from its own surface.
+    pub fn species(m: &Mesh, l: &TreeLimb) -> Species {
+        m.v[l.first as usize..(l.first + l.count) as usize].iter().find_map(|v| v.grain()).map_or(Species::Pine, |g| g.species)
+    }
+    /// The wood of a limb in its present state.
+    pub fn wood(m: &Mesh, l: &TreeLimb) -> Wood { species(m, l).wood().rotted(m.decay) }
+    /// The wood of a whole piece. Work at the bench leaves the grain on its
+    /// faces, so a dressed pole is still oak and a rotten one still rotten.
+    pub fn timber(m: &Mesh) -> Wood {
+        m.v.iter().find_map(|v| v.grain()).map_or(Species::Pine, |g| g.species).wood().rotted(m.decay)
+    }
     pub fn weight(m: &Mesh, l: &TreeLimb) -> u32 {
         if l.role == TreeRole::Foliage {
             let mut area = 0f32;
@@ -50,7 +61,9 @@ pub mod treeparts {
         }
         // Density is seeded once per living tree. Subdivision divides the
         // measured integer mass, so repeated cuts cannot duplicate a gram.
-        let density = 410. + (hash32(fold(m.tree_id)) % 153) as f32;
+        let sound = species(m, l).wood();
+        let heavy = Wood { density: sound.density + (hash32(fold(m.tree_id)) % sound.spread) as f32, ..sound };
+        let density = heavy.rotted(m.decay).density;
         max(1, (volume(l) * density * 1000.).round() as i64) as u32
     }
 
@@ -294,7 +307,8 @@ pub mod treeparts {
         let n = source.limbs.len();
         let mut moves = vec![false; n];
         let mut remap = vec![-1i32; n];
-        let (mut low, mut high) = (Mesh { tree_id: source.tree_id, ..Default::default() }, Mesh { tree_id: source.tree_id, ..Default::default() });
+        let piece = || Mesh { tree_id: source.tree_id, decay: source.decay, ..Default::default() };
+        let (mut low, mut high) = (piece(), piece());
         let mut count = 0usize;
         for i in 0..n {
             let l = &source.limbs[i];

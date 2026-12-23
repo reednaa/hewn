@@ -79,6 +79,11 @@ path = "Tests/scars.rs"
 harness = false
 
 [[test]]
+name = "breaking"
+path = "Tests/breaking.rs"
+harness = false
+
+[[test]]
 name = "footing"
 path = "Tests/footing.rs"
 harness = false
@@ -358,6 +363,10 @@ path = "Trials/Housing/sill.rs"
 [[example]]
 name = "expedition"
 path = "Trials/Landscape/expedition.rs"
+
+[[example]]
+name = "landscape_plants"
+path = "Trials/Landscape/plants.rs"
 
 [[example]]
 name = "landscape_field"

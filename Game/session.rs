@@ -163,7 +163,7 @@ pub struct Session {
 
 impl Session {
     /// Folders of earlier versions this build can still open, newest first.
-    const EARLIER: [&'static str; 5] = ["v23", "v22", "v19", "v18", "v17"];
+    const EARLIER: [&'static str; 6] = ["v24", "v23", "v22", "v19", "v18", "v17"];
     fn save_directory(&self) -> PathBuf { self.options.save_root.join(format!("v{}", archive::VERSION)) }
     pub fn worlds(&self) -> PathBuf { self.save_directory().join("Worlds") }
     pub fn new_file(&self, seed: u64) -> PathBuf {
@@ -438,7 +438,7 @@ impl Session {
         if !path.exists() && self.world.terrain.is_none() {
             // Practice modes began with version 22. Older files only import survival.
             let survival = self.ui.survival && self.slots.mode==0;
-            for directory in &Self::EARLIER[..if survival { 5 } else { 2 }] {
+            for directory in &Self::EARLIER[..if survival { 6 } else { 3 }] {
                 let old=self.options.save_root.join(directory).join(path.file_name().unwrap());
                 if old.is_file(){path=old;break}
             }
@@ -764,7 +764,7 @@ impl Session {
                 forest.debris.chips.len(), fall.peak_stone, fall.point.x, fall.point.y, fall.point.z, fall.peak_earth,
                 fall.displaced as f64 / LITRE as f64, forest.active);
             eprintln!("Branch breaks {} | failed bonds {} | {:.3} MPa peak nominal demand before fracture | {minerals} mineral cells, {:.3} g | edge loss {:.3} g",
-                fall.branch_breaks, fall.branch_bonds, fall.peak_strain * BranchStrain::MODULUS * 0.000001, mineral_mass as f64 * 0.001,
+                fall.branch_breaks, fall.branch_bonds, fall.peak_strain * Bend::PINE * 0.000001, mineral_mass as f64 * 0.001,
                 w.actions.edge.loss as f64 * 0.001);
         }
         let grass = &w.meadow;

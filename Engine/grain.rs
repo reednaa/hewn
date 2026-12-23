@@ -3,16 +3,50 @@
 //! rings and rays are drawn from it, so they stay with the wood through every
 //! cut, fall, transform and save.
 //!
-//! `attrs`   8..18 x, 18..32 along
+//! `attrs`   8..18 x, 18 species, high bit, 19..32 along
 //! `albedo` 24..32 z, low bits
-//! `normal` 24..26 z, high bits, 26..28 species, 28..31 girth, 31 present
+//! `normal` 24..26 z, high bits, 26..28 species, low bits, 28..31 girth, 31 present
+//!
+//! Up to save version 24 bit 18 was the finest step along the stem. Clearing
+//! it turns an old vertex into a new one, two millimetres off at most.
 use crate::mesh::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[repr(u32)]
-pub enum Species { #[default] Pine, Maple, Fir, Hazel }
+pub enum Species { #[default] Pine, Maple, Fir, Hazel, Birch, Oak, Willow, Juniper }
+/// How the wood of a species behaves. Weight, cutting, bending and breaking
+/// all read this one table.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Wood {
+    /// Kilograms per cubic metre of the lightest tree, and how far others exceed it.
+    pub density: f32, pub spread: u32,
+    /// Stress at failure and work to part the fibres, relative to pine.
+    pub strength: f32,
+    /// Effective longitudinal modulus of the green wood in Pa.
+    pub modulus: f32,
+}
 impl Species {
-    pub fn from_index(i: u32) -> Species { [Species::Pine, Species::Maple, Species::Fir, Species::Hazel][i as usize & 3] }
+    pub const ALL: [Species; 8] = [Species::Pine, Species::Maple, Species::Fir, Species::Hazel, Species::Birch, Species::Oak, Species::Willow, Species::Juniper];
+    pub fn from_index(i: u32) -> Species { Self::ALL[i as usize & 7] }
+    pub fn wood(self) -> Wood {
+        let wood = |density, spread, strength, modulus| Wood { density, spread, strength, modulus };
+        match self {
+            // The four species of revision 2 share one wood. Saved worlds rely on it.
+            Species::Pine | Species::Maple | Species::Fir | Species::Hazel => wood(410., 153, 1., 3.5e9),
+            Species::Birch => wood(540., 90, 1.15, 4.2e9),
+            Species::Oak => wood(660., 110, 1.4, 4.4e9),
+            Species::Willow => wood(370., 80, 0.9, 2.1e9),
+            Species::Juniper => wood(500., 80, 1.05, 2.6e9),
+        }
+    }
+}
+
+impl Wood {
+    /// The same wood after rot. It loses strength well before it loses weight.
+    pub fn rotted(self, decay: u8) -> Wood {
+        let rot = decay as f32 / 255.;
+        Wood { density: self.density * (1. - 0.45 * rot), strength: self.strength * (1. - 0.88 * rot), modulus: self.modulus * (1. - 0.8 * rot), ..self }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -26,9 +60,9 @@ pub struct Grain {
 impl Grain {
     /// Transverse and longitudinal steps, and the reach from the pith.
     const FINE: f32 = 1. / 800.;
-    const LONG: f32 = 1. / 512.;
+    const LONG: f32 = 1. / 256.;
     const REACH: f32 = 511.;
-    const LENGTH: f32 = 16383.;
+    const LENGTH: f32 = 8191.;
     pub fn girth(radius: f32) -> u32 { clamp((radius / 0.012).log2().round() as i32, 0, 7) as u32 }
 }
 impl Vertex {
@@ -39,17 +73,20 @@ impl Vertex {
         if !self.grained() { return None; }
         let x = ((self.attrs >> 8) & 1023) as f32 - 512.;
         let z = ((self.albedo >> 24) | ((self.normal >> 24) & 3) << 8) as f32 - 512.;
-        Some(Grain { p: v3(x * Grain::FINE, (self.attrs >> 18) as f32 * Grain::LONG, z * Grain::FINE),
-            species: Species::from_index(self.normal >> 26), girth: (self.normal >> 28) & 7 })
+        Some(Grain { p: v3(x * Grain::FINE, (self.attrs >> 19) as f32 * Grain::LONG, z * Grain::FINE),
+            species: Species::from_index((self.normal >> 26) & 3 | (self.attrs >> 16) & 4), girth: (self.normal >> 28) & 7 })
     }
     #[inline] pub fn set_grain(&mut self, g: Grain) {
         let across = |v: f32| (clamp((v / Grain::FINE).round(), -Grain::REACH, Grain::REACH) + 512.) as u32;
         let (x, z) = (across(g.p.x), across(g.p.z));
         let y = clamp((g.p.y / Grain::LONG).round(), 0., Grain::LENGTH) as u32;
-        self.attrs = (self.attrs & 255) | x << 8 | y << 18;
+        let species = g.species as u32;
+        self.attrs = (self.attrs & 255) | x << 8 | (species >> 2) << 18 | y << 19;
         self.albedo = (self.albedo & 0xffffff) | (z & 255) << 24;
-        self.normal = (self.normal & 0xffffff) | (z >> 8) << 24 | (g.species as u32) << 26 | (g.girth & 7) << 28 | 1 << 31;
+        self.normal = (self.normal & 0xffffff) | (z >> 8) << 24 | (species & 3) << 26 | (g.girth & 7) << 28 | 1 << 31;
     }
+    /// Bring a vertex saved up to version 24 into today's packing.
+    #[inline] pub fn repack(&mut self) { if self.grained() { self.attrs &= !(1 << 18); } }
     /// Without its place in a stem.
     #[inline] pub fn plain(mut self) -> Vertex {
         if self.grained() { self.attrs &= 255; self.albedo &= 0xffffff; self.normal &= 0xffffff; }
@@ -140,10 +177,35 @@ mod checks {
         let near = |t: Stock| for v in &m.v {
             assert!(distance(t.local(v.pos()), s.local(v.pos())) < 0.004, "{t:?} {s:?}");
             let g = v.grain().unwrap();
-            assert!(distance(g.p, s.local(v.pos())) < 0.0016 && g.species == Species::Fir && g.girth == 5);
+            assert!(distance(g.p, s.local(v.pos())) < 0.0023 && g.species == Species::Fir && g.girth == 5);
             assert_eq!((v.attrs & 255, v.albedo & 0xffffff, v.anchor()), (TIMBER, 0x76503c, 0));
         };
         near(Stock::of(&m, &l).unwrap());
         near(Stock::fit(&m.v[..3]).unwrap());
+    }
+    #[test]
+    fn every_species_survives_packing() {
+        for (i, species) in Species::ALL.into_iter().enumerate() {
+            assert_eq!(species as usize, i);
+            for y in [0., 7.3, 31.9] {
+                let g = Grain { p: v3(0.2, y, -0.4), species, girth: 7 };
+                let mut v = Vertex { attrs: TIMBER, albedo: 0x76503c, ..Vertex::default() };
+                v.set_grain(g);
+                let read = v.grain().unwrap();
+                assert!(read.species == species && read.girth == 7 && distance(read.p, g.p) < 0.0023, "{read:?}");
+                assert_eq!((v.attrs & 255, v.albedo & 0xffffff), (TIMBER, 0x76503c));
+            }
+        }
+    }
+    /// Packing of version 24: two bits of species, and 1/512 m along the stem.
+    #[test]
+    fn old_vertices_repack() {
+        for y in [0u32, 1, 4097, 16383] { for species in 0..4 {
+            let mut v = Vertex { attrs: HANDLE | 700 << 8 | y << 18, albedo: 9 << 24, normal: 1 << 24 | species << 26 | 3 << 28 | 1 << 31, ..Vertex::default() };
+            v.repack();
+            let g = v.grain().unwrap();
+            assert!(g.species as u32 == species && g.girth == 3 && (g.p.y - y as f32 / 512.).abs() < 0.002);
+            assert_eq!((g.p.x, g.p.z), (188. / 800., -247. / 800.));
+        } }
     }
 }

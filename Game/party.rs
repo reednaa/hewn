@@ -30,6 +30,7 @@ pub struct Player {
     pub notebook: work::Notebook,
     pub carving: crate::handcraft::Carving,
     pub limbing: Option<crate::limbing::Limbing>,
+    pub breaking: Option<crate::breaking::Breaking>,
     pub building: Box<Housing>,
     pub finding: bool,
     pub book_clock: f32,
@@ -150,7 +151,7 @@ impl World {
         swap(&mut self.home.finding, &mut p.finding);
         self.housing.swap_view(&mut p.building);
         macro_rules! personal { ($($field:ident)*)=>{$(swap(&mut self.$field,&mut p.$field);)*}; }
-        personal!(body tool actions notebook carving limbing aim book_clock);
+        personal!(body tool actions notebook carving limbing breaking aim book_clock);
         swap(&mut self.actions.airborne, &mut p.actions.airborne);
         let (a, b) = (&mut self.actions.bow, &mut p.actions.bow);
         swap(&mut a.shafts, &mut b.shafts);

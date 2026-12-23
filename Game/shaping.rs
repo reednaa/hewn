@@ -216,6 +216,7 @@ pub mod shaping {
     pub fn cleave(original: &Mesh, axis: V3, offset: f32, section: Option<&Section>) -> Split {
         let mut cut = Split { axis, offset, ..Default::default() };
         (cut.left.scars, cut.right.scars) = (original.scars.clone(), original.scars.clone());
+        (cut.left.decay, cut.right.decay) = (original.decay, original.decay);
         // The triangle behind each seam and its size locate the section in its stem.
         let (mut grown, mut sources) = (Vec::<f32>::new(), Vec::<&[Vertex]>::new());
         for src in original.v.chunks_exact(3) {
