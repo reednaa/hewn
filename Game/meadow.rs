@@ -142,18 +142,18 @@ impl Meadow {
     /// `advance` on bare soil.
     pub fn advance_bed(&mut self, bed: &Bed, eye: Eye, dt: f64) { self.integrate(bed, eye, dt, |_, soil| soil); }
     /// Cover a whole generated valley instead of the study area.
-    pub fn expand(&mut self) {
+    pub fn expand(&mut self, bed: &Bed) {
         self.expanded = true;
-        self.stride = Bed::WIDE;
-        self.lines = Bed::WIDE;
-        self.start_grid = V2::splat(-WorldSpec::HALF as f32);
-        let n = (Bed::WIDE * Bed::WIDE) as usize;
+        self.stride = bed.extent.wide();
+        self.lines = bed.extent.wide();
+        self.start_grid = V2::splat(-bed.extent.half());
+        let n = (bed.extent.wide() * bed.extent.wide()) as usize;
         self.checked.resize(n, 0);
         self.bins.resize(n, Vec::new());
     }
     /// Search bin of the roots on one soil cell.
     pub fn bin(&self, bed: &Bed, cell: i32) -> usize {
-        (if self.expanded { Bed::patch_of(bed.cells[cell as usize].source as i32) } else { Layout::block(cell % Layout::COLS, cell / Layout::COLS) }) as usize
+        (if self.expanded { bed.patch_of(bed.cells[cell as usize].source as i32) } else { Layout::block(cell % Layout::COLS, cell / Layout::COLS) }) as usize
     }
     /// `tip` is the horizontal lean, `normal` the half width of the base.
     pub fn plant(&mut self, bed: &Bed, p: V2, tip: V2, normal: V2, height: f32, color: C) -> bool {

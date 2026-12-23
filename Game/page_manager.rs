@@ -24,41 +24,40 @@ fn smooth_fan(t: &mut [Vertex]) {
     for v in t { v.normal = n; }
 }
 impl PageManager {
-    const SIDE: i32 = WorldSpec::SIDE;
-    pub const COUNT: usize = (WorldSpec::SIDE * WorldSpec::SIDE) as usize;
     const CELLS: i32 = WorldSpec::PAGE * Layout::PER_METRE;
     const TILES: i32 = Self::CELLS / Layout::TILE;
     pub const PANELS: usize = (Self::TILES * Self::TILES) as usize;
     pub const VERTICES: usize = (Layout::TILE * Layout::TILE * 18) as usize;
     pub fn new(generator: Arc<WorldGenerator>) -> PageManager {
-        PageManager { running: Vec::new(), generator: Some(generator), queued: vec![false; Self::COUNT] }
+        let count = (generator.extent().side() * generator.extent().side()) as usize;
+        PageManager { running: Vec::new(), generator: Some(generator), queued: vec![false; count] }
     }
     /// Patch of the bed under panel `k` of a page.
-    #[inline] pub fn patch(page: usize, k: usize) -> usize {
+    #[inline] pub fn patch(land: Extent, page: usize, k: usize) -> usize {
         let (page, k) = (page as i32, k as i32);
-        ((page / Self::SIDE * Self::TILES + k / Self::TILES) * Bed::WIDE + page % Self::SIDE * Self::TILES + k % Self::TILES) as usize
+        ((page / land.side() * Self::TILES + k / Self::TILES) * land.wide() + page % land.side() * Self::TILES + k % Self::TILES) as usize
     }
-    #[inline] pub fn index(p: V2) -> usize { WorldSpec::page_at(p) as usize }
-    #[inline] pub fn range(a: usize, b: usize) -> i32 {
+    #[inline] pub fn index(land: Extent, p: V2) -> usize { land.page_at(p) as usize }
+    #[inline] pub fn range(land: Extent, a: usize, b: usize) -> i32 {
         let (a, b) = (a as i32, b as i32);
-        (a / Self::SIDE - b / Self::SIDE).abs().max((a % Self::SIDE - b % Self::SIDE).abs())
+        (a / land.side() - b / land.side()).abs().max((a % land.side() - b % land.side()).abs())
     }
-    pub fn distance2(eye: V2, page: usize) -> f32 {
-        let q = eye - WorldSpec::corner(page as i32);
+    pub fn distance2(land: Extent, eye: V2, page: usize) -> f32 {
+        let q = eye - land.corner(page as i32);
         length_squared(q - vclamp(q, V2::ZERO, V2::splat(WorldSpec::PAGE as f32)))
     }
-    #[inline] fn origin(page: usize) -> (i32, i32) {
-        ((page as i32 % Self::SIDE - Self::SIDE / 2) * Self::CELLS, (page as i32 / Self::SIDE - Self::SIDE / 2) * Self::CELLS)
+    #[inline] fn origin(land: Extent, page: usize) -> (i32, i32) {
+        ((page as i32 % land.side() - land.side() / 2) * Self::CELLS, (page as i32 / land.side() - land.side() / 2) * Self::CELLS)
     }
     /// Append one square of complete cells, displaced by `change`.
     pub fn panel(dst: &mut Mesh, g: &WorldGenerator, page: usize, k: usize, change: Option<&Bed>) -> Bounds {
         let mut bounds = Bounds::default();
-        let (x0, z0) = Self::origin(page);
+        let (x0, z0) = Self::origin(g.extent(), page);
         let (i0, j0) = (x0 + k as i32 % Self::TILES * Layout::TILE, z0 + k as i32 / Self::TILES * Layout::TILE);
         for j in j0..j0 + Layout::TILE {
             let f = Footprint::new(j);
             for i in i0..i0 + Layout::TILE {
-                let id = WorldSpec::key(i, j);
+                let id = g.extent().key(i, j);
                 let base = v2(i as f32, j as f32);
                 let site = (base + f.center) * Layout::PITCH;
                 let h = g.height(site);
@@ -78,7 +77,7 @@ impl PageManager {
                     bounds.include(right);
                     dst.tri(center, left, right, c, EARTH | ((cover + 1) << 8));
                     if let Some(b) = change {
-                        let d = delta - b.offset_at(Bed::adjacent(id, (n as i32 + 5) % 6));
+                        let d = delta - b.offset_at(b.adjacent(id, (n as i32 + 5) % 6));
                         if d > 0.000001 {
                             let (a, b) = (left - Y * d, right - Y * d);
                             bounds.include(a);
@@ -118,11 +117,11 @@ impl PageManager {
     pub fn distant(g: &WorldGenerator, page: usize, changed: Option<&Bed>) -> Mesh {
         const STEP: i32 = 16;
         let mut m = Mesh::default();
-        let (x0, z0) = Self::origin(page);
+        let (x0, z0) = Self::origin(g.extent(), page);
         let (x1, z1) = (x0 + Self::CELLS, z0 + Self::CELLS);
         let point = |i: i32, j: i32, k: usize| {
             let p = (v2(i as f32, j as f32) + Footprint::new(j).rim[k]) * Layout::PITCH;
-            up(p, g.height(p) + changed.map_or(0., |b| b.offset_at(WorldSpec::site_at(p))))
+            up(p, g.height(p) + changed.map_or(0., |b| b.offset_at(b.extent.site_at(p))))
         };
         // Colour and slope belong to the lattice, so neighbouring squares and
         // pages blend instead of meeting in steps.
@@ -171,7 +170,9 @@ impl PageManager {
     }
     /// Hand over the finished pages near the eye and start building the next.
     pub fn prepare(&mut self, device: &DeviceRef, eye: V2, mut accept: impl FnMut(usize, Geometry)) -> Res {
-        let center = Self::index(eye);
+        let Some(g) = &self.generator else { return Ok(()) };
+        let land = g.extent();
+        let center = Self::index(land, eye);
         let mut i = 0;
         while i < self.running.len() {
             let result = match self.running[i].1.try_recv() {
@@ -180,16 +181,15 @@ impl PageManager {
                 Err(TryRecvError::Disconnected) => Err(crate::error::Error::new("Terrain worker stopped")),
             };
             let (id, _) = self.running.remove(i);
-            if Self::range(center, id) > 2 { self.queued[id] = false; continue; }
+            if Self::range(land, center, id) > 2 { self.queued[id] = false; continue; }
             match result {
                 Ok(page) => accept(id, page),
                 Err(e) => { self.queued[id] = false; return Err(e); }
             }
         }
-        let Some(g) = &self.generator else { return Ok(()) };
-        for d in 0..=2 { for i in 0..Self::COUNT {
+        for d in 0..=2 { for i in 0..self.queued.len() {
             if self.running.len() >= 2 { return Ok(()); }
-            if self.queued[i] || Self::range(i, center) != d || Self::distance2(eye, i) >= sq(14.) { continue; }
+            if self.queued[i] || Self::range(land, i, center) != d || Self::distance2(land, eye, i) >= sq(14.) { continue; }
             let generator = Arc::downgrade(g);
             let device = device.retain();
             let Some(work) = crate::scheduler::try_background(move || autoreleasepool(|_| {

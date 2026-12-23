@@ -17,13 +17,13 @@ use expedition::Expedition;
 fn flume(game: &mut Session) -> Res<Eye> {
     let mut g = WorldGenerator::new(game.options.world_seed);
     g.generate();
-    const N: usize = WorldGenerator::N as usize;
-    for j in 0..N {
-        for i in 0..N {
+    let n = g.samples();
+    for j in 0..n {
+        for i in 0..n {
             let (x, z) = (0.5 * i as f32 - 120., 0.5 * j as f32 - 120.);
             let bank = smooth(0.69, 1.5, x.abs());
             let bed = 0.24 + 0.014 * z + 0.91 * bank + 0.9 * smooth(10., 12., z.abs());
-            let y = &mut g.elevation[j * N + i];
+            let y = &mut g.elevation[j * n + i];
             *y = blend(bed, *y, smooth(0., 6., max(x.abs() - 3., z.abs() - 12.)));
         }
     }
@@ -64,8 +64,8 @@ fn flume(game: &mut Session) -> Res<Eye> {
     w.housing.structure.nodes = nodes;
     w.housing.restore_frame();
     let f = &mut w.water;
-    for i in 0..WaterSystem::COUNT {
-        let p = WaterSystem::position(i);
+    for i in 0..f.count() {
+        let p = f.position(i);
         if p.x.abs() > 3. || p.y.abs() > 11. { continue; }
         let c = &mut f.cells[i as usize];
         c.depth = max(0., 0.29 + smooth(1.6, 3.9, p.y) * 0.77 - c.bed) as f64;
@@ -123,7 +123,7 @@ fn run() -> Res {
             for i in 0..opt.frames {
                 if i % 15 == 0 {
                     let f = &s.world.water;
-                    let depth = |z| f.cells[WaterSystem::id(v2(0.25, z)) as usize].depth;
+                    let depth = |z| f.cells[f.id(v2(0.25, z)) as usize].depth;
                     eprintln!("{:.1}s {} members. Upstream {:.3}, downstream {:.3} m", i as f32 / 30., s.world.housing.structure.nodes.len(), depth(0.25), depth(-2.25));
                 }
                 for _ in 0..2 { s.world.step(e, 1. / 60.); }

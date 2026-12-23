@@ -24,7 +24,7 @@ pub struct Page {
     revision: i32, fine_revision: i32,
 }
 #[derive(Default)]
-pub struct ValleyDraw { manager: PageManager, pub pages: Vec<Page>, pub eye: V2, center: usize, fan: Option<Buffer> }
+pub struct ValleyDraw { manager: PageManager, pub pages: Vec<Page>, pub eye: V2, center: usize, land: Extent, fan: Option<Buffer> }
 impl ValleyDraw {
     /// Pages with their full mesh resident.
     pub fn detailed(&self) -> usize { self.pages.iter().filter(|p| p.full.count > 0).count() }
@@ -35,16 +35,18 @@ impl ValleyDraw {
         if self.fan.is_none() { self.fan = Buffer::with(device, &FAN); }
         let g = &**terrain;
         self.manager = PageManager::new(terrain.clone());
-        let start = P::index(w.spawn.p.xz());
+        let land = g.extent();
+        self.land = land;
+        let start = P::index(land, w.spawn.p.xz());
         // Each page is built and uploaded by one worker.
-        let mut work: Vec<(Page, Res)> = (0..P::COUNT).map(|_| (Page::default(), Ok(()))).collect();
+        let mut work: Vec<(Page, Res)> = (0..self.manager.queued.len()).map(|_| (Page::default(), Ok(()))).collect();
         work_each(&mut work, |i, (page, result)| {
             let m = P::distant(g, i, None);
             for v in &m.v { page.bounds.include_vertex(v); }
             page.bounds.lo -= v3(0.08, 1.5, 0.08);
             page.bounds.hi += v3(0.08, 1.5, 0.08);
             *result = page.coarse.set(device, &m);
-            if result.is_ok() && P::range(i, start) <= 1 { *result = P::fine(device, g, i).map(|full| page.full = full); }
+            if result.is_ok() && P::range(land, i, start) <= 1 { *result = P::fine(device, g, i).map(|full| page.full = full); }
         });
         for (i, (page, result)) in work.into_iter().enumerate() {
             result?;
@@ -55,26 +57,26 @@ impl ValleyDraw {
     }
     pub fn focus(&mut self, device: &DeviceRef, b: &Bed, eye: V2) -> Res {
         self.eye = eye;
-        self.center = P::index(eye);
+        self.center = P::index(b.extent, eye);
         let ValleyDraw { manager, pages, center, .. } = self;
         manager.prepare(device, eye, |id, full| pages[id].full = full)?;
         let Some(g) = &b.terrain else { return Ok(()) };
         for (i, page) in pages.iter_mut().enumerate() {
             if page.revision != b.revision {
-                if (0..P::PANELS).any(|k| b.stamps[P::patch(i, k)] > page.revision) { page.coarse.set(device, &P::distant(g, i, Some(b)))?; }
+                if (0..P::PANELS).any(|k| b.stamps[P::patch(b.extent, i, k)] > page.revision) { page.coarse.set(device, &P::distant(g, i, Some(b)))?; }
                 page.revision = b.revision;
             }
             if page.full.count == 0 { continue; }
-            if P::distance2(eye, i) > sq(17.) {
+            if P::distance2(b.extent, eye, i) > sq(17.) {
                 page.full = Geometry::default();
                 page.edits.clear();
                 page.fine_revision = 0;
                 manager.queued[i] = false;
                 continue;
             }
-            if page.fine_revision == b.revision || P::range(i, *center) > 1 { continue; }
+            if page.fine_revision == b.revision || P::range(b.extent, i, *center) > 1 { continue; }
             for k in 0..P::PANELS {
-                let stamp = b.stamps[P::patch(i, k)];
+                let stamp = b.stamps[P::patch(b.extent, i, k)];
                 if stamp <= page.fine_revision { continue; }
                 let mut m = Mesh::default();
                 let bounds = P::panel(&mut m, g, i, k, Some(b));
@@ -92,7 +94,7 @@ impl ValleyDraw {
         let fan = self.fan.as_ref().filter(|_| flat);
         for (i, p) in self.pages.iter().enumerate() {
             if view.is_some_and(|v| !v.sees(&p.bounds)) { continue; }
-            if p.full.count == 0 || P::distance2(self.eye, i) > sq(7.5) { p.coarse.draw(encoder, None); continue; }
+            if p.full.count == 0 || P::distance2(self.land, self.eye, i) > sq(7.5) { p.coarse.draw(encoder, None); continue; }
             // Test intact runs against their original panel bounds. An edit
             // can extend above or below them, so it has a separate test.
             let send = |start: usize, end: usize| if start < end {

@@ -90,22 +90,21 @@ impl IndexMut<usize> for Rims {
 /// Permanent integer site to local handle, in tiles of 16 by 16 sites.
 /// Untouched tiles take one pointer and a lookup never waits.
 #[derive(Default, Debug)]
-pub struct Addresses { tiles: Box<[OnceLock<Box<[AtomicI32; 256]>>]>, size: AtomicUsize }
+pub struct Addresses { columns: usize, tiles: Box<[OnceLock<Box<[AtomicI32; 256]>>]>, size: AtomicUsize }
 impl Addresses {
-    const ACROSS: usize = WorldSpec::COLUMNS as usize / 16;
-    fn new() -> Self { Addresses { tiles: (0..Self::ACROSS * Self::ACROSS).map(|_| OnceLock::new()).collect(), size: AtomicUsize::new(0) } }
-    #[inline(always)] fn split(source: i32) -> (usize, usize) {
-        let (x, z) = (source as usize % WorldSpec::COLUMNS as usize, source as usize / WorldSpec::COLUMNS as usize);
-        ((z >> 4) * Self::ACROSS + (x >> 4), (z & 15) * 16 + (x & 15))
+    fn new(columns: usize) -> Self { Addresses { columns, tiles: (0..columns / 16 * (columns / 16)).map(|_| OnceLock::new()).collect(), size: AtomicUsize::new(0) } }
+    #[inline(always)] fn split(&self, source: i32) -> (usize, usize) {
+        let (x, z) = (source as usize % self.columns, source as usize / self.columns);
+        ((z >> 4) * (self.columns / 16) + (x >> 4), (z & 15) * 16 + (x & 15))
     }
     #[inline] pub fn find(&self, source: i32) -> Option<i32> {
-        if source < 0 { return None; }
-        let (tile, k) = Self::split(source);
+        if source < 0 || self.columns == 0 { return None; }
+        let (tile, k) = self.split(source);
         let id = self.tiles.get(tile)?.get()?[k].load(Ordering::Acquire);
         (id >= 0).then_some(id)
     }
     fn insert(&self, source: i32, id: i32) {
-        let (tile, k) = Self::split(source);
+        let (tile, k) = self.split(source);
         self.tiles[tile].get_or_init(|| Box::new([const { AtomicI32::new(-1) }; 256]))[k].store(id, Ordering::Release);
         self.size.fetch_add(1, Ordering::Relaxed);
     }
@@ -147,6 +146,7 @@ pub struct Bed {
     /// An untouched cell is implicit. Its integer site is permanent. Dense
     /// indices are local handles only and are never serialized in a seeded world.
     pub terrain: Option<Arc<WorldGenerator>>,
+    pub extent: Extent,
     pub addresses: Addresses,
     /// Serialises activation, which keeps the handles of the parallel stores equal.
     growth: Mutex<()>,
@@ -173,7 +173,6 @@ impl Bed {
     pub const TILE: i32 = Layout::TILE;
     pub const ACROSS: i32 = Layout::ACROSS;
     pub const DOWN: i32 = Layout::DOWN;
-    pub const WIDE: i32 = WorldSpec::COLUMNS / Layout::TILE;
     #[inline(always)] pub fn index(i: i32, j: i32) -> i32 { Layout::index(i, j) }
     #[inline(always)] pub fn inside(p: V2) -> bool { Layout::inside(p) }
     #[inline(always)] pub fn block(i: i32, j: i32) -> i32 { Layout::block(i, j) }
@@ -181,30 +180,31 @@ impl Bed {
     #[inline] pub fn centre(&self, i: i32, j: i32) -> V2 { Layout { style: self.style }.centre(i, j) }
 
     pub fn open(&mut self, g: Arc<WorldGenerator>) {
+        self.extent = g.extent();
         self.terrain = Some(g);
         self.revision = 1;
-        let sites = WorldSpec::SITES as usize;
+        let sites = self.extent.sites() as usize;
         self.cells = Arena::growing(sites);
         self.supports = Arena::growing(sites);
         self.rims = Rims { dense: Vec::new(), caps: Arena::growing(sites) };
-        self.addresses = Addresses::new();
-        self.stamps.resize((Self::WIDE * Self::WIDE) as usize, 0);
+        self.addresses = Addresses::new(self.extent.columns() as usize);
+        self.stamps.resize((self.extent.wide() * self.extent.wide()) as usize, 0);
     }
-    #[inline] pub fn contains(&self, p: V2) -> bool { if self.terrain.is_some() { WorldSpec::inside(p, 0.) } else { Self::inside(p) } }
-    #[inline] pub fn patch_of(source: i32) -> i32 {
-        (source % WorldSpec::COLUMNS) / Self::TILE + (source / WorldSpec::COLUMNS) / Self::TILE * Self::WIDE
+    #[inline] pub fn contains(&self, p: V2) -> bool { if self.terrain.is_some() { self.extent.inside(p, 0.) } else { Self::inside(p) } }
+    #[inline] pub fn patch_of(&self, source: i32) -> i32 {
+        (source % self.extent.columns()) / Self::TILE + (source / self.extent.columns()) / Self::TILE * self.extent.wide()
     }
-    pub fn adjacent(source: i32, edge: i32) -> i32 {
+    pub fn adjacent(&self, source: i32, edge: i32) -> i32 {
         const DX: [i32; 6] = [-1, 0, 0, 1, 0, 0];
         const DZ: [i32; 6] = [0, 1, 1, 0, -1, -1];
-        let (mut i, mut j) = (WorldSpec::x(source), WorldSpec::z(source));
+        let (mut i, mut j) = (self.extent.x(source), self.extent.z(source));
         let side = if j & 1 != 0 { 1 } else { -1 };
         let slanted = if side > 0 { edge == 2 || edge == 4 } else { edge == 1 || edge == 5 };
         i += DX[edge as usize] + if slanted { side } else { 0 };
         j += DZ[edge as usize];
-        let h = WorldSpec::COLUMNS / 2;
+        let h = self.extent.columns() / 2;
         if i < -h || j < -h || i >= h || j >= h { return -1; }
-        WorldSpec::key(i, j)
+        self.extent.key(i, j)
     }
     /// The local handle of a site. An untouched column is grown on demand.
     pub fn activate(&self, source: i32) -> i32 {
@@ -229,7 +229,7 @@ impl Bed {
         let first = self.cells.len();
         let mut sites = Vec::new();
         for (point, handle) in roots {
-            let source = WorldSpec::site_at(point);
+            let source = self.extent.site_at(point);
             *handle = self.addresses.find(source).unwrap_or_else(|| {
                 let id = (first + sites.len()) as i32;
                 self.addresses.insert(source, id);
@@ -251,7 +251,7 @@ impl Bed {
     }
     fn fill_column(&self, id: usize, source: i32) {
         let terrain = self.terrain.as_ref().expect("no terrain");
-        let mut c = Column { site: WorldSpec::centre(source), ..Default::default() };
+        let mut c = Column { site: self.extent.centre(source), ..Default::default() };
         c.base = terrain.height(c.site);
         c.area = Self::PITCH * Self::PITCH;
         c.source = source as u32;
@@ -264,8 +264,8 @@ impl Bed {
         c.initial = c.volume();
         c.count = 6;
         c.start = (6 * id) as i32;
-        let site = v2(WorldSpec::x(source) as f32, WorldSpec::z(source) as f32);
-        let f = voronoi::Footprint::new(WorldSpec::z(source));
+        let site = v2(self.extent.x(source) as f32, self.extent.z(source) as f32);
+        let f = voronoi::Footprint::new(self.extent.z(source));
         self.rims.caps.fill(id, f.rim.map(|r| {
             let p = (site + r) * Self::PITCH;
             Rim { p, y: terrain.height(p), other: -1, joint: -1 }
@@ -279,7 +279,7 @@ impl Bed {
         for k in 0..6 {
             let slot = (start + (k + 1) % 6) as usize;
             if self.rims[slot].other < 0 {
-                let other = self.activate(Self::adjacent(source, k));
+                let other = self.activate(self.adjacent(source, k));
                 self.rims[slot].other = other;
             }
         }
@@ -293,31 +293,31 @@ impl Bed {
     pub(crate) fn ceiling(&self, p: V2, radius: f32) -> Option<f32> {
         let g = self.terrain.as_ref()?;
         let r = radius + 3. * Self::PITCH;
-        if !r.is_finite() || r > 4. || !WorldSpec::inside(p, r + 0.5) || g.elevation.is_empty()
+        if !r.is_finite() || r > 4. || !self.extent.inside(p, r + 0.5) || g.elevation.is_empty()
             || self.changed_near(p,r,0) { return None; }
-        let q = (p + WorldSpec::HALF as f32) * 2.;
+        let q = (p + self.extent.half()) * 2.;
         let (lo,hi) = (q - r*2.,q + r*2.);
         let mut high = f32::NEG_INFINITY;
         for j in lo.y as usize..=hi.y as usize + 1 {
-            let row = j * WorldGenerator::N;
+            let row = j * g.samples();
             for &y in &g.elevation[row + lo.x as usize..=row + hi.x as usize + 1] { high = high.max(y); }
         }
         Some(high + 0.001)
     }
     pub fn ground(&self, p: V2) -> f32 {
         let Some(terrain) = &self.terrain else { return self.sample(self.at(p), p) };
-        if !WorldSpec::inside(p, 0.) { return terrain.height(p); }
-        let source = WorldSpec::site_at(p);
+        if !self.extent.inside(p, 0.) { return terrain.height(p); }
+        let source = self.extent.site_at(p);
         if let Some(id) = self.addresses.find(source) { return self.sample(id, p); }
         Self::untouched(terrain, source, p, false)
     }
     /// Same fan as an active cap, evaluated without materialising it.
     fn untouched(terrain: &WorldGenerator, source: i32, p: V2, strict: bool) -> f32 {
-        let site = v2(WorldSpec::x(source) as f32, WorldSpec::z(source) as f32);
-        let center = WorldSpec::centre(source);
+        let site = v2(terrain.extent().x(source) as f32, terrain.extent().z(source) as f32);
+        let center = terrain.extent().centre(source);
         let q = p - center;
         let h = terrain.height(center);
-        let f = voronoi::Footprint::new(WorldSpec::z(source));
+        let f = voronoi::Footprint::new(terrain.extent().z(source));
         let mut a = (site + f.rim[5]) * Self::PITCH;
         for v in f.rim {
             let b = (site + v) * Self::PITCH;
@@ -334,8 +334,8 @@ impl Bed {
     /// evaluated in place, so handles do not depend on thread scheduling.
     pub fn probe(&self, p: V2) -> Option<f32> {
         if let Some(terrain) = &self.terrain {
-            if !WorldSpec::inside(p, 0.) { return None; }
-            let source = WorldSpec::site_at(p);
+            if !self.extent.inside(p, 0.) { return None; }
+            let source = self.extent.site_at(p);
             return Some(match self.addresses.find(source) {
                 Some(id) => self.sample(id, p),
                 None => Self::untouched(terrain, source, p, true),
@@ -576,7 +576,7 @@ impl Bed {
     }
     /// The cell under a point, -1 outside the bed.
     pub fn at(&self, p: V2) -> i32 {
-        if self.terrain.is_some() { return if WorldSpec::inside(p, 0.) { self.activate(WorldSpec::site_at(p)) } else { -1 }; }
+        if self.terrain.is_some() { return if self.extent.inside(p, 0.) { self.activate(self.extent.site_at(p)) } else { -1 }; }
         if !Self::inside(p) { return -1; }
         let i = (((p.x - Self::X0) * Self::PER_METRE as f32) as i32).min(Self::COLS - 1);
         let j = (((p.y - Self::Z0) * Self::PER_METRE as f32) as i32).min(Self::ROWS - 1);
@@ -747,7 +747,7 @@ impl Bed {
     }
     fn stamp(&mut self, n: i32) {
         if n < 0 { return; }
-        let patch = Self::patch_of(self.cells[n as usize].source as i32);
+        let patch = self.patch_of(self.cells[n as usize].source as i32);
         let next = self.revision + 1;
         let stamp = &mut self.stamps[patch as usize];
         if *stamp != next { *stamp = next; self.pending.push(patch); }
@@ -798,7 +798,7 @@ impl Bed {
     pub(crate) fn window(&self, point: V2, radius: f32) -> (i32, i32, i32, i32) {
         if self.terrain.is_some() {
             let (x, z) = ((point.x * Self::PER_METRE as f32).floor() as i32, (point.y * Self::PER_METRE as f32).floor() as i32);
-            let (s, lim) = (2 + (radius * Self::PER_METRE as f32) as i32, WorldSpec::COLUMNS / 2);
+            let (s, lim) = (2 + (radius * Self::PER_METRE as f32) as i32, self.extent.columns() / 2);
             return ((x - s).max(-lim), (x + s).min(lim - 1), (z - s).max(-lim), (z + s).min(lim - 1));
         }
         let x = ((point.x - Self::X0) * Self::PER_METRE as f32) as i32;
@@ -815,14 +815,14 @@ impl Bed {
         }
         let (x0, x1, z0, z1) = self.window(point, radius);
         if x0 > x1 || z0 > z1 { return false; }
-        let tile = |v| (v + WorldSpec::COLUMNS / 2) / Self::TILE;
+        let tile = |v| (v + self.extent.columns() / 2) / Self::TILE;
         for z in tile(z0)..=tile(z1) {
-            let row = z * Self::WIDE;
+            let row = z * self.extent.wide();
             if self.stamps[(row + tile(x0)) as usize..=(row + tile(x1)) as usize].iter().any(|&stamp| stamp > since) { return true; }
         }
         false
     }
-    #[inline] fn handle(&self, i: i32, j: i32) -> i32 { if self.terrain.is_some() { self.activate(WorldSpec::key(i, j)) } else { Self::index(i, j) } }
+    #[inline] fn handle(&self, i: i32, j: i32) -> i32 { if self.terrain.is_some() { self.activate(self.extent.key(i, j)) } else { Self::index(i, j) } }
     /// Visit every free cell of the square around a point, in row order.
     pub fn nearby(&self, point: V2, radius: f32, mut visit: impl FnMut(i32, &Column)) {
         let (x0, x1, y0, y1) = self.window(point, radius);
@@ -1005,7 +1005,7 @@ impl Bed {
         self.modified.contains(&if self.terrain.is_some() { self.cells[id as usize].source as i32 } else { id })
     }
     pub(crate) fn tile_of(&self, source: i32) -> i32 {
-        if self.terrain.is_some() { Self::patch_of(source) } else { Self::block(source % Self::COLS, source / Self::COLS) }
+        if self.terrain.is_some() { self.patch_of(source) } else { Self::block(source % Self::COLS, source / Self::COLS) }
     }
     /// Verify that no removed interval exists twice, and that the soil without
     /// an interval matches the gaps they leave, for each substance. While soil is

@@ -441,10 +441,9 @@ impl Renderer {
         // The vertical range of a tile and its eight neighbours encloses
         // every projected triangle, also when a bank has just changed.
         const TILE: usize = 8;
-        const N: usize = WaterSystem::N as usize;
-        const SIDE: usize = N / TILE;
-        const _: () = assert!(SIDE * TILE == N);
-        let mut levels = [V2::splat(f32::INFINITY); SIDE * SIDE];
+        let n = surface.n() as usize;
+        let side = n.div_ceil(TILE);
+        let mut levels = vec![V2::splat(f32::INFINITY); side * side];
         self.wet_cells.clear();
         self.river_targets.clear();
         for &id in &surface.route {
@@ -452,23 +451,23 @@ impl Renderer {
             if depth <= 0.001 { continue; }
             self.wet_cells.push(id);
             // Preserve route order for ties when the camera is on dry ground.
-            if depth >= 0.01 { self.river_targets.push(WaterSystem::position(id)); }
+            if depth >= 0.01 { self.river_targets.push(surface.position(id)); }
             let id = id as usize;
-            let range = &mut levels[(id / N / TILE) * SIDE + id % N / TILE];
+            let range = &mut levels[(id / n / TILE) * side + id % n / TILE];
             let h = surface.surface[id];
             let y = if h.y > 0.001 { h.x } else { 0. };
             *range = vmin(*range, v2(y, -y));
         }
         self.river_tiles.clear();
-        for j in 0..SIDE {
-            for i in 0..SIDE {
-                let mut h = levels[j * SIDE + i];
+        for j in 0..side {
+            for i in 0..side {
+                let mut h = levels[j * side + i];
                 if !h.x.is_finite() { continue; }
-                for y in j.saturating_sub(1)..=(j + 1).min(SIDE - 1) {
-                    for x in i.saturating_sub(1)..=(i + 1).min(SIDE - 1) { h = vmin(h, levels[y * SIDE + x]); }
+                for y in j.saturating_sub(1)..=(j + 1).min(side - 1) {
+                    for x in i.saturating_sub(1)..=(i + 1).min(side - 1) { h = vmin(h, levels[y * side + x]); }
                 }
                 let width = TILE as f32 * WaterSystem::PITCH;
-                let lo = (v2(i as f32, j as f32) - SIDE as f32 * 0.5) * width;
+                let lo = v2(i as f32, j as f32) * width - surface.extent.half();
                 let hi = lo + width;
                 self.river_tiles.push(Bounds { lo: up(lo, h.x) - 0.01, hi: up(hi, -h.y) + 0.01 });
             }
@@ -524,7 +523,7 @@ impl Renderer {
     fn draw_water(&mut self, cmd: &CommandsRef, u: &mut Uniforms, w: &World) -> Res {
         let Some(terrain) = &w.terrain else { return Ok(()) };
         let water = &w.water;
-        u.hydro = v4(1., self.river_level, WaterSystem::N as f32, WaterSystem::PITCH);
+        u.hydro = v4(1., self.river_level, water.n() as f32, WaterSystem::PITCH);
         u.basin = v4(self.shadow_height, terrain.warmth, terrain.rain, terrain.region as i32 as f32);
         // The depth-only channel pass depends on projection and water data.
         // It has no time or lighting inputs. Reuse its stored depth until
@@ -550,7 +549,7 @@ impl Renderer {
                 let d = distance_squared(p, target);
                 if d < nearest { nearest = d; closest = p; }
             }
-            if nearest.is_finite() { level = water.head(WaterSystem::id(closest)); }
+            if nearest.is_finite() { level = water.head(water.id(closest)); }
         }
         self.river_level = if level < -900. { 0. } else { level };
         u.hydro.y = self.river_level;

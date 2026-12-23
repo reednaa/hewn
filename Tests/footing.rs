@@ -18,7 +18,7 @@ fn main() {
             w.step(eye, 1. / 60.);
         }
         let g = w.terrain.clone().unwrap();
-        let page = PageManager::index(eye.p.xz());
+        let page = PageManager::index(w.bed.extent, eye.p.xz());
         let key = |t: &[Vertex]| [t[0], t[1], t[2]].map(|v| (v.x.to_bits(), v.y.to_bits(), v.z.to_bits()));
         let (mut still, mut moved) = (0, 0);
         for k in 0..PageManager::PANELS {

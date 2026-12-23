@@ -9,6 +9,8 @@ use std::sync::Arc;
 pub const VERSION: i32 = 26;
 /// The last version in which nature left every change as it was.
 const UNTENDED: i32 = 25;
+/// Farther from the middle than the corner of any land.
+const REACH: f32 = 1000.;
 /// More soil, grass or wood than any world can hand to nature.
 const LEDGER: i64 = 1 << 50;
 /// The last version without a generator revision. Its worlds are all faceted.
@@ -79,7 +81,7 @@ impl Value for Eye { fn archive(&mut self, ar: &mut Archive) -> Res { fields!(ar
 impl Value for shaping::Frame {
     fn archive(&mut self, ar: &mut Archive) -> Res {
         fields!(ar; self.origin, self.x, self.y, self.z);
-        check(length(self.origin) < 500. && unit_length(self.x, 0.002) && unit_length(self.y, 0.002) && distance(cross(self.x, self.y), self.z) < 0.003)
+        check(length(self.origin) < REACH && unit_length(self.x, 0.002) && unit_length(self.y, 0.002) && distance(cross(self.x, self.y), self.z) < 0.003)
     }
 }
 impl Value for Mix {
@@ -107,6 +109,8 @@ pub struct Archive<'a> {
     pub cursor: usize,
     pub reading: bool,
     pub generated: bool,
+    /// Size of the world that the archive describes.
+    pub land: Extent,
     /// Version of the file being read, when older than this build.
     import: Option<i32>,
     library: FastMap<u64, Option<ArtifactRef>>,
@@ -136,7 +140,7 @@ impl<'a> Archive<'a> {
         Ok(&rest[..n])
     }
     /// Number of soil addresses in this kind of world.
-    fn sites(&self) -> i32 { if self.generated { WorldSpec::SITES as i32 } else { Bed::COUNT } }
+    fn sites(&self) -> i32 { if self.generated { self.land.sites() } else { Bed::COUNT } }
     pub fn value<T: Value>(&mut self, v: &mut T) -> Res { v.archive(self) }
     #[track_caller]
     pub fn expect(&mut self, reference: i32) -> Res {
@@ -204,7 +208,7 @@ impl<'a> Archive<'a> {
         for i in 0..n {
             let p=&mut w.party.players[i];
             fields!(self;p.id,p.agent,p.eye,p.book_clock);
-            check(p.id!=0 && ids.insert(p.id) && lens(&p.eye) && length(p.eye.p)<500. && p.eye.pitch.abs()<=1.58)?;
+            check(p.id!=0 && ids.insert(p.id) && lens(&p.eye) && length(p.eye.p)<REACH && p.eye.pitch.abs()<=1.58)?;
             let mut name=p.name.as_bytes().to_vec();
             self.values(&mut name,32)?;
             if self.reading {
@@ -423,12 +427,12 @@ impl<'a> Archive<'a> {
                 let mut bytes = text.as_bytes().to_vec();
                 ar.values(&mut bytes, 320)?;
                 *text = String::from_utf8(bytes).map_err(|_| Error("Unreadable page".into()))?;
-                check(length(*pos) <= 500.)
+                check(length(*pos) <= REACH)
             })?;
         }
         check(a.passes < crate::handcraft::PASSES && (a.passes == 0 || (Form::HEADS.contains(&a.form) && a.item == Item::Stone)))?;
         fields!(self; a.cell_seed, a.cell_origin, a.damage_normal);
-        check(length(a.cell_origin) < 500. && length(a.damage_normal) < 1.001)?;
+        check(length(a.cell_origin) < REACH && length(a.damage_normal) < 1.001)?;
         for amount in a.matter.fields_mut() { fields!(self; *amount); }
         fields!(self; a.matter.temperature);
         check(a.matter.valid(a.milligrams()))?;
@@ -646,7 +650,7 @@ impl<'a> Archive<'a> {
         if chip.mineral {
             for amount in chip.matter.fields_mut() { fields!(self; *amount); }
             fields!(self; chip.matter.temperature, chip.cell_seed, chip.cell_origin);
-            check(length(chip.cell_origin) < 500.)?;
+            check(length(chip.cell_origin) < REACH)?;
         }
         check(chip.origin != 0 && chip.milligrams > 0 && chip.age >= 0. && chip.matter.valid(chip.milligrams as i64))?;
         self.addresses(&mut chip.atoms, 1000000)?;
@@ -700,7 +704,7 @@ impl<'a> Archive<'a> {
         if self.reading { arm.active = true; }
         fields!(self; arm.lane, arm.blood, arm.reach, arm.view, arm.inspecting, arm.turn);
         check((0..Forearm::LANE_COUNT).contains(&arm.lane) && within(&[arm.blood, arm.reach, arm.turn], 1.))?;
-        check(length(arm.view.p) < 500. && arm.view.pitch.abs() <= 1.58 && lens(&arm.view))?;
+        check(length(arm.view.p) < REACH && arm.view.pitch.abs() <= 1.58 && lens(&arm.view))?;
         fields!(self; arm.pose);
         let limit = Forearm::ROWS * Forearm::WIDTH * Forearm::WIDTH;
         let cuts = std::mem::take(&mut arm.cuts);
@@ -954,7 +958,7 @@ impl<'a> Archive<'a> {
     fn resources(&mut self, s: &mut Survival) -> Res {
         let mut nodes = std::mem::take(&mut s.nodes);
         let mut k = 0;
-        let reach = if self.generated { 500. } else { 200. };
+        let reach = if self.generated { REACH } else { 200. };
         const MOST: usize = 32768;
         let stones = if self.reading && self.generated && s.finds > 0 { nodes[s.finds..].to_vec() } else { Vec::new() };
         let result = self.list(&mut nodes, MOST, |ar, r| {
@@ -1038,7 +1042,7 @@ impl<'a> Archive<'a> {
         if a.swing > 0. {
             for e in [&mut a.previous_eye, &mut a.impact_eye] {
                 fields!(self; *e);
-                check(length(e.p) < 500. && e.pitch.abs() < 1.58 && lens(e))?;
+                check(length(e.p) < REACH && e.pitch.abs() < 1.58 && lens(e))?;
             }
         }
         if self.reading {
@@ -1125,7 +1129,7 @@ impl<'a> Archive<'a> {
         self.expect(0x484f4d45)?;
         let p = &mut home.site;
         fields!(self; p.center, p.angle, home.front, home.angle, home.speed, home.turns);
-        check((0..4).contains(&home.front) && if self.generated { WorldSpec::inside(p.center, 0.) } else { p.center.x.abs() <= 17.75 && (-1.45..=21.75).contains(&p.center.y) })?;
+        check((0..4).contains(&home.front) && if self.generated { self.land.inside(p.center, 0.) } else { p.center.x.abs() <= 17.75 && (-1.45..=21.75).contains(&p.center.y) })?;
         check(home.angle >= 0. && home.angle < TAU && home.speed >= 0. && home.speed < 100. && home.turns >= 0.)?;
         self.stock(&mut home.spindle, 7)?;
         self.stock(&mut home.feed, 8)?;
@@ -1138,8 +1142,8 @@ impl<'a> Archive<'a> {
         self.unique()
     }
     fn water(&mut self, w: &mut World) -> Res {
-        const N: usize = WaterSystem::N as usize;
         let f = &mut w.water;
+        let n = f.n() as usize;
         if self.reading { f.banks(&mut w.bed); }
         self.expect(0x464c4f57)?;
         fields!(self; f.remainder, f.initial, f.incoming, f.outgoing);
@@ -1147,13 +1151,14 @@ impl<'a> Archive<'a> {
         for (i, c) in f.cells.iter_mut().enumerate() {
             fields!(self; c.depth, c.qx, c.qz);
             check(c.depth >= 0. && c.depth < 1000. && max(c.qx.abs(), c.qz.abs()) < 5000.)?;
-            check((i % N != N - 1 || c.qx == 0.) && (i < N * (N - 1) || c.qz == 0.))?;
+            check((i % n != n - 1 || c.qx == 0.) && (i < n * (n - 1) || c.qz == 0.))?;
         }
         if self.reading { f.refresh(); }
         check(f.conserved())
     }
     pub fn scene(&mut self, w: &mut World, eye: &mut Eye, clock: &mut f32) -> Res {
         self.generated = w.terrain.is_some();
+        self.land = w.bed.extent;
         if let Some(terrain) = &w.terrain {
             self.expect(GENERATED_MAGIC)?;
             self.expect(GENERATED_FORMAT)?;
@@ -1172,7 +1177,7 @@ impl<'a> Archive<'a> {
             self.expect(reference)?;
         }
         fields!(self; *eye, *clock);
-        check(length(eye.p) < 500. && eye.pitch.abs() <= 1.58 && lens(eye) && *clock >= 0.)?;
+        check(length(eye.p) < REACH && eye.pitch.abs() <= 1.58 && lens(eye) && *clock >= 0.)?;
         fields!(self; w.arm.active);
         if w.arm.active { self.forearm(&mut w.arm)?; }
         if self.old_layout(){w.body.active=self.src[self.cursor..].starts_with(&BODY.to_le_bytes());}else{fields!(self; w.body.active);}

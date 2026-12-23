@@ -13,8 +13,10 @@ struct Gate { lane: u32, bottom: f32, top: f32, member: i32 }
 struct Barrier { face: usize, gates: Vec<Gate> }
 /// The obstructed faces. `slot` holds one more than the index of a barrier.
 #[derive(Clone, Default, Debug)]
-pub struct Barriers { slot: Vec<u32>, faces: Vec<Barrier> }
+pub struct Barriers { n: i32, slot: Vec<u32>, faces: Vec<Barrier> }
 impl Barriers {
+    /// Nothing obstructed, on a grid of `n` by `n` cells.
+    fn open(n: i32) -> Barriers { Barriers { n, slot: vec![0; 2 * (n * n) as usize], faces: Vec::new() } }
     /// A face sees a union of intervals. Separate sticks leave separate
     /// openings below and above them, even when they occupy one water cell.
     fn insert(&mut self, face: usize, mut g: Gate) {
@@ -35,16 +37,17 @@ impl Barriers {
     /// Slice a solid triangle along each sub-face centreline. The projection
     /// spans only the actual cross-section, including diagonal members.
     pub fn slice(&mut self, tri: [V3; 3], member: i32) {
-        const N: i32 = WaterSystem::N;
+        let n = self.n;
+        let half = n as f32 * WaterSystem::PITCH * 0.5;
         const LANES: i32 = WaterSystem::LANES;
-        let grid = |x: f32| (x + WorldSpec::HALF as f32) / WaterSystem::PITCH;
+        let grid = |x: f32| (x + half) / WaterSystem::PITCH;
         for axis in 0..2 {
             let (u, v) = if axis == 1 { (2, 0) } else { (0, 2) };
             let (low, high) = (tri[0][v].min(tri[1][v]).min(tri[2][v]), tri[0][v].max(tri[1][v]).max(tri[2][v]));
             let lo = ((grid(low) * LANES as f32) as i32).max(0);
-            let hi = ((grid(high) * LANES as f32) as i32).min(N * LANES - 1);
+            let hi = ((grid(high) * LANES as f32) as i32).min(n * LANES - 1);
             for j in lo..=hi {
-                let at = (j as f32 + 0.5) * WaterSystem::PITCH / LANES as f32 - WorldSpec::HALF as f32;
+                let at = (j as f32 + 0.5) * WaterSystem::PITCH / LANES as f32 - half;
                 let mut cuts = [V3::ZERO; 3];
                 let mut used = 0;
                 for (p, q) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
@@ -55,14 +58,14 @@ impl Barriers {
                 if used != 2 { continue; }
                 let (p, q) = if cuts[0][u] > cuts[1][u] { (cuts[1], cuts[0]) } else { (cuts[0], cuts[1]) };
                 let (x, y) = (grid(p[u]) - 0.5, grid(q[u]) - 0.5);
-                for k in (x.floor() as i32).max(0)..=(y.floor() as i32).min(N - 2) {
+                for k in (x.floor() as i32).max(0)..=(y.floor() as i32).min(n - 2) {
                     let (mut h, mut l) = (p.y, q.y);
                     if y > x + 0.00001 {
                         h = blend(p.y, q.y, saturate((k as f32 - x) / (y - x)));
                         l = blend(p.y, q.y, saturate(((k + 1) as f32 - x) / (y - x)));
                     }
                     if (h - l).abs() <= 0.00001 { continue; }
-                    let id = if axis == 1 { j / LANES + N * k } else { k + N * (j / LANES) };
+                    let id = if axis == 1 { j / LANES + n * k } else { k + n * (j / LANES) };
                     self.insert((2 * id + axis) as usize, Gate { lane: (j % LANES) as u32, bottom: min(h, l), top: max(h, l), member });
                 }
             }
@@ -86,19 +89,19 @@ impl Barriers {
 /// The solver's own copy of the cells, one array per quantity so that a row
 /// advances several cells at once. A rim of closed cells surrounds the grid.
 #[derive(Clone, Default, Debug)]
-struct Flow { bed: Vec<f32>, head: Vec<f32>, qx: Vec<f32>, qz: Vec<f32>, share: Vec<f32>, depth: Vec<f64>, rows: Vec<(usize, usize)>, spans: Vec<(usize, Range<usize>)> }
+struct Flow { n: usize, bed: Vec<f32>, head: Vec<f32>, qx: Vec<f32>, qz: Vec<f32>, share: Vec<f32>, depth: Vec<f64>, rows: Vec<(usize, usize)>, spans: Vec<(usize, Range<usize>)> }
 impl Flow {
-    const N: usize = WaterSystem::N as usize;
-    const W: usize = Self::N + 2;
     /// Higher than any water, so nothing crosses the outer edge.
     const CLOSED: f32 = 1.0e6;
-    #[inline] fn at(i: usize) -> usize { (i / Self::N + 1) * Self::W + i % Self::N + 1 }
-    fn new(cells: &[WaterCell]) -> Flow {
-        let size = Self::W * Self::W;
-        let mut f = Flow { bed: vec![Self::CLOSED; size], head: Vec::new(), qx: vec![0.; size], qz: vec![0.; size],
-            share: vec![1.; size], depth: vec![0.; size], spans: Vec::with_capacity(Self::W), rows: vec![(Self::W, 0); Self::W] };
+    #[inline] fn at(&self, i: usize) -> usize { Self::place(self.n, i) }
+    #[inline(always)] fn place(n: usize, i: usize) -> usize { (i / n + 1) * (n + 2) + i % n + 1 }
+    fn new(n: usize, cells: &[WaterCell]) -> Flow {
+        let w = n + 2;
+        let size = w * w;
+        let mut f = Flow { n, bed: vec![Self::CLOSED; size], head: Vec::new(), qx: vec![0.; size], qz: vec![0.; size],
+            share: vec![1.; size], depth: vec![0.; size], spans: Vec::with_capacity(w), rows: vec![(w, 0); w] };
         for (i, c) in cells.iter().enumerate() {
-            let k = Self::at(i);
+            let k = f.at(i);
             f.bed[k] = c.bed;
             f.depth[k] = c.depth;
         }
@@ -107,13 +110,13 @@ impl Flow {
     }
     /// Include a cell in the wet stretch of its row.
     fn cover(&mut self, i: i32) {
-        let (x, r) = (i as usize % Self::N + 1, &mut self.rows[i as usize / Self::N + 1]);
+        let (x, r) = (i as usize % self.n + 1, &mut self.rows[i as usize / self.n + 1]);
         *r = (r.0.min(x), r.1.max(x + 1));
     }
     /// The columns of a row that water can reach within one step.
     #[inline] fn reach(&self, z: usize) -> Range<usize> {
-        let near = &self.rows[z.max(1) - 1..(z + 2).min(Self::W)];
-        let (lo, hi) = near.iter().fold((Self::W, 0), |a, r| (a.0.min(r.0), a.1.max(r.1)));
+        let near = &self.rows[z.max(1) - 1..(z + 2).min(self.n + 2)];
+        let (lo, hi) = near.iter().fold((self.n + 2, 0), |a, r| (a.0.min(r.0), a.1.max(r.1)));
         if lo < hi { lo - 1..hi + 1 } else { 0..0 }
     }
     /// At sea level zero discharge stays zero, even on the open boundary.
@@ -123,25 +126,25 @@ impl Flow {
     fn moving_rows(&self, cells: &[WaterCell], steps: usize) -> Range<usize> {
         let moving = |z| {
             let r = self.reach(z);
-            for x in r.start.max(1)..r.end.min(Self::N + 1) {
-                let i = (z - 1) * Self::N + x - 1;
-                let k = z * Self::W + x;
+            for x in r.start.max(1)..r.end.min(self.n + 1) {
+                let i = (z - 1) * self.n + x - 1;
+                let k = z * (self.n + 2) + x;
                 let c = &cells[i];
                 if c.qx.to_bits() | c.qz.to_bits() != 0 || c.bed != self.bed[k]
                     || c.depth != self.depth[k] || c.depth != max(0., -c.bed) as f64 { return true; }
             }
             false
         };
-        let mut rows = 1..=Self::N;
+        let mut rows = 1..=self.n;
         let Some(first) = rows.find(|&z| moving(z)) else { return 0..0 };
         let last = rows.rfind(|&z| moving(z)).unwrap_or(first);
-        first.saturating_sub(steps)..(last + 1 + steps).min(Self::W - 1)
+        first.saturating_sub(steps)..(last + 1 + steps).min((self.n + 2) - 1)
     }
     /// Visit every cell of the grid within reach, as its index here and there.
     fn exchange(&mut self, rows: Range<usize>, mut visit: impl FnMut(usize, usize, &mut Flow)) {
-        for z in rows.start.max(1)..rows.end.min(Self::N + 1) {
+        for z in rows.start.max(1)..rows.end.min(self.n + 1) {
             let r = self.reach(z);
-            for x in r.start.max(1)..r.end.min(Self::N + 1) { visit((z - 1) * Self::N + x - 1, z * Self::W + x, self); }
+            for x in r.start.max(1)..r.end.min(self.n + 1) { visit((z - 1) * self.n + x - 1, z * (self.n + 2) + x, self); }
         }
     }
     /// Local inertial flux across one side of a row of cells. A side carries
@@ -164,38 +167,41 @@ impl Flow {
     // encloses the entire propagation cone for the one or two substeps of
     // a water tick, including all donor-share and incoming face reads.
     const TILE: usize = 16;
-    const SIDE: usize = Self::N.div_ceil(Self::TILE);
-    fn tiles(&self, cells: &[WaterCell], rows: Range<usize>, spring: i32, steps: i32) -> [u32; Self::SIDE] {
-        const { assert!(Flow::SIDE <= 32); }
-        if crate::scheduler::config().reference || steps > 2 { return [u32::MAX;Self::SIDE]; }
-        let mut active = [0u32; Self::SIDE];
+    /// Tiles along one side. Their masks hold 128.
+    #[inline] fn side(&self) -> usize { self.n.div_ceil(Self::TILE) }
+    fn tiles(&self, cells: &[WaterCell], rows: Range<usize>, spring: i32, steps: i32) -> Vec<u128> {
+        let side = self.side();
+        assert!(side <= 128);
+        if crate::scheduler::config().reference || steps > 2 { return vec![u128::MAX; side]; }
+        let mut active = vec![0u128; side];
         if spring >= 0 {
             let id = spring as usize;
-            active[id / Self::N / Self::TILE] |= 1 << (id % Self::N / Self::TILE);
+            active[id / self.n / Self::TILE] |= 1u128 << (id % self.n / Self::TILE);
         }
         for z in rows.start.max(1)..rows.end {
             let row = &mut active[(z-1)/Self::TILE];
             let r = self.reach(z);
             let mut x = r.start.max(1);
-            while x < r.end.min(Self::N+1) {
+            while x < r.end.min(self.n+1) {
                 let bit = (x-1)/Self::TILE;
-                let end = ((bit+1)*Self::TILE+1).min(r.end).min(Self::N+1);
+                let end = ((bit+1)*Self::TILE+1).min(r.end).min(self.n+1);
                 if *row & (1 << bit) == 0 && (x..end).any(|x| {
-                    let c = cells[(z-1)*Self::N+x-1];
-                    let k = z*Self::W+x;
+                    let c = cells[(z-1)*self.n+x-1];
+                    let k = z*(self.n + 2)+x;
                     c.qx.to_bits() | c.qz.to_bits() != 0 || c.bed != self.bed[k] ||
                         c.depth != self.depth[k] || c.depth != max(0.,-c.bed) as f64
                 }) { *row |= 1 << bit; }
                 x = end;
             }
         }
-        std::array::from_fn(|i| {
-            let row = active[i.saturating_sub(1)..(i+2).min(Self::SIDE)].iter().fold(0,|a,&b| a|b);
+        (0..side).map(|i| {
+            let row = active[i.saturating_sub(1)..(i+2).min(side)].iter().fold(0,|a,&b| a|b);
             row | (row >> 1) | (row << 1)
-        })
+        }).collect()
     }
-    fn step(&mut self, barriers: &Barriers, dt: f32, active: Range<usize>, tiles: &[u32;Self::SIDE]) {
-        const W: usize = Flow::W;
+    fn step(&mut self, barriers: &Barriers, dt: f32, active: Range<usize>, tiles: &[u128]) {
+        let wide = self.n + 2;
+        let side = self.side();
         let mut spans = std::mem::take(&mut self.spans);
         spans.clear();
         for z in active.clone() {
@@ -204,13 +210,13 @@ impl Flow {
             let mut x = r.start;
             let mask = tiles[z.saturating_sub(1)/Self::TILE];
             while x < r.end {
-                let bit = (x.saturating_sub(1)/Self::TILE).min(Self::SIDE-1);
-                let end = if bit+1 == Self::SIDE { r.end } else { ((bit+1)*Self::TILE+1).min(r.end) };
+                let bit = (x.saturating_sub(1)/Self::TILE).min(side-1);
+                let end = if bit+1 == side { r.end } else { ((bit+1)*Self::TILE+1).min(r.end) };
                 if mask & (1 << bit) != 0 {
-                    if let Some((base,last)) = spans.last_mut().filter(|(base,last)| *base == z*W && last.end == x) {
-                        debug_assert_eq!(*base,z*W);
+                    if let Some((base,last)) = spans.last_mut().filter(|(base,last)| *base == z*wide && last.end == x) {
+                        debug_assert_eq!(*base,z*wide);
                         last.end = end;
-                    } else { spans.push((z*W,x..end)); }
+                    } else { spans.push((z*wide,x..end)); }
                 }
                 x = end;
             }
@@ -219,34 +225,34 @@ impl Flow {
         // Each span reads its east and south neighbours, including at
         // boundaries with idle tiles. Refresh those heights before flux
         // so a still sea never drains into a cached bed elevation.
-        let span = |base: usize, r: &Range<usize>| base + r.start..base + r.end.min(W - 1);
+        let span = |base: usize, r: &Range<usize>| base + r.start..base + r.end.min(wide - 1);
         let Flow { bed, head, qx, qz, share, depth, .. } = self;
         let rows = &rows[..];
         for (base, r) in rows {
             let k = span(*base, r);
-            for cells in [k.start..k.end + 1, k.start + W..k.end + W] {
+            for cells in [k.start..k.end + 1, k.start + wide..k.end + wide] {
                 for ((h, b), d) in head[cells.clone()].iter_mut().zip(&bed[cells.clone()]).zip(&depth[cells]) { *h = b + *d as f32; }
             }
         }
         for (base, r) in rows {
             let k = span(*base, r);
-            let (e, s) = (k.start + 1..k.end + 1, k.start + W..k.end + W);
+            let (e, s) = (k.start + 1..k.end + 1, k.start + wide..k.end + wide);
             Self::flux(&mut qx[k.clone()], [&head[k.clone()], &head[e.clone()]], [&bed[k.clone()], &bed[e]], dt);
             Self::flux(&mut qz[k.clone()], [&head[k.clone()], &head[s.clone()]], [&bed[k], &bed[s]], dt);
         }
         for b in &barriers.faces {
-            let i = Self::at(b.face / 2);
-            let (q, next) = if b.face % 2 == 0 { (&mut qx[i], i + 1) } else { (&mut qz[i], i + W) };
+            let i = Self::place(wide - 2, b.face / 2);
+            let (q, next) = if b.face % 2 == 0 { (&mut qx[i], i + 1) } else { (&mut qz[i], i + wide) };
             if *q != 0. { *q *= barriers.opening(b.face, max(bed[i], bed[next]), max(head[i], head[next])); }
         }
         // The share of its outflow that each cell can supply.
         let scale = dt / WaterSystem::PITCH;
         for (base, r) in rows.iter().filter(|r| r.0 > 0) {
-            let k = base + r.start.max(1)..base + r.end.min(W - 1);
+            let k = base + r.start.max(1)..base + r.end.min(wide - 1);
             let n = k.len();
             let (out, depth) = (&mut share[k.clone()], &depth[k.clone()]);
             let (e, w) = (&qx[k.clone()], &qx[k.start - 1..][..n]);
-            let (s, u) = (&qz[k.clone()], &qz[k.start - W..][..n]);
+            let (s, u) = (&qz[k.clone()], &qz[k.start - wide..][..n]);
             for i in 0..n {
                 let o = (e[i].max(0.) - w[i].min(0.) + s[i].max(0.) - u[i].min(0.)) * scale;
                 // The margin covers rounding, so a depth never turns negative.
@@ -256,7 +262,7 @@ impl Flow {
         for (base, r) in rows {
             let k = span(*base, r);
             let n = k.len();
-            let (own, e, s) = (&share[k.clone()], &share[k.start + 1..][..n], &share[k.start + W..][..n]);
+            let (own, e, s) = (&share[k.clone()], &share[k.start + 1..][..n], &share[k.start + wide..][..n]);
             let (qx, qz) = (&mut qx[k.clone()], &mut qz[k]);
             for i in 0..n {
                 qx[i] *= if qx[i] > 0. { own[i] } else { e[i] };
@@ -265,15 +271,15 @@ impl Flow {
         }
         let scale = dt as f64 / WaterSystem::PITCH as f64;
         for (base, r) in rows.iter().filter(|r| r.0 > 0) {
-            let k = base + r.start.max(1)..base + r.end.min(W - 1);
+            let k = base + r.start.max(1)..base + r.end.min(wide - 1);
             let n = k.len();
             let (e, w) = (&qx[k.clone()], &qx[k.start - 1..][..n]);
-            let (s, u) = (&qz[k.clone()], &qz[k.start - W..][..n]);
+            let (s, u) = (&qz[k.clone()], &qz[k.start - wide..][..n]);
             let depth = &mut depth[k];
             for i in 0..n { depth[i] += (w[i] as f64 - e[i] as f64 + (u[i] as f64 - s[i] as f64)) * scale; }
         }
         for (base, r) in rows.iter().filter(|r| r.0 > 0) {
-            let row = &mut self.rows[base / W];
+            let row = &mut self.rows[base / wide];
             for x in r.clone() { if depth[base + x] > 0. { *row = (row.0.min(x), row.1.max(x + 1)); break; } }
             for x in r.clone().rev() { if depth[base + x] > 0. { *row = (row.0.min(x), row.1.max(x + 1)); break; } }
         }
@@ -287,6 +293,8 @@ impl Flow {
 /// each flow path across its width and over its submerged height.
 #[derive(Clone, Debug)]
 pub struct WaterSystem {
+    /// Size of the land that the grid covers.
+    pub extent: Extent,
     pub cells: Vec<WaterCell>,
     flow: Flow,
     /// Cells which are or were wet, in the order the front reached them.
@@ -306,39 +314,42 @@ pub struct WaterSystem {
 }
 impl Default for WaterSystem {
     fn default() -> Self {
-        WaterSystem { cells: Vec::new(), flow: Flow::default(), route: Vec::new(), boundary: Vec::new(), wet: Vec::new(),
+        WaterSystem { extent: Extent::default(), cells: Vec::new(), flow: Flow::default(), route: Vec::new(), boundary: Vec::new(), wet: Vec::new(),
             rock: Barriers::default(), all: Barriers::default(), inspected: Vec::new(), projected: Vec::new(), mapped: 0,
             structure: None, stone: None, remainder: 0., initial: 0., incoming: 0., outgoing: 0., supply: 0., spring: -1, revision: 0,
             surface: Vec::new() }
     }
 }
 impl WaterSystem {
-    pub const N: i32 = WorldSpec::EXTENT * 2;
-    pub const COUNT: i32 = Self::N * Self::N;
+    /// Cells along one side.
+    #[inline(always)] pub fn n(&self) -> i32 { self.extent.metres * 2 }
+    #[inline(always)] pub fn count(&self) -> i32 { self.n() * self.n() }
     pub const LANES: i32 = 8;
     pub const PITCH: f32 = 0.5;
     pub const AREA: f32 = Self::PITCH * Self::PITCH;
     pub const TICK: f64 = 1. / 30.;
-    #[inline] pub fn position(id: i32) -> V2 {
-        v2((id % Self::N) as f32 + 0.5, (id / Self::N) as f32 + 0.5) * Self::PITCH - WorldSpec::HALF as f32
+    #[inline] pub fn position(&self, id: i32) -> V2 { Self::place(self.extent, id) }
+    #[inline] fn place(extent: Extent, id: i32) -> V2 {
+        let n = extent.metres * 2;
+        v2((id % n) as f32 + 0.5, (id / n) as f32 + 0.5) * Self::PITCH - extent.half()
     }
-    #[inline] pub fn id(p: V2) -> i32 {
-        if !WorldSpec::inside(p, 0.) { return -1; }
-        let q = (p + WorldSpec::HALF as f32) / Self::PITCH;
-        (q.x as i32).min(Self::N - 1) + Self::N * (q.y as i32).min(Self::N - 1)
+    #[inline] pub fn id(&self, p: V2) -> i32 {
+        if !self.extent.inside(p, 0.) { return -1; }
+        let q = (p + self.extent.half()) / Self::PITCH;
+        (q.x as i32).min(self.n() - 1) + self.n() * (q.y as i32).min(self.n() - 1)
     }
     #[inline] pub fn head(&self, i: i32) -> f32 { let c = &self.cells[i as usize]; c.bed + c.depth as f32 }
     /// Level of the water at a point, far below ground where it is dry.
     pub fn height(&self, p: V2) -> f32 {
-        let i = Self::id(p);
+        let i = self.id(p);
         if i >= 0 && self.cells.get(i as usize).is_some_and(|c| c.depth > 0.00001) { self.head(i) } else { -1000. }
     }
     pub fn current(&self, p: V2) -> V2 {
-        let i = Self::id(p);
+        let i = self.id(p);
         if i < 0 || self.cells.get(i as usize).is_none_or(|c| c.depth < 0.002) { return V2::ZERO; }
         let c = &self.cells[i as usize];
-        let west = if i % Self::N > 0 { self.cells[i as usize - 1].qx } else { 0. };
-        let north = if i >= Self::N { self.cells[(i - Self::N) as usize].qz } else { 0. };
+        let west = if i % self.n() > 0 { self.cells[i as usize - 1].qx } else { 0. };
+        let north = if i >= self.n() { self.cells[(i - self.n()) as usize].qz } else { 0. };
         let v = v2(c.qx + west, c.qz + north) * (0.5 / max(0.03, c.depth as f32));
         v * (4. / max(4., length(v)))
     }
@@ -347,23 +358,23 @@ impl WaterSystem {
         (self.volume() + self.outgoing - self.incoming - self.initial).abs() < 0.000001 * max(1., self.initial)
     }
     pub fn create(&mut self, g: &WorldGenerator) {
-        *self = WaterSystem::default();
-        let count = Self::COUNT as usize;
+        *self = WaterSystem { extent: g.extent(), ..Default::default() };
+        let count = self.count() as usize;
         self.cells = vec![WaterCell::default(); count];
         self.boundary = vec![false; count];
         self.wet = vec![false; count];
         self.surface = vec![V2::ZERO; count];
-        self.all.slot = vec![0; count * 2];
+        self.all = Barriers::open(self.n());
         let (mut high, mut upstream, mut source) = (f32::NEG_INFINITY, f32::NEG_INFINITY, -1);
-        for i in 0..Self::COUNT {
-            let p = Self::position(i);
+        for i in 0..self.count() {
+            let p = self.position(i);
             let bed = g.height(p);
             let h = g.level(p);
             let depth = max(0., h - bed);
             self.cells[i as usize] = WaterCell { depth: depth as f64, bed, qx: 0., qz: 0. };
-            let (x, z) = (i % Self::N, i / Self::N);
+            let (x, z) = (i % self.n(), i / self.n());
             if g.flow > 0. && h > 0. && depth > 0.2 && h > upstream { source = i; upstream = h; }
-            if x != 0 && z != 0 && x != Self::N - 1 && z != Self::N - 1 { continue; }
+            if x != 0 && z != 0 && x != self.n() - 1 && z != self.n() - 1 { continue; }
             if h == 0. && bed < 0. { self.boundary[i as usize] = true; }
             let q = g.basin(p);
             let score = q.y - q.x.abs();
@@ -385,8 +396,8 @@ impl WaterSystem {
         self.mapped = 0;
         self.route.clear();
         self.wet.fill(false);
-        self.flow = Flow::new(&self.cells);
-        for i in 0..Self::COUNT {
+        self.flow = Flow::new(self.n() as usize, &self.cells);
+        for i in 0..self.count() {
             let c = &self.cells[i as usize];
             if c.depth > 0. || c.qx != 0. || c.qz != 0. || self.boundary[i as usize] || self.spring == i { self.activate(i); }
             self.show(i);
@@ -399,7 +410,7 @@ impl WaterSystem {
             water.stone = Some(*rock_revision);
             water.structure = None;
             water.mapped = 0;
-            water.rock = Barriers { slot: vec![0; 2 * Self::COUNT as usize], faces: Vec::new() };
+            water.rock = Barriers::open(water.n());
             water.inspected.clear();
             water.inspected.resize(grid.bins.len(), false);
             water.projected.clear();
@@ -408,7 +419,7 @@ impl WaterSystem {
         // A face reaches half a metre ahead. Project each rock triangle
         // once when the advancing front first comes within that distance.
         for &i in &water.route[water.mapped..] {
-            let (lo, hi) = (Self::position(i) - Self::PITCH, Self::position(i) + Self::PITCH);
+            let (lo, hi) = (water.position(i) - Self::PITCH, water.position(i) + Self::PITCH);
             for z in ContactIndex::cell(lo.y)..=ContactIndex::cell(hi.y) { for x in ContactIndex::cell(lo.x)..=ContactIndex::cell(hi.x) {
                 let slot = (z * ContactIndex::N + x) as usize;
                 if std::mem::replace(&mut water.inspected[slot], true) { continue; }
@@ -443,7 +454,7 @@ impl WaterSystem {
         for barrier in &water.all.faces {
             let i = (barrier.face / 2) as i32;
             let across = barrier.face % 2 == 1;
-            let b = i + if across { Self::N } else { 1 };
+            let b = i + if across { water.n() } else { 1 };
             let (near, far) = (&water.cells[i as usize], &water.cells[b as usize]);
             if near.depth + far.depth < 0.00001 { continue; }
             let (hi, hb) = (water.head(i), water.head(b));
@@ -456,7 +467,7 @@ impl WaterSystem {
                 let depth = max(0.035, if q > 0. { near } else { far }.depth as f32);
                 let wet = clamp(max(hi, hb) - bottom, 0., g.top - bottom);
                 let load = (force(hi) - force(hb)).abs() + 500. * sq(q / depth) * wet * WIDTH;
-                let at = up(Self::position(i), 0.5 * (g.top + bottom));
+                let at = up(water.position(i), 0.5 * (g.top + bottom));
                 j.hydraulic += load * (1. + distance(at, j.pin) / max(0.055, j.article().diameter));
                 loaded |= load > 0.;
             }
@@ -466,9 +477,9 @@ impl WaterSystem {
     pub fn solve(&mut self, dt: f32) { self.run(dt, 1); }
     /// Advance the water alone by a number of equal steps.
     fn run(&mut self, dt: f32, steps: i32) {
-        const N: usize = WaterSystem::N as usize;
+        let n = self.n() as usize;
         let _water = crate::profile::Phase::Water.begin();
-        let rows = if self.spring < 0 { self.flow.moving_rows(&self.cells, steps as usize) } else { 0..N + 1 };
+        let rows = if self.spring < 0 { self.flow.moving_rows(&self.cells, steps as usize) } else { 0..n + 1 };
         if rows.is_empty() { return; }
         let tiles = self.flow.tiles(&self.cells, rows.clone(), self.spring, steps);
         let area = Self::AREA as f64;
@@ -482,11 +493,11 @@ impl WaterSystem {
             if self.spring >= 0 {
                 let add = self.supply as f64 * dt as f64;
                 self.incoming += add;
-                flow.depth[Flow::at(self.spring as usize)] += add / area;
+                flow.depth[Flow::place(n, self.spring as usize)] += add / area;
             }
-            for i in (0..N).chain(N * (N - 1)..N * N).chain((1..N - 1).flat_map(|z| [z * N, z * N + N - 1])) {
+            for i in (0..n).chain(n * (n - 1)..n * n).chain((1..n - 1).flat_map(|z| [z * n, z * n + n - 1])) {
                 if !boundary[i] { continue; }
-                let k = Flow::at(i);
+                let k = Flow::place(n, i);
                 let change = max(0., -flow.bed[k]) as f64 - flow.depth[k];
                 if change > 0. { self.incoming += change * area; } else { self.outgoing -= change * area; }
                 flow.depth[k] += change;
@@ -505,18 +516,18 @@ impl WaterSystem {
     /// original columns so a second edit and a reload agree exactly.
     pub fn banks(&mut self, bed: &mut Bed) {
         if bed.changes.is_empty() { return; }
-        let mut changed: Vec<i32> = bed.changes.drain(..).map(|s| Self::id(WorldSpec::centre(s))).collect();
+        let mut changed: Vec<i32> = bed.changes.drain(..).map(|s| self.id(self.extent.centre(s))).collect();
         changed.sort_unstable();
         changed.dedup();
         for i in changed {
-            let (x, z) = ((i % Self::N) * 8 - WorldSpec::COLUMNS / 2, (i / Self::N) * 8 - WorldSpec::COLUMNS / 2);
+            let (x, z) = ((i % self.n()) * 8 - self.extent.columns() / 2, (i / self.n()) * 8 - self.extent.columns() / 2);
             let mut volume = 0.;
             for j in 0..8 { for k in 0..8 {
-                let Some(id) = bed.addresses.find(WorldSpec::key(x + k, z + j)) else { continue };
+                let Some(id) = bed.addresses.find(self.extent.key(x + k, z + j)) else { continue };
                 let c = &bed.cells[id as usize];
                 volume += (c.volume() - c.initial) as f64 / CUBIC_METRE as f64;
             } }
-            let ground = bed.terrain.as_ref().map_or(0., |t| t.height(Self::position(i)));
+            let ground = bed.terrain.as_ref().map_or(0., |t| t.height(self.position(i)));
             self.cells[i as usize].bed = ground + (volume / Self::AREA as f64) as f32;
             self.show(i);
             self.activate(i);
@@ -571,31 +582,31 @@ mod tile_tests {
 
     #[test]
     fn tile_seams_match_full_flux_and_keep_the_sea_still() {
-        const N: usize = Flow::N;
+        const N: usize = 480;
         let mut cells = vec![WaterCell { bed: -0.75, depth: 0.75, ..Default::default() }; N*N];
         // Uneven submerged terrain and a bank split across a tile corner.
         for i in (0..cells.len()).step_by(7) { cells[i].bed = -1.5; cells[i].depth = 1.5; }
         for i in [16*N+15, 16*N+16, (N-1)*N-1, N*111+431] { cells[i].depth += 0.35; }
         cells[15*N+16].qx = -0.26;
         cells[16*N+15].qz = 0.32;
-        let mut full = Flow::new(&cells);
+        let mut full = Flow::new(N, &cells);
         for (i,c) in cells.iter().enumerate() {
             full.cover(i as i32);
-            full.qx[Flow::at(i)] = c.qx;
-            full.qz[Flow::at(i)] = c.qz;
+            full.qx[Flow::place(N, i)] = c.qx;
+            full.qz[Flow::place(N, i)] = c.qz;
         }
         let mut tiled = full.clone();
         let rows = 0..N+1;
         let gates = Barriers::default();
         for _ in 0..4 {
             let active = tiled.tiles(&cells, rows.clone(), -1, 2);
-            if !crate::scheduler::config().reference { assert_eq!(active[Flow::SIDE/2], 0); }
+            if !crate::scheduler::config().reference { assert_eq!(active[tiled.side()/2], 0); }
             for _ in 0..2 {
-                full.step(&gates, 1./60., rows.clone(), &[u32::MAX; Flow::SIDE]);
+                full.step(&gates, 1./60., rows.clone(), &[u128::MAX; 30]);
                 tiled.step(&gates, 1./60., rows.clone(), &active);
             }
             for (i,c) in cells.iter_mut().enumerate() {
-                let k = Flow::at(i);
+                let k = Flow::place(N, i);
                 let state = |f: &Flow| (f.depth[k].to_bits(), f.qx[k].to_bits(), f.qz[k].to_bits());
                 assert_eq!(state(&full), state(&tiled), "cell {i}");
                 (c.depth, c.qx, c.qz) = (tiled.depth[k],tiled.qx[k],tiled.qz[k]);

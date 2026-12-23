@@ -69,7 +69,7 @@ fn stream() -> Res {
     println!("site,pages,ready_ms,all_focus_ms,slowest_ms,deliveries,slowest_delivery_ms");
     for (k, x) in [-85., 5., 95., -35., 45., -75., 75., -5., -95., 55.].into_iter().enumerate() {
         let p = v2(x, if k % 2 == 0 { 55. } else { -55. });
-        let target = (0..PageManager::COUNT).filter(|&i| PageManager::distance2(p, i) < 14. * 14.).count();
+        let target = (0..world.bed.extent.side().pow(2) as usize).filter(|&i| PageManager::distance2(world.bed.extent, p, i) < 14. * 14.).count();
         let (mut slowest, mut total, mut last, mut deliveries, mut delivery) = (0.0_f64, 0., 0, 0, 0.0_f64);
         let start = Instant::now();
         loop {

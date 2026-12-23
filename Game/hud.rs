@@ -408,7 +408,7 @@ impl HUD {
             if let Some(t) = &w.terrain { self.chip(640., 539., &format!("Valley {}   /   Game menu for worlds", t.seed), MINT, 1.); }
             return self.chip(640., 580., "Click the landscape to look around", CREAM, 1.);
         }
-        if w.terrain.is_some() && !WorldSpec::inside(eye.p.xz(), 1.2) { self.chip(640., top.y + 63., "Edge of the playable valley", GOLD, 1.); }
+        if w.terrain.is_some() && !w.bed.extent.inside(eye.p.xz(), 1.2) { self.chip(640., top.y + 63., "Edge of the playable valley", GOLD, 1.); }
         let mower = w.meadow.mower.equipped;
         if h.active { self.plan(h, eye, end, base); }
         else {

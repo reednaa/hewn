@@ -67,7 +67,7 @@ fn valley_supports() {
     w.generate(29);
     std::sync::Arc::get_mut(w.terrain.as_mut().unwrap()).unwrap().elevation.fill(2.);
     w.bed.open(w.base.terrain.as_ref().unwrap().clone());
-    let (tip, anchor) = (WorldSpec::centre(WorldSpec::key(2, 0)), v2(15., 15.));
+    let (tip, anchor) = (w.bed.extent.centre(w.bed.extent.key(2, 0)), v2(15., 15.));
     w.props.block(v3(6., 2.2, 5.), v3(0.17, 0.2, 0.15), 0x736452, STONE);
     w.anchor(0, anchor).unwrap();
     w.index_rocks();

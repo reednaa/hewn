@@ -1,23 +1,24 @@
 //! A map of the biomes and trees of some seeds, seen from above.
-//! `landscape_biomes OUT_PREFIX SEED...` writes one BMP for each seed.
+//! `landscape_biomes OUT_PREFIX REVISION SEED...` writes one BMP for each seed.
 use hewn::ecology::*;
 use hewn::valley::{WorldGenerator, WorldSpec};
 use hewn::world::*;
 use treeparts::Species;
 
-const SCALE: i32 = 4;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let prefix = args.first().expect("an output prefix");
-    for seed in args[1..].iter().map(|s| s.parse::<u64>().expect("a seed")) {
-        let mut g = WorldGenerator::new(seed);
+    let revision: i32 = args[1].parse().expect("a world revision");
+    let scale = if revision >= WorldSpec::WIDE { 1 } else { 4 };
+    for seed in args[2..].iter().map(|s| s.parse::<u64>().expect("a seed")) {
+        let mut g = WorldGenerator::revised(seed, revision);
         g.generate();
         let e = Ecology::new(&g);
-        let n = WorldSpec::EXTENT * SCALE;
+        let n = g.extent().metres * scale;
         let mut image = vec![0u32; (n * n) as usize];
         let mut area = [0usize; Biome::COUNT];
         for z in 0..n / 2 { for x in 0..n / 2 {
-            let p = v2(x as f32 + 0.5, z as f32 + 0.5) * (2. / SCALE as f32) - WorldSpec::HALF as f32;
+            let p = v2(x as f32 + 0.5, z as f32 + 0.5) * (2. / scale as f32) - g.extent().half();
             let s = e.site(p);
             let b = e.biome(p, &s);
             area[b as usize] += 1;
@@ -31,7 +32,7 @@ fn main() {
             let c = match t.species { Species::Oak => 0x4b5d1e, Species::Maple => 0x9c4a1c, Species::Birch => 0xf2f4d0, Species::Pine => 0x2d4a24,
                 Species::Fir => 0x12302c, Species::Willow => 0x2f7f5f, _ => 0xff00ff };
             let c = if t.dead { 0x6b5a4a } else { c };
-            let (q, r) = ((t.p + WorldSpec::HALF as f32) * SCALE as f32, max(1.2, t.crown * SCALE as f32 * 0.8));
+            let (q, r) = ((t.p + g.extent().half()) * scale as f32, max(1.2, t.crown * scale as f32 * 0.8));
             for z in (q.y - r) as i32..=(q.y + r) as i32 { for x in (q.x - r) as i32..=(q.x + r) as i32 {
                 if x >= 0 && z >= 0 && x < n && z < n && distance_squared(v2(x as f32, z as f32), q) <= r * r { image[(z * n + x) as usize] = c; }
             } }

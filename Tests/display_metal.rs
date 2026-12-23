@@ -200,14 +200,15 @@ fn river() -> Res {
         ground.push(r.read(&dst));
     }
     assert!(ground[0] == ground[1]);
-    let center = WaterSystem::id(eye.p.xz());
+    let center = world.water.id(eye.p.xz());
     let mut reference = Vec::new();
     for queued in [false, true] {
         let mut pending = Vec::new();
         for depth in [0.7, 1.2, 0.4] {
             let level = eye.p.y - depth;
             for z in -10..=10 { for x in -10..=10 {
-                let cell = &mut world.water.cells[(center + z * WaterSystem::N + x) as usize];
+                let n = world.water.n();
+                let cell = &mut world.water.cells[(center + z * n + x) as usize];
                 cell.depth = (level - cell.bed).max(0.) as f64;
             } }
             world.water.refresh();

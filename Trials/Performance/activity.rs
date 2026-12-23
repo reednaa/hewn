@@ -9,7 +9,7 @@ pub fn stage(w: &mut World, eye: Eye, shot: &str) {
             let f = &mut w.water;
             for dz in -12..=12 {
                 for dx in -12..=12 {
-                    let id = WaterSystem::id(p + v2(dx as f32, dz as f32) * WaterSystem::PITCH);
+                    let id = f.id(p + v2(dx as f32, dz as f32) * WaterSystem::PITCH);
                     if id >= 0 {
                         f.cells[id as usize].depth += 0.85;
                         f.incoming += 0.85 * WaterSystem::AREA as f64;

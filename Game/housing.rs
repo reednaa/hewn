@@ -4,7 +4,7 @@ pub use crate::housing_contact::*;
 pub use crate::housing_failure::*;
 pub use crate::housing_stock::*;
 use crate::housing_stock::with_bag;
-use crate::world::{shaping::{self, Frame}, treeparts, work, workshop, Basket, Downwood, Home, Impact, Mix, Resource, WoodImpact, World, WorldSpec};
+use crate::world::{shaping::{self, Frame}, treeparts, work, workshop, Basket, Downwood, Home, Impact, Mix, Resource, WoodImpact, World};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +38,8 @@ pub struct Housing {
     nearby: Nearby,
 
     pub expanded: bool,
+    /// Size of the land that it stands on.
+    pub extent: Extent,
     pub field_build: bool,
     pub structure: work::Structure,
     pub free_build: bool, pub hinged: bool, pub survey: bool,
@@ -62,7 +64,7 @@ impl Default for Housing {
     fn default() -> Housing {
         Housing { release: Default::default(), contact: Default::default(), door_mesh: Default::default(), choice: Default::default(),
             draft: Default::default(), trade: Default::default(), turns: 0, weaving: false, repairing: false, weave_slot: 0,
-            manual: HousePart::Empty, nearby: Default::default(), expanded: false, field_build: false, structure: Default::default(), free_build: false,
+            manual: HousePart::Empty, nearby: Default::default(), expanded: false, extent: Default::default(), field_build: false, structure: Default::default(), free_build: false,
             hinged: false, survey: false, fit: Fit::Rest, assist: true, choice_index: 0, selected_member: 0, tilt: V3::ZERO, reach: 1.8,
             candidate: Default::default(), solids: Default::default(), preview: Default::default(), members: Vec::new(), houses: Vec::new(),
             revision: 0, footprint_revision: 0, active: false, valid: false, preview_color: READY,
@@ -176,7 +178,7 @@ impl Housing {
     fn each(&self) -> impl Iterator<Item = (i32, &HousePlan)> { (0..).zip(self.houses.iter().map(|h| &h.plan)) }
 
     fn in_bounds(&self, p: V2) -> bool {
-        if self.expanded { return WorldSpec::inside(p, 0.24); }
+        if self.expanded { return self.extent.inside(p, 0.24); }
         p.x.abs() <= 17.75 && p.y >= -1.45 && p.y <= 21.75
     }
     fn wet(&self, w: &World, q: V2, height: f32) -> bool { if self.expanded { w.water_depth(q) > 0.025 } else { height < 0.08 } }

@@ -11,7 +11,7 @@ use crate::world::*;
 pub struct SpawnResolver;
 impl SpawnResolver {
     fn safe(w: &World, p: V2) -> bool {
-        if !WorldSpec::inside(p, 2.) { return false; }
+        if !w.bed.extent.inside(p, 2.) { return false; }
         let h = w.ground(p.x, p.y);
         if h < w.terrain.as_ref().map_or(0., |g| g.level(p)) + 0.16 || w.water_depth(p) > 0.02 { return false; }
         let level = |d: V2| (w.ground(p.x + d.x, p.y + d.y) - h).abs() <= 0.155;
@@ -81,7 +81,7 @@ pub(crate) struct Site { pub r: RNG, pub p: V2, pub h: f32, pub dry: f32, pub ke
 fn site(g: &WorldGenerator, n: i32, stream: u32, key: i32) -> Site {
     let mut r = RNG::new(hash32(stream ^ key as u32));
     let jitter = v2(r.range(0.12, 0.88), r.range(0.12, 0.88));
-    let p = (v2((key % n) as f32, (key / n) as f32) + jitter) * (238. / n as f32) - 119.;
+    let p = (v2((key % n) as f32, (key / n) as f32) + jitter) * ((g.extent().metres - 2) as f32 / n as f32) - (g.extent().half() - 1.);
     let h = g.height(p);
     Site { r, p, h, dry: h - g.level(p), key }
 }
@@ -110,7 +110,9 @@ pub fn valley(w: &mut World) -> Res {
     let g = &*terrain;
     let revision = w.base.revision;
     w.bed.open(terrain.clone());
-    w.meadow.expand();
+    w.meadow.expand(&w.bed);
+    w.housing.extent = w.bed.extent;
+    w.storage.extent = w.bed.extent;
     w.housing.expanded = true;
     w.storage.expanded = true;
     w.sun = unit(v3(-0.61, 0.49 + 0.41 * g.rain, 0.42 - 0.26 * g.warmth));
@@ -313,7 +315,7 @@ fn bury_stones(w: &mut World, g: &WorldGenerator) {
             let h = g.height(q);
             let size = 0.04 + 0.11 * sq(r.f()) * if bed { 1. } else { 0.7 };
             let (seed, rock) = (hash32(r.seed ^ i as u32), r.pick(2) as u32);
-            if !WorldSpec::inside(q, 0.5) || !clear(&w.trunks, q, 0.12) || w.stone_contact.height(&surroundings, q, h) > h + 0.01 { continue; }
+            if !w.bed.extent.inside(q, 0.5) || !clear(&w.trunks, q, 0.12) || w.stone_contact.height(&surroundings, q, h) > h + 0.01 { continue; }
             let id = specimen_id(specimen_id(origin, key as u32), i as u32);
             row.push(Resource { p: up(q, h), seed, objects: vec![forage::field_stone(id, size, rock)], ..Default::default() });
         }
@@ -342,7 +344,7 @@ pub(crate) fn fall(w: &mut World, mut shape: Mesh, at: V3, direction: V3, height
         // Lie along the slope rather than across it.
         let end = direction * (height * 0.5);
         let (a, b) = (p - end.xz(), p + end.xz());
-        if !WorldSpec::inside(a, 0.) || !WorldSpec::inside(b, 0.) { return false; }
+        if !w.bed.extent.inside(a, 0.) || !w.bed.extent.inside(b, 0.) { return false; }
         let (a, b) = (up(a, w.ground(a.x, a.y)), up(b, w.ground(b.x, b.y)));
         pose = lay(w, &shape, a, b);
         crush(w, &mut shape, &pose);
@@ -350,7 +352,7 @@ pub(crate) fn fall(w: &mut World, mut shape: Mesh, at: V3, direction: V3, height
     let mut lift = f32::NEG_INFINITY;
     for v in &shape.v {
         let q = pose.point(v.pos());
-        if !WorldSpec::inside(q.xz(), 0.) { return false; }
+        if !w.bed.extent.inside(q.xz(), 0.) { return false; }
         let floor = w.ground(q.x, q.z);
         if (floor - h).abs() > 0.34 || w.stone_contact.height(w, q.xz(), floor) > floor + 0.015 { return false; }
         if v.attrs & 255 != LEAF { lift = max(lift, floor - q.y); }

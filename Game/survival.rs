@@ -1,7 +1,7 @@
 pub use crate::forage_site::*;
 pub use crate::inventory::*;
 pub use crate::resource_geometry::*;
-use crate::world::{World, WorldSpec, forage, shaping, treeparts};
+use crate::world::{World, forage, shaping, treeparts};
 use std::sync::{Arc, Weak};
 
 /// IDs are stable across collection and restores. A spent cluster retains its
@@ -79,7 +79,7 @@ impl Survival {
         for i in 0..18 {
             let a = (if i % 2 != 0 { -1. } else { 1. }) * ((i + 1) / 2) as f32 * TAU / 18.;
             let p = q.xz() + v2(a.sin(), a.cos()) * 1.55;
-            let inside = if w.terrain.is_some() { WorldSpec::inside(p, 0.25) } else { p.x.abs() <= 17.95 && p.y >= -1.66 && p.y <= 21.96 };
+            let inside = if w.terrain.is_some() { w.bed.extent.inside(p, 0.25) } else { p.x.abs() <= 17.95 && p.y >= -1.66 && p.y <= 21.96 };
             if !inside { continue; }
             let mut e = Eye::at(up(p, forage::floor(w, p, w.ground(p.x, p.y)) + 1.58));
             e.look_at(q);

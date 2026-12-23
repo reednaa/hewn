@@ -103,7 +103,7 @@ fn valley_supports(device: &DeviceRef) -> Res {
     let mut slots = FrameUploads::default();
     for i in 0..12 {
         for j in 0..180 {
-            w.bed.activate(WorldSpec::key(19 * i - 80, 3 * j - 90));
+            w.bed.activate(w.bed.extent.key(19 * i - 80, 3 * j - 90));
         }
         // Edit both an old block and the growing tail. Even and odd slots
         // must pick up changes made while the other one was resident.
@@ -137,7 +137,7 @@ fn valley_page(device: &DeviceRef) -> Res {
     let mut w = Box::<World>::default();
     w.generate(7);
     let g = w.base.terrain.as_ref().unwrap().clone();
-    let page = PageManager::index(V2::ZERO);
+    let page = PageManager::index(g.extent(), V2::ZERO);
     let full = PageManager::fine(device, &g, page)?;
     assert_eq!(full.batches.groups.len(), PageManager::PANELS);
     assert_eq!(full.count as usize, PageManager::PANELS * PageManager::VERTICES);
@@ -158,7 +158,7 @@ fn valley_page(device: &DeviceRef) -> Res {
         check(&panel, &group.bounds);
     }
     w.bed.open(g.clone());
-    let id = w.bed.activate(WorldSpec::key(-1, 2));
+    let id = w.bed.activate(w.bed.extent.key(-1, 2));
     let depth = w.bed.cells[id as usize].units(0.4);
     w.bed.cells[id as usize].extract(depth);
     w.bed.touch(id);

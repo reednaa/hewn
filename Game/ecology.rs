@@ -85,7 +85,9 @@ pub struct Stem {
 #[derive(Clone, Copy, Debug)]
 pub struct Stand { pub seed: u32, pub age: f32, pub open: f32 }
 
-pub struct Ecology<'a> { g: &'a WorldGenerator, seed: u32, sun: V2 }
+pub struct Ecology<'a> { g: &'a WorldGenerator, seed: u32, sun: V2,
+    /// A wide land climbs higher before trees give up, and its biomes are larger.
+    rise: f32, breadth: f32 }
 
 /// Metres between candidates for a tree.
 const PACE: f32 = 1.7;
@@ -93,9 +95,15 @@ const PACE: f32 = 1.7;
 const STAND: f32 = 38.;
 /// The widest crown. A place further away than two of these cannot compete.
 const WIDEST: f32 = 4.4;
+/// Room between crowns that just touch would be 1. About 200 grown trees to
+/// the hectare is what a frame has time for.
+const ROOM: f32 = 1.5;
 
 impl<'a> Ecology<'a> {
-    pub fn new(g: &'a WorldGenerator) -> Self { Ecology { g, seed: g.stream(211), sun: v2(-0.82, 0.57) } }
+    pub fn new(g: &'a WorldGenerator) -> Self {
+        let wide = g.shed.is_some();
+        Ecology { g, seed: g.stream(211), sun: v2(-0.82, 0.57), rise: if wide { 0.42 } else { 1. }, breadth: if wide { 2.1 } else { 1. } }
+    }
     fn field(&self, p: V2, metres: f32, kind: u32) -> f32 { noise(p.x / metres, p.y / metres, self.seed.wrapping_add(kind.wrapping_mul(7919))) }
 
     pub fn site(&self, p: V2) -> Site {
@@ -109,21 +117,21 @@ impl<'a> Ecology<'a> {
         let around = ring(22.).sum::<f32>() / 6.;
         let low = ring(14.).fold(h, f32::min);
         let exposure = h - around;
-        let river = if matches!(g.region, Region::Islands | Region::Heath) { f32::INFINITY } else {
+        let river = if g.shed.is_some() { let d = g.dry(p, h); if d < h { d } else { f32::INFINITY } } else if matches!(g.region, Region::Islands | Region::Heath) { f32::INFINITY } else {
             let q = g.basin(p);
             // A river only wets the land beside it.
             h - g.stage(q.y) + max(0., q.x.abs() - g.breadth(q.y) - 10.) * 0.09
         };
-        let coast = if g.region == Region::Heath { 0. } else { smooth(0.9, -0.5, low) * smooth(2.6, 0.9, h) * if river < h { 0. } else { 1. } };
-        let sea = if g.region == Region::Heath { f32::INFINITY } else { h };
+        let coast = if g.region == Region::Heath && g.shed.is_none() { 0. } else { smooth(0.9, -0.5, low) * smooth(2.6, 0.9, h) * if river < h { 0. } else { 1. } };
+        let sea = if g.region == Region::Heath && g.shed.is_none() { f32::INFINITY } else { h };
         let dry = min(river, sea);
         let gravel = smooth(0.55, 0.95, g.stratum(p, h));
         let sand = saturate(0.62 * self.field(p, 95., 1) + 0.28 * self.field(p, 31., 2) + 0.35 * coast + 0.25 * gravel + 0.02 * exposure);
         let soil = max(0.03, 1.05 - 0.95 * smooth(0.12, 0.85, slope) - 0.06 * max(0., exposure) + 0.03 * max(0., -exposure)
-            - 0.45 * smooth(9., 28., h) - 0.22 * gravel);
+            - 0.45 * smooth(9., 28., h * self.rise) - 0.22 * gravel);
         let wet = saturate(0.42 * g.rain + 0.62 * smooth(2.6, 0.1, dry) - 0.035 * exposure - 0.26 * sand - 0.25 * smooth(0.1, 0.6, slope)
             - 0.10 * sun + 0.24 * (self.field(p, 60., 3) - 0.5));
-        Site { height: h, dry, slope, sun, exposure, soil, sand, wet, coast }
+        Site { height: h * self.rise, dry, slope, sun, exposure, soil, sand, wet, coast }
     }
 
     /// How well each biome suits a place. The values are only compared.
@@ -135,11 +143,11 @@ impl<'a> Ecology<'a> {
         let (near, low) = (smooth(3.4, 0.9, s.dry), smooth(0.75, 0.25, s.dry));
         let away = smooth(0.7, 1.9, s.dry);
         // Broad fields decide between biomes that would do equally well.
-        let taste = |k: u32| 0.62 + 0.76 * self.field(p, 120., 20 + k);
+        let taste = |k: u32| 0.62 + 0.76 * self.field(p, 120. * self.breadth, 20 + k);
         let mut out = [0f32; Biome::COUNT];
         let mut set = |b: Biome, v: f32| out[b as usize] = v * taste(b as u32);
         set(Biome::Oakwood, away * deep * (1. - 0.85 * high) * (1. - 0.55 * s.sand) * smooth(0.6, 0.25, s.slope) * 1.22);
-        set(Biome::Birchwood, away * (0.50 + 0.30 * (1. - deep) + 0.35 * s.wet + 0.42 * smooth(0.52, 0.78, self.field(p, 85., 9))) * (1. - 0.6 * high) * (1. - bare));
+        set(Biome::Birchwood, away * (0.50 + 0.30 * (1. - deep) + 0.35 * s.wet + 0.42 * smooth(0.52, 0.78, self.field(p, 85. * self.breadth, 9))) * (1. - 0.6 * high) * (1. - bare));
         set(Biome::Pinewood, away * (0.32 + 0.75 * s.sand + 0.05 * clamp(s.exposure, -4., 6.) - 0.35 * s.wet) * (1. - bare) * 1.05);
         set(Biome::Firwood, away * (0.28 + 0.72 * high - 0.32 * s.sun + 0.25 * s.wet) * smooth(0.10, 0.35, s.soil) * (1. - 0.75 * bare));
         set(Biome::Carr, near * smooth(0.18, 0.5, s.dry) * flat * (0.45 + 0.85 * s.wet) * (1. - s.coast) * 1.05);
@@ -186,18 +194,18 @@ impl<'a> Ecology<'a> {
     /// Bushes in the gaps and along the edges of a wood.
     pub fn bushes(&self, trees: &[Stem]) -> Vec<Stem> {
         const PITCH: f32 = 2.9;
-        let n = (WorldSpec::EXTENT as f32 / PITCH) as i32;
+        let n = (self.g.extent().metres as f32 / PITCH) as i32;
         // Trees near each square of eight metres.
-        let side = WorldSpec::EXTENT / 8 + 1;
-        let square = |p: V2| { let q = (p + WorldSpec::HALF as f32) / 8.; v2(q.x.floor(), q.y.floor()) };
+        let side = self.g.extent().metres / 8 + 1;
+        let square = |p: V2| { let q = (p + self.g.extent().half()) / 8.; v2(q.x.floor(), q.y.floor()) };
         let mut near = vec![Vec::new(); (side * side) as usize];
         for (k, t) in trees.iter().enumerate() { let q = square(t.p); near[(q.y as i32 * side + q.x as i32) as usize].push(k); }
         let mut rows: Vec<Vec<Stem>> = vec![Vec::new(); n as usize];
         crate::work_ranges::work_each(&mut rows, |j, row| for i in 0..n {
             let key = j as i32 * n + i;
             let mut r = RNG::new(hash32(self.seed ^ hash32(key as u32 ^ 0xb05)));
-            let p = (v2(i as f32, j as f32) + v2(r.range(0.1, 0.9), r.range(0.1, 0.9))) * PITCH - WorldSpec::HALF as f32;
-            if !WorldSpec::inside(p, 1.) { continue; }
+            let p = (v2(i as f32, j as f32) + v2(r.range(0.1, 0.9), r.range(0.1, 0.9))) * PITCH - self.g.extent().half();
+            if !self.g.extent().inside(p, 1.) { continue; }
             let s = self.site(p);
             if s.dry < 0.25 || s.slope > 0.8 || s.height > 32. { continue; }
             let (species, share, tall) = match self.drawn(p, &s, &mut r) {
@@ -250,15 +258,15 @@ impl<'a> Ecology<'a> {
         let h = tall * (0.16 + 0.84 * age.powf(0.7));
         (h, min(WIDEST, h * wide))
     }
-    fn grid() -> i32 { (WorldSpec::EXTENT as f32 / PACE) as i32 }
+    fn grid(&self) -> i32 { (self.g.extent().metres as f32 / PACE) as i32 }
     /// The tree that would grow at one place of the grid if it stood alone.
     fn candidate(&self, i: i32, j: i32) -> Option<Stem> {
-        let n = Self::grid();
+        let n = self.grid();
         if i < 0 || j < 0 || i >= n || j >= n { return None; }
         let key = j * n + i;
         let mut r = RNG::new(hash32(self.seed ^ hash32(key as u32 ^ 0x7ee5)));
-        let p = (v2(i as f32, j as f32) + v2(r.range(0.08, 0.92), r.range(0.08, 0.92))) * PACE - WorldSpec::HALF as f32;
-        if !WorldSpec::inside(p, 1.) { return None; }
+        let p = (v2(i as f32, j as f32) + v2(r.range(0.08, 0.92), r.range(0.08, 0.92))) * PACE - self.g.extent().half();
+        if !self.g.extent().inside(p, 1.) { return None; }
         let s = self.site(p);
         if s.dry < 0.31 || s.slope > 1.05 || s.height > 34. { return None; }
         let (biome, stand) = (self.drawn(p, &s, &mut r), self.stand(p));
@@ -266,7 +274,7 @@ impl<'a> Ecology<'a> {
         if !r.chance(biome.cover() * open) { return None; }
         let leader = self.leader(p, biome);
         let (other, some) = biome.guest();
-        let guest = r.chance(some);
+        let guest = r.chance(0.85 * some);
         let species = if guest { other } else { leader };
         // Saplings wait in every stand. They live where the crowns leave room.
         let mut age = if r.chance(0.16) { r.range(0.02, 0.22) } else { clamp(stand.age * r.range(0.72, 1.18), 0.05, 1.) };
@@ -284,17 +292,17 @@ impl<'a> Ecology<'a> {
     fn crowd(a: &Stem, b: &Stem) -> bool {
         // Two leaders keep their crowns apart. A sapling bears some shade.
         let shade = if b.age < 0.23 || a.age < 0.23 { 0.62 } else { 0.86 };
-        distance_squared(a.p, b.p) < sq(max(0.75, (a.crown + b.crown) * shade * 1.12))
+        distance_squared(a.p, b.p) < sq(max(0.75, (a.crown + b.crown) * shade * ROOM))
     }
     /// All trees of the map, in the order of their keys.
     pub fn trees(&self) -> Vec<Stem> {
-        let n = Self::grid();
+        let n = self.grid();
         let mut rows: Vec<Vec<Option<Stem>>> = (0..n).map(|_| Vec::new()).collect();
         crate::work_ranges::work_each(&mut rows, |j, row| row.extend((0..n).map(|i| self.candidate(i, j as i32))));
         let all: Vec<Option<Stem>> = rows.into_iter().flatten().collect();
         let mut order: Vec<usize> = (0..all.len()).filter(|&k| all[k].is_some()).collect();
         order.sort_by(|&a, &b| { let (a, b) = (all[a].as_ref().unwrap(), all[b].as_ref().unwrap()); b.height.total_cmp(&a.height).then(b.key.cmp(&a.key)) });
-        let reach = (2. * WIDEST * 0.97 / PACE).ceil() as i32 + 1;
+        let reach = (2. * WIDEST * 0.86 * ROOM / PACE).ceil() as i32 + 1;
         let mut stands = vec![false; all.len()];
         for k in order {
             let b = all[k].as_ref().unwrap();
@@ -324,7 +332,7 @@ mod checks {
             assert!(trees == e.trees(), "the same seed grew two forests");
             for t in &trees {
                 let s = e.site(t.p);
-                assert!(s.dry >= 0.31 && WorldSpec::inside(t.p, 1.), "a tree stands in water");
+                assert!(s.dry >= 0.31 && g.extent().inside(t.p, 1.), "a tree stands in water");
                 kinds[e.biome(t.p, &s) as usize] = true;
             }
             for (i, a) in trees.iter().enumerate() {

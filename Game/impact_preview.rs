@@ -641,9 +641,9 @@ fn scoop(w: &World, estimate: &ImpactEstimate) -> Option<Task> {
     let mut patch = vec![];
     for z in z0..=z1 {
         for x in x0..=x1 {
-            let key = if terrain.is_some() { WorldSpec::key(x, z) } else { Bed::index(x, z) };
+            let key = if terrain.is_some() { bed.extent.key(x, z) } else { Bed::index(x, z) };
             let slot = if terrain.is_some() { bed.addresses.find(key) } else { Some(key) };
-            let site = slot.map_or_else(|| WorldSpec::centre(key), |k| bed.cells[k as usize].site);
+            let site = slot.map_or_else(|| bed.extent.centre(key), |k| bed.cells[k as usize].site);
             let d = site - target.xz();
             if dot(d, estimate.along.xz()).abs() > blade.width * 0.5 + 0.055 || dot(d, blade.direction.xz()).abs() > 0.315 {
                 continue;
@@ -661,6 +661,7 @@ fn scoop(w: &World, estimate: &ImpactEstimate) -> Option<Task> {
             patch.push((key, cap));
         }
     }
+    let land = bed.extent;
     Some(Box::new(move |out| {
         if let Some(t) = &terrain {
             for (_, c) in &mut patch {
@@ -694,8 +695,8 @@ fn scoop(w: &World, estimate: &ImpactEstimate) -> Option<Task> {
                     if c.rim.is_empty()
                         && let Some(t) = &terrain
                     {
-                        let base = v2(WorldSpec::x(*key) as f32, WorldSpec::z(*key) as f32);
-                        for r in Footprint::new(WorldSpec::z(*key)).rim {
+                        let base = v2(land.x(*key) as f32, land.z(*key) as f32);
+                        for r in Footprint::new(land.z(*key)).rim {
                             let p = (base + r) * Bed::PITCH;
                             c.rim.push(up(p, t.height(p)));
                         }

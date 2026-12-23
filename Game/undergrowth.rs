@@ -118,7 +118,7 @@ pub fn trunks(w: &mut World, g: &WorldGenerator, stems: &[Sprout]) {
             // The whole length needs room, not only the middle.
             let free = (0..=6).all(|i| {
                 let q = p + direction.xz() * (height * (i as f32 / 6. - 0.5));
-                WorldSpec::inside(q, 0.) && w.trunks.iter().all(|s| distance_squared(s.p, t.p) < 0.0001 || distance(s.p, q) > s.radius + 0.3)
+                w.bed.extent.inside(q, 0.) && w.trunks.iter().all(|s| distance_squared(s.p, t.p) < 0.0001 || distance(s.p, q) > s.radius + 0.3)
             });
             if !free { continue; }
             let mut shape = Mesh { decay: rot(t), ..Default::default() };

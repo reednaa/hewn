@@ -3,7 +3,7 @@ pub use crate::inventory::*;
 pub use crate::resource_geometry::*;
 pub use crate::storage_art::*;
 use crate::housing_stock::with_bag;
-use crate::world::{shaping::Frame, WoodImpact, World, WorldSpec};
+use crate::world::{shaping::Frame, WoodImpact, World, Extent};
 use std::sync::{Arc, LazyLock};
 
 /// Operations named after a world take the player's own pack. Variants
@@ -11,6 +11,8 @@ use std::sync::{Arc, LazyLock};
 #[derive(Clone, Default)]
 pub struct Storage {
     pub expanded: bool,
+    /// Size of the land that it stands on.
+    pub extent: Extent,
     pub baskets: Vec<Basket>,
     pub mesh: Mesh,
     pub revision: i32,
@@ -39,7 +41,7 @@ impl Storage {
     }
     fn fail(&mut self, note: &str) -> bool { self.feedback = note.into(); false }
     fn inside(&self, p: V2) -> bool {
-        if self.expanded { return WorldSpec::inside(p, 0.42); }
+        if self.expanded { return self.extent.inside(p, 0.42); }
         p.x.abs() <= 17.58 && p.y >= -1.28 && p.y <= 21.58
     }
     pub fn valid(&self, id: i32) -> bool { id >= 0 && (id as usize) < self.baskets.len() }

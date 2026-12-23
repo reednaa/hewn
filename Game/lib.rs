@@ -138,6 +138,7 @@ pub mod valley;
 pub mod valley_draw;
 pub mod walker;
 pub mod water;
+pub mod watershed;
 pub mod wildlife;
 pub mod windfall;
 pub mod wood_atoms;

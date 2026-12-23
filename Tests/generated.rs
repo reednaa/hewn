@@ -3,7 +3,7 @@ use hewn::housing_stock::with_bag;
 use hewn::walker::*;
 use std::sync::Arc;
 
-type S = WorldSpec;
+const S: Extent = Extent { metres: 240 };
 type F = WaterSystem;
 
 fn joins() {
@@ -13,8 +13,8 @@ fn joins() {
     b.open(Arc::new(world));
     for x in [-1600, -161, -1, 0, 159, 1918] {
         for z in [-1602, -161, -1, 0, 159, 1918] {
-            let site = S::key(x, z);
-            let p = S::centre(site);
+            let site = S.key(x, z);
+            let p = S.centre(site);
             let h = b.ground(p);
             let k = b.at(p);
             assert!(b.cells[k as usize].source == site as u32 && (b.sample(k, p) - h).abs() < 1.0e-5);
@@ -22,11 +22,11 @@ fn joins() {
             let rims = b.rims.of(&b.cells[k as usize]);
             for i in 0..6 {
                 let (a, d) = (&rims[i], &rims[(i + 1) % 6]);
-                let other = Bed::adjacent(site, i as i32);
+                let other = b.adjacent(site, i as i32);
                 assert!(b.cells[d.other as usize].source == other as u32);
                 let q = (a.p + d.p) * 0.5;
-                assert!(S::site_at(blend(q, p, 0.05)) == site);
-                assert!(S::site_at(blend(q, S::centre(other), 0.05)) == other);
+                assert!(S.site_at(blend(q, p, 0.05)) == site);
+                assert!(S.site_at(blend(q, S.centre(other), 0.05)) == other);
             }
         }
     }
@@ -82,7 +82,8 @@ fn still_sea() {
     assert_eq!(f.revision, revision);
     assert_eq!(f.volume(), f.initial);
     // A changed grade drives flow even if both faces had zero discharge.
-    let i = f.cells.windows(2).enumerate().position(|(i, c)| i % F::N as usize + 1 < F::N as usize &&
+    let side = f.n() as usize;
+    let i = f.cells.windows(2).enumerate().position(|(i, c)| i % side + 1 < side &&
         !f.boundary[i] && !f.boundary[i + 1] && c[0].depth > 0.5 && c[1].depth > 0.5).unwrap();
     f.cells[i].bed -= 0.125;
     f.solve(1. / 60.);
@@ -125,7 +126,7 @@ fn diversion() {
     f.boundary.fill(false);
     f.spring = -1;
     f.cells.fill(WaterCell { bed: 2., ..Default::default() });
-    let i = F::id(v2(-0.25, 0.25)) as usize;
+    let i = f.id(v2(-0.25, 0.25)) as usize;
     f.cells[i] = WaterCell { depth: 0.34, bed: 1.56, ..Default::default() };
     f.cells[i + 2] = WaterCell { bed: 1.54, ..Default::default() };
     f.initial = f.volume();
@@ -134,7 +135,7 @@ fn diversion() {
     assert!(f.cells[i + 2].depth == 0.);
     for z in 0..8 {
         for x in 0..8 {
-            let (a, d) = (b.activate(S::key(x, z)), b.activate(S::key(x, z - 8)));
+            let (a, d) = (b.activate(S.key(x, z)), b.activate(S.key(x, z - 8)));
             relocate(&mut b, a, d, 0.37);
         }
     }
@@ -159,7 +160,7 @@ fn physical_water(w: &mut World) {
     f.boundary.fill(false);
     // Four cells on each side of a watertight spillway.
     for j in 0..8 {
-        let c = &mut f.cells[F::id(v2(j as f32 * 0.5 - 1.75, 0.25)) as usize];
+        let c = { let i = f.id(v2(j as f32 * 0.5 - 1.75, 0.25)); &mut f.cells[i as usize] };
         c.bed = 0.;
         c.depth = if j < 4 { 0.9 } else { 0. };
     }
@@ -171,7 +172,7 @@ fn physical_water(w: &mut World) {
         f.all.slice([a, b, c], index);
         f.all.slice([c, d, a], index);
     };
-    let left = F::id(v2(-0.25, 0.25)) as usize;
+    let left = f.id(v2(-0.25, 0.25)) as usize;
     let right = left + 1;
     wall(&mut f, 0., 0.5, 0);
     assert!(f.all.opening(left * 2, 0., 0.8) == 0.);
@@ -214,7 +215,8 @@ fn physical_water(w: &mut World) {
     let mut person = Walker::default();
     let mut eye = w.spawn;
     let floor = w.floor(p);
-    let c = &mut w.water.cells[F::id(p) as usize];
+    let i = w.water.id(p) as usize;
+    let c = &mut w.water.cells[i];
     c.depth = 2.3;
     c.bed = floor;
     c.qx = 1.4;

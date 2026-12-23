@@ -12,7 +12,7 @@ fn main() {
         let elapsed = start.elapsed();
         let mut e = w.camera(0.);
         let p = e.p.xz();
-        assert!(w.water_depth(p) < 0.02 && WorldSpec::inside(p, 2.));
+        assert!(w.water_depth(p) < 0.02 && w.bed.extent.inside(p, 2.));
         assert!(!w.tool.equipped && w.survival.inv.stock().is_empty());
         let mut walker = Walker::default();
         for _ in 0..70 {

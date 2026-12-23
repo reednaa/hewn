@@ -456,7 +456,7 @@ impl World {
             let radius = 0.206 + obj.radius;
             if length_squared(d) < radius * radius { p = obj.p + if length_squared(d) < 1.0e-8 { v2(1., 0.) } else { normalize(d) } * radius; }
         }
-        p = if self.terrain.is_some() { v2(clamp(p.x, -119.7, 119.7), clamp(p.y, -119.7, 119.7)) } else { v2(clamp(p.x, -18., 18.), clamp(p.y, -1.7, 22.)) };
+        p = if self.terrain.is_some() { self.bed.extent.hold(p) } else { v2(clamp(p.x, -18., 18.), clamp(p.y, -1.7, 22.)) };
         let previous_height = self.floor(previous) + max(0., lift);
         p = self.slide_rock(p, previous, previous_height);
         if !self.forest.wood.is_empty() { p = self.forest.constrain(p, self.floor(p)); }
