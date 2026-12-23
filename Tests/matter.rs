@@ -1,7 +1,7 @@
 use hewn::tool::*;
 
 fn check_mix() {
-    let mut m = Mix::of([100001, 122823, 5454613, 17]);
+    let mut m = Mix::of([100001, 122823, 5454613, 17, 90210]);
     let initial = m.clone();
     let mut removed = Mix::default();
     let mut r = RNG::new(32);

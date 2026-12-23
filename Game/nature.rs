@@ -5,7 +5,7 @@
 //! Nothing here knows what a player made. A hole stays open for as long as
 //! something solid holds its walls and a roof keeps the weather out.
 use crate::contact::ContactWorld;
-use crate::matter::{LOAM, SUBSTANCES, Units};
+use crate::matter::{LITTER, LOAM, SUBSTANCES, Units};
 use crate::world::*;
 
 /// Ticks between two visits to the same place. Work is spread over the batches.
@@ -125,7 +125,7 @@ fn ground(w: &mut World, batch: u64) {
             if diff.abs() < 0.0035 || o.fixed || diff < 0. && w.bed.is_disturbed(r.other) { continue; }
             let (high, low, from, to) = if diff > 0. { (c, o, id, r.other) } else { (o, c, r.other, id) };
             // Loose sand runs. Clay and packed gravel hardly move, and roots hold turf.
-            let grip = [1.5, 1., 0.4, 0.3][high.cover() as usize] * if high.loose.volume() != 0 { 1. } else { 0.6 };
+            let grip = [1.5, 1., 0.4, 0.3, 1.1][high.cover() as usize] * if high.loose.volume() != 0 { 1. } else { 0.6 };
             let soaked = 0.3 + open.wet + 2.5 * saturate((open.wet - 0.75) * 4.);
             if held(w, up(high.site, high.elevation()), up(low.site, low.elevation())) { continue; }
             let share = min(0.2, pace::CREEP * grip * soaked * (1. + 4. * min(open.flow, 2.)) * SPELL * 0.577 / high.area);
@@ -153,7 +153,8 @@ fn ground(w: &mut World, batch: u64) {
         let amount = c.units(change);
         if amount > 0 {
             // Shallow marks spring back. Litter and silt gather in a real hollow.
-            let kind = if near > 0. { c.skin } else { LOAM } as usize;
+            // In a wood it is mostly leaves that the wind lets fall.
+            let kind = if c.strewn != 0 { LITTER } else if near > 0. { c.skin } else { LOAM } as usize;
             c.loose.amount[kind] += amount;
             bed.nature[kind] -= amount;
             bed.touch(id);
@@ -223,7 +224,7 @@ impl Meadow {
         for i in cut {
             let s = &self.stems[i];
             // The root needs its own soil. A buried or dug out one waits.
-            if loose.contains(&(i as i32)) || w.bed.cells.get(s.cell as usize).is_some_and(|c| c.offset().abs() > 0.004 || c.metres(c.initial - c.top - c.subsoil) > 0.004) { continue; }
+            if loose.contains(&(i as i32)) || w.bed.cells.get(s.cell as usize).is_some_and(|c| c.offset().abs() > 0.004 || c.uprooted() > 0.004) { continue; }
             let before = self.retained[i];
             let next = min(1., before + SPELL / pace::GROW);
             let next = if next > 0.98 { 1. } else { max(before, s.interface_at(next)) };

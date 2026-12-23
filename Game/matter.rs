@@ -10,9 +10,11 @@ pub const SAND: Substance = 0;
 pub const LOAM: Substance = 1;
 pub const CLAY: Substance = 2;
 pub const GRAVEL: Substance = 3;
-pub const SUBSTANCES: usize = 4;
-pub const DENSITY: [f64; SUBSTANCES] = [1580., 1250., 1720., 1840.];
-pub const FRESH: [C; SUBSTANCES] = [0xeeb466, 0x985531, 0xb55c3a, 0xa68b75];
+/// Leaves, needles and rotting twigs on the floor of a wood.
+pub const LITTER: Substance = 4;
+pub const SUBSTANCES: usize = 5;
+pub const DENSITY: [f64; SUBSTANCES] = [1580., 1250., 1720., 1840., 160.];
+pub const FRESH: [C; SUBSTANCES] = [0xeeb466, 0x985531, 0xb55c3a, 0xa68b75, 0x6b4a2e];
 
 /// An interval is a continuous portion of the original soil horizon.
 /// Source cell, substance and the two limits distinguish even equal grains.
@@ -68,7 +70,7 @@ impl Mix {
         }
         totals.iter().zip(self.amount).all(|(&known, all)| known <= all)
     }
-    #[inline] pub fn volume(&self) -> Units { self.amount[0] + self.amount[1] + self.amount[2] + self.amount[3] }
+    #[inline] pub fn volume(&self) -> Units { self.amount.iter().sum() }
     pub fn kg(&self) -> f64 {
         let mut mass = 0.;
         for j in 0..SUBSTANCES { mass += self.amount[j] as f64 * DENSITY[j]; }
@@ -129,6 +131,8 @@ pub struct Layer { pub amount: Units, pub pressure: f32 }
 #[derive(Clone, Default, Debug)]
 pub struct Column {
     pub subsoil: Units, pub top: Units, pub initial: Units,
+    /// What lies over the soil of a wood, now and when the land was grown.
+    pub litter: Units, pub strewn: Units,
     pub loose: Mix,
     pub skin: Substance,
     pub source: u32,
@@ -139,13 +143,20 @@ pub struct Column {
     pub fixed: bool,
 }
 impl Column {
-    #[inline] pub fn volume(&self) -> Units { self.subsoil + self.top + self.loose.volume() }
+    #[inline] pub fn volume(&self) -> Units { self.subsoil + self.top + self.litter + self.loose.volume() }
+    /// Depth of soil that is gone. Roots reach through the litter, so losing that does them no harm.
+    #[inline] pub fn uprooted(&self) -> f32 { self.metres(self.initial - self.strewn - self.top - self.subsoil) }
+    /// The uppermost layer that nobody has moved.
+    fn native(&self) -> (Substance, Units) {
+        if self.litter != 0 { (LITTER, self.litter) } else if self.top != 0 { (self.skin, self.top) } else { (CLAY, self.subsoil) }
+    }
     #[inline] pub fn metres(&self, v: Units) -> f32 { (v as f64 / (CUBIC_METRE * self.area as f64)) as f32 }
     #[inline] pub fn units(&self, h: f32) -> Units { ((h * self.area) as f64 * CUBIC_METRE).round() as Units }
     #[inline] pub fn offset(&self) -> f32 { self.metres(self.volume() - self.initial) }
     #[inline] pub fn elevation(&self) -> f32 { self.base + self.offset() }
     pub fn inventory(&self) -> Mix {
         let mut total = Mix::of(self.loose.amount);
+        total.amount[LITTER as usize] += self.litter;
         total.amount[self.skin as usize] += self.top;
         total.amount[CLAY as usize] += self.subsoil;
         total
@@ -154,6 +165,11 @@ impl Column {
         if self.fixed || request <= 0 { return Mix::default(); }
         let mut moved = self.loose.take(request);
         request -= moved.volume();
+        let l = self.litter.min(request);
+        self.litter -= l;
+        request -= l;
+        moved.amount[LITTER as usize] += l;
+        moved.remember(Portion { start: self.litter as u32, count: l as u32, source: self.source, kind: LITTER as u8 });
         let a = self.top.min(request);
         self.top -= a;
         moved.amount[self.skin as usize] += a;
@@ -165,15 +181,15 @@ impl Column {
         moved
     }
     pub fn cover(&self) -> Substance {
-        if self.loose.volume() != 0 { self.loose.majority() } else if self.top != 0 { self.skin } else { CLAY }
+        if self.loose.volume() != 0 { self.loose.majority() } else { self.native().0 }
     }
     /// The exposed material can be a loose mixture, the native skin or
     /// a clay horizon. Compacted layers have a fixed depth scale and
     /// strength variation tied to the source column, independent of hits.
     pub fn bearing(&self) -> Layer {
-        const DRY: [f32; SUBSTANCES] = [41000., 54000., 82500., 193000.];
-        const THICKNESS: [f32; SUBSTANCES] = [0.003, 0.012, 0.009, 0.021];
-        const SCATTER: [f32; SUBSTANCES] = [0.06, 0.22, 0.16, 0.33];
+        const DRY: [f32; SUBSTANCES] = [41000., 54000., 82500., 193000., 15000.];
+        const THICKNESS: [f32; SUBSTANCES] = [0.003, 0.012, 0.009, 0.021, 0.006];
+        const SCATTER: [f32; SUBSTANCES] = [0.06, 0.22, 0.16, 0.33, 0.30];
         let wet = 1. - 0.41 * self.moisture;
         let n = self.loose.volume();
         if n != 0 {
@@ -181,9 +197,8 @@ impl Column {
             for k in 0..SUBSTANCES { sum += self.loose.amount[k] as f64 * DRY[k] as f64; }
             return Layer { amount: n, pressure: (sum / n as f64) as f32 * wet * 0.43 };
         }
-        let kind = if self.top != 0 { self.skin } else { CLAY };
+        let (kind, left) = self.native();
         let k = kind as usize;
-        let left = if self.top != 0 { self.top } else { self.subsoil };
         if left == 0 { return Layer::default(); }
         let step = self.units(THICKNESS[k]).max(1);
         let row = (left - 1) / step;
@@ -192,12 +207,14 @@ impl Column {
     }
     pub fn repose(&self) -> f32 {
         // Higher slopes persist in cohesive material. Loose grains flow first.
-        const DRY: [f32; SUBSTANCES] = [0.61, 0.82, 1.18, 0.74];
+        const DRY: [f32; SUBSTANCES] = [0.61, 0.82, 1.18, 0.74, 0.95];
         // Damp grains cling together. Soaked ones float apart.
         DRY[self.cover() as usize] + 0.33 * self.moisture - 1.9 * max(0., self.moisture - 0.74) + if self.loose.volume() != 0 { 0. } else { 0.18 }
     }
     pub fn albedo(&self) -> C {
-        let mut tint = mix_color(FRESH[CLAY as usize], self.color, smooth(0., 0.018, self.metres(self.top)));
+        // The colour of a wood is that of its floor. Below it the soil shows.
+        let soil = if self.strewn == 0 { self.color } else { mix_color(FRESH[self.skin as usize], self.color, smooth(0., 0.006, self.metres(self.litter))) };
+        let mut tint = mix_color(FRESH[CLAY as usize], soil, if self.litter != 0 { 1. } else { smooth(0., 0.018, self.metres(self.top)) });
         let loose = self.loose.volume();
         if loose != 0 { tint = mix_color(tint, self.loose.tint(), smooth(0., 0.006, self.metres(loose))); }
         let disturbed = smooth(0., 0.034, self.offset().abs());

@@ -132,6 +132,47 @@ fn rot() {
     for (name, h) in table { println!("  {name}: {h:.0} h until it falls apart, {:.0} h until it is a quarter weaker", h * 0.28); }
     assert!(table.windows(2).all(|p| p[0].1 < p[1].1));
 }
+/// Under the trees the first thing dug up is a light, soft layer of leaves.
+fn forest_floor() {
+    let grow = || { let mut w = Box::new(World::new()); w.revision = WorldSpec::WOODS; w.generate(7); w.build(None).unwrap(); w };
+    let mut w = grow();
+    let mut deep = Vec::new();
+    for i in 0..10000 {
+        let p = (v2((i % 100) as f32, (i / 100) as f32) - 50.) * 2.;
+        let id = w.bed.at(p);
+        if w.bed.cells[id as usize].litter > 0 && !w.bed.is_disturbed_at(p) { deep.push(id); }
+        if deep.len() == 60 { break; }
+    }
+    assert!(deep.len() == 60, "the woods have no floor");
+    let mut carried = Mix::default();
+    for &id in &deep {
+        let c = &mut w.bed.cells[id as usize];
+        let soft = c.bearing().pressure;
+        let (litter, before) = (c.litter, c.volume());
+        assert!(c.cover() == LITTER);
+        let leaves = c.extract(litter);
+        assert!(leaves.amount[LITTER as usize] == litter && leaves.volume() == litter && leaves.kg() < 0.2 * litter as f64 * 1e-9 * DENSITY[LOAM as usize]);
+        assert!(c.cover() == LOAM && c.bearing().pressure > 1.8 * soft && c.uprooted() == 0. && c.volume() == before - litter);
+        carried += leaves;
+        carried += c.extract(litter / 2);
+        w.bed.touch(id);
+    }
+    w.tool.capacity = max(w.tool.capacity, carried.volume());
+    w.tool.load = carried;
+    assert!(w.bed.conserved(&w.tool.inventory()), "the floor of the wood is unaccounted for");
+    let eye = w.spawn;
+    let bytes = archive::capture(&mut w, eye, 0.).unwrap();
+    let mut copy = grow();
+    copy.tool.capacity = w.tool.capacity;
+    let (mut e, mut t) = (Eye::default(), 0.);
+    archive::resume(&mut copy, &mut e, &mut t, &bytes).unwrap();
+    assert!(archive::capture(&mut copy, e, t).unwrap() == bytes);
+    let gone = |w: &World| deep.iter().filter(|&&id| w.bed.cells[id as usize].offset() < -0.004).count();
+    let before = gone(&w);
+    elapse(&mut w, 6.);
+    println!("  {before} bare places in the woods, {} after six hours", gone(&w));
+    assert!(before == 60 && gone(&w) < 20 && w.bed.conserved(&w.tool.inventory()));
+}
 /// A hazel cut to its stool grows back, shoot by shoot, and a dead one never does.
 fn coppice() {
     let mut w = Box::new(World::new());
@@ -292,7 +333,7 @@ fn main() {
     let begin = std::time::Instant::now();
     rot();
     std::thread::scope(|s| {
-        let jobs: [fn(); 8] = [holes, prints, cut_grass, chips, posts, reload, classic, coppice];
+        let jobs: [fn(); 9] = [forest_floor, holes, prints, cut_grass, chips, posts, reload, classic, coppice];
         let threads: Vec<_> = jobs.into_iter().map(|j| s.spawn(j)).collect();
         for t in threads { t.join().unwrap(); }
     });

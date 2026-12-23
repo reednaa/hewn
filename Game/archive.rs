@@ -217,7 +217,7 @@ impl<'a> Archive<'a> {
         let before = if self.reading && !self.generated { Some(b.inventory()) } else { None };
         let limit = self.sites();
         let changed: Vec<i32> = if self.reading { Vec::new() } else if self.generated { b.modified.iter().copied().collect() } else {
-            (0..Bed::COUNT).filter(|&i| { let c = &b.cells[i as usize]; c.initial != c.top + c.subsoil || c.loose.volume() != 0 }).collect()
+            (0..Bed::COUNT).filter(|&i| { let c = &b.cells[i as usize]; c.initial != c.litter + c.top + c.subsoil || c.loose.volume() != 0 }).collect()
         };
         let n = self.count(changed.len(), limit as usize)?;
         let mut id = -1;
@@ -228,10 +228,11 @@ impl<'a> Archive<'a> {
             id = next;
             let slot = if self.generated { b.activate(id) } else { id };
             let c = &mut b.cells[slot as usize];
-            let (mut top, mut subsoil) = (c.top, c.subsoil);
-            fields!(self; top, subsoil, c.loose);
+            let (mut litter, mut top, mut subsoil) = (c.litter, c.top, c.subsoil);
+            fields!(self; litter, top, subsoil, c.loose);
             if self.reading {
-                check(top >= 0 && top <= c.top && subsoil >= 0 && subsoil <= c.subsoil && c.loose.volume() < 500_000_000)?;
+                check(litter >= 0 && litter <= c.litter && top >= 0 && top <= c.top && subsoil >= 0 && subsoil <= c.subsoil && c.loose.volume() < 500_000_000)?;
+                c.litter = litter;
                 c.top = top;
                 c.subsoil = subsoil;
                 b.touch(slot);

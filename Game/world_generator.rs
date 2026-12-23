@@ -257,6 +257,17 @@ impl WorldGenerator {
         use crate::matter::*;
         if self.stratum(p, h) > 0.8 { GRAVEL } else if h < level + 0.55 { SAND } else { LOAM }
     }
+    /// Metres of leaves and needles on the ground, which is none outside a wood.
+    pub(crate) fn litter(&self, p: V2) -> f32 {
+        use crate::ecology::Biome;
+        if self.revision < WorldSpec::WOODS { return 0.; }
+        let deep = match self.sampled(p) {
+            Some(Biome::Oakwood) => 0.034, Some(Biome::Pinewood) => 0.030, Some(Biome::Firwood) => 0.040,
+            Some(Biome::Birchwood) => 0.018, Some(Biome::Carr) => 0.022, _ => return 0.,
+        };
+        // It drifts together in the lee of roots and humps.
+        deep * (0.6 + 0.8 * self.field(p * 0.9, 71))
+    }
     /// The colour that plants and litter give the ground at a place.
     fn floor(&self, p: V2) -> V3 {
         // Ragged edges, at the size of a clump and of a single tuft.

@@ -79,7 +79,7 @@ fn turn(id: u64, batch: u64) -> bool { (id ^ id >> 17) % 16 == batch }
 /// Trunks and branches on the ground.
 fn lying(w: &mut World, batch: u64) {
     let mut wood = std::mem::take(&mut w.forest.wood);
-    let (mut gone, mut softer) = (false, false);
+    let (mut gone, mut softer, mut shown) = (false, false, false);
     let age = w.age;
     wood.retain_mut(|b| {
         if !b.resting || b.hinge >= 0 || b.record.is_some() && b.shape.limbs.is_empty() || !turn(b.id, batch) { return true; }
@@ -88,8 +88,13 @@ fn lying(w: &mut World, batch: u64) {
         let p = b.shape.limbs.first().map_or(b.pose.origin, |l| b.pose.point((l.a + l.b) * 0.5));
         let n = grades(life(species(&b.shape), radius, true, Contact::Lying, exposure(w, p, damp(w, p.xz()))), b.id, age);
         if n == 0 { return true; }
+        let firm = b.shape.decay < woodland::SOFT;
         b.shape.decay = b.shape.decay.saturating_add(n);
         softer = true;
+        if firm && b.shape.decay >= woodland::SOFT && b.record.is_none() {
+            let above = v3(b.pose.x.y, b.pose.y.y, b.pose.z.y);
+            if woodland::fruit(&mut b.shape, &mut RNG::new(b.id as u32), above) { b.grams = Downwood::weigh(&b.shape); shown = true; }
+        }
         // The next bend measures the weaker section afresh.
         for bend in &mut b.motion.branches.bends { bend.limits.clear(); bend.layout = None; }
         if let Some(a) = &mut b.record { Arc::make_mut(a).shape.decay = b.shape.decay; }
@@ -116,13 +121,18 @@ fn lying(w: &mut World, batch: u64) {
         let n = grades(life(species(&t.shape), radius, true, Contact::Lying, Exposure { wet, roofed: false, drowned: false, flow: 0. }), t.shape.tree_id, age);
         if n == 0 { continue; }
         let t = &mut w.forest.trees[k];
+        let firm = t.shape.decay < woodland::SOFT;
         t.shape.decay = t.shape.decay.saturating_add(n);
         struck = true;
+        if firm && t.shape.decay >= woodland::SOFT {
+            let id = t.shape.tree_id;
+            if woodland::fruit(&mut t.shape, &mut RNG::new(id as u32), Y) { grown.push(k..k + 1); }
+        }
     }
     // A blow that was worked out on the harder wood no longer holds.
     if struck || softer { w.forest.windup = None; }
     if !grown.is_empty() { w.forest.windup = None; w.forest.rebuild_trees(&grown); }
-    if gone { w.forest.rebuild(false); }
+    if gone || shown { w.forest.rebuild(false); }
 }
 /// Seconds between two steps in the growth of a cut plant.
 const BUD: f32 = 240.;

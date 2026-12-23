@@ -95,6 +95,8 @@ A new survival world spans 1000 by 1000 metres (generator revision 4). Revisions
 
 A mesh vertex names its anchor with 16 bits. Once 65,535 rocks and flowers have an anchor, later rocks no longer follow dug ground and later land has no flowers. Dug ground keeps its detailed pages wherever it is, so memory grows with the area that has been dug.
 
+A [soil column](Game/matter.rs) has up to three layers of its own: litter under trees, topsoil or gravel, and clay. Digging takes them from the top. Litter is light and soft, and nature renews it. Wood that has [rotted](Game/weathering.rs) past the point where it holds little carries moss and shelf fungi, which are part of its mesh.
+
 [WorldGenerator](Game/world_generator.rs) supplies global climate, relief and drainage fields. [Valley](Game/valley.rs) gives specimens deterministic identities and checks dry footing, headroom and a walkable route near the origin. It leaves the original resource distribution intact. See [the field tests](Trials/Landscape/README.md).
 
 The generated bed uses signed site coordinates and 10 m draw pages. Activating a site creates its soil column on demand. Each edit dirties the affected panels on both sides of a boundary. [PageManager](Game/page_manager.rs) prepares detailed geometry in the background. The renderer releases distant buffers. Soil edits, activated columns, objects and physics remain resident. The skyline beyond the playable region is scenery.

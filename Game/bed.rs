@@ -261,6 +261,8 @@ impl Bed {
         c.color = terrain.tint_at(c.site, c.base, c.base - level);
         c.top = c.units(0.052 + 0.137 * terrain.field(c.site * 0.52, 65));
         c.subsoil = c.units(0.95);
+        if c.skin == LOAM { c.strewn = c.units(terrain.litter(c.site)); }
+        c.litter = c.strewn;
         c.initial = c.volume();
         c.count = 6;
         c.start = (6 * id) as i32;
@@ -773,7 +775,7 @@ impl Bed {
         if self.terrain.is_some() { self.connect(id); }
         let c = &self.cells[k];
         let (start, count, source) = (c.start, c.count, c.source as i32);
-        self.supports[k] = v2(min(0., c.offset()), c.metres(c.initial - c.top - c.subsoil));
+        self.supports[k] = v2(min(0., c.offset()), c.uprooted());
         if self.terrain.is_some() {
             let block = k / Self::SUPPORT_BLOCK;
             if self.support_stamps.len() <= block { self.support_stamps.resize(block + 1, 0); }
@@ -993,12 +995,13 @@ impl Bed {
     pub(crate) fn heal(&mut self, id: i32) {
         let c = &mut self.cells[id as usize];
         let subsoil = c.units(0.95);
-        let top = c.initial - subsoil;
+        let top = c.initial - subsoil - c.strewn;
+        self.nature[LITTER as usize] -= c.strewn - c.litter;
         for k in 0..SUBSTANCES { self.nature[k] += c.loose.amount[k]; }
         self.nature[c.skin as usize] -= top - c.top;
         self.nature[CLAY as usize] -= subsoil - c.subsoil;
         c.loose = Mix::default();
-        (c.top, c.subsoil) = (top, subsoil);
+        (c.top, c.subsoil, c.litter) = (top, subsoil, c.strewn);
         let source = if self.terrain.is_some() { c.source as i32 } else { id };
         self.touch(id);
         self.modified.remove(&source);
@@ -1010,6 +1013,7 @@ impl Bed {
     pub(crate) fn is_disturbed(&self, id: i32) -> bool {
         self.modified.contains(&if self.terrain.is_some() { self.cells[id as usize].source as i32 } else { id })
     }
+    pub fn is_disturbed_at(&self, p: V2) -> bool { let id = self.at(p); id >= 0 && self.is_disturbed(id) }
     pub(crate) fn tile_of(&self, source: i32) -> i32 {
         if self.terrain.is_some() { self.patch_of(source) } else { Self::block(source % Self::COLS, source / Self::COLS) }
     }
@@ -1032,20 +1036,21 @@ impl Bed {
         parts.sort_unstable_by_key(|p| (p.source, p.kind, p.start, p.count));
         let mut j = 0;
         let mut whole = |c: &Column| {
-            let (mut top, mut subsoil) = (c.top, c.subsoil);
+            let (mut top, mut subsoil, mut litter) = (c.top, c.subsoil, c.litter);
             while j < parts.len() && parts[j].source == c.source {
                 let p = parts[j];
                 j += 1;
-                if p.kind as u32 != c.skin && p.kind as u32 != CLAY { return false; }
-                let end = if p.kind as u32 == CLAY { &mut subsoil } else { &mut top };
+                let end = match p.kind as u32 { CLAY => &mut subsoil, LITTER => &mut litter, k if k == c.skin => &mut top, _ => return false };
                 if *end > p.start as Units { return false; }
                 blurred[p.kind as usize] -= p.start as Units - *end;
                 *end = p.start as Units + p.count as Units;
             }
             let depth = c.units(0.95);
             blurred[CLAY as usize] -= depth - subsoil;
-            blurred[c.skin as usize] -= c.initial - depth - top;
-            subsoil <= depth && top <= c.initial - depth
+            blurred[LITTER as usize] -= c.strewn - litter;
+            let soil = c.initial - depth - c.strewn;
+            blurred[c.skin as usize] -= soil - top;
+            subsoil <= depth && litter <= c.strewn && top <= soil
         };
         let ok = if self.terrain.is_some() {
             self.modified.iter().all(|&s| whole(&self.cells[self.addresses.find(s).expect("modified column") as usize]))
@@ -1056,6 +1061,7 @@ impl Bed {
         let mut result = Mix::default();
         for c in self.cells.iter() {
             for k in 0..SUBSTANCES { result.amount[k] += c.loose.amount[k]; }
+            result.amount[LITTER as usize] += c.litter;
             result.amount[c.skin as usize] += c.top;
             result.amount[CLAY as usize] += c.subsoil;
         }

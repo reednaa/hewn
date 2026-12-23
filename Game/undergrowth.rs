@@ -86,6 +86,7 @@ pub(crate) fn wood(g: &WorldGenerator, t: &Sprout, bush: bool, tree: &mut Tree) 
         let bark = 0x6a5b49;
         let limb = treeparts::rod(m, -1, TreeRole::Trunk, tree.base - Y * 0.3, tree.base + Y * r.range(0.22, 0.5), wide * 1.15, wide, 9, bark, t.species);
         roots(m, &mut r, limb, tree.base, wide, 4, bark, t.species);
+        if m.decay >= woodland::SOFT { woodland::fruit(m, &mut r, Y); }
     } else {
         let tint = foliage(t.species, g.warmth, &mut r, g.field(t.p * 0.038, 83));
         grow(m, t.species, &mut r, tree.base, t.height, tint, if t.height < 2.4 { 0 } else { 1 });
@@ -135,7 +136,13 @@ pub(crate) fn trunks(w: &mut World, area: &Area, stems: &[Sprout]) {
             treeparts::record(&mut shape, id);
             grow(&mut shape, t.species, &mut RNG::new(t.seed), -Y * (height * 0.5), height, 0x526743, 1);
             bare(&mut shape, 0.014);
-            if fall(w, shape, up(p, g.height(p)), direction, height, true) { break; }
+            if fall(w, shape, up(p, g.height(p)), direction, height, true) {
+                if let Some(b) = w.forest.wood.last_mut() && b.id == id && b.shape.decay >= woodland::SOFT {
+                    let above = v3(b.pose.x.y, b.pose.y.y, b.pose.z.y);
+                    if woodland::fruit(&mut b.shape, &mut r, above) { b.grams = Downwood::weigh(&b.shape); }
+                }
+                break;
+            }
         }
     }
 }

@@ -147,6 +147,59 @@ pub fn bush(g: &mut Mesh, species: Species, r: &mut RNG, base: V3, h: f32, tint:
     }
 }
 
+/// Rot at which wood is soft enough for fungi. It holds little by then.
+pub const SOFT: u8 = 131;
+/// Shelves of fungus and a coat of moss on soft wood, for whoever wants to
+/// know where a log gives way first. `above` is up as the wood lies.
+/// They are part of the wood: a cut shares them out and a carried log keeps them.
+pub fn fruit(g: &mut Mesh, r: &mut RNG, above: V3) -> bool {
+    let stout = |l: &TreeLimb| matches!(l.role, TreeRole::Trunk | TreeRole::Branch | TreeRole::Extension) && l.r0 > 0.035 && l.net_volume == 0.;
+    let hosts: Vec<usize> = (0..g.limbs.len()).filter(|&i| stout(&g.limbs[i])).collect();
+    let grown = |l: &TreeLimb| l.role == TreeRole::Foliage && g.v[l.first as usize].attrs & 255 == PETAL;
+    if g.tree_id == 0 || hosts.is_empty() || g.limbs.iter().any(grown) { return false; }
+    for &i in &hosts {
+        let l = g.limbs[i];
+        let axis = unit(l.b - l.a);
+        for v in &mut g.v[l.first as usize..(l.first + l.count) as usize] {
+            let out = v.pos() - l.a;
+            let out = unit(out - axis * dot(out, axis) + axis * 1.0e-6);
+            // Moss keeps to the top, or to the foot of a stump.
+            let share = max(smooth(0.1, 0.8, dot(out, above)), 0.6 * smooth(0.5, 0.9, dot(axis, above).abs()));
+            let bark = rgb(v.albedo & 0xffffff);
+            v.tint(hex(bark * blend(V3::splat(1.), v3(0.70, 0.86, 0.50), share)));
+        }
+    }
+    let hue = [0xd9a860, 0xc98a4e, 0xe5d3b0][r.pick(3) as usize];
+    for k in 0..6 + r.pick(5) {
+        // Most sit on the stem, where the wood is thickest.
+        let host = if k % 4 == 3 { hosts[r.pick(hosts.len() as i32) as usize] } else { hosts[k as usize % hosts.len().min(3)] };
+        let l = g.limbs[host];
+        let axis = unit(l.b - l.a);
+        let side = unit(cross(axis, if axis.y.abs() < 0.9 { Y } else { X }));
+        let turn = r.f() * TAU;
+        let mut n = side * turn.cos() + cross(axis, side) * turn.sin();
+        if dot(n, above) < -0.2 { n = -n; }
+        let t = r.range(0.12, 0.9);
+        let foot = blend(l.a, l.b, t) + n * (blend(l.r0, l.r1, t) * 0.88);
+        // A shelf stays level, whichever way the wood fell.
+        let flat = above - n * dot(above, n);
+        let flat = if length_squared(flat) > 0.05 { unit(flat) } else { axis };
+        let (across, size) = (cross(flat, n), clamp(l.r0 * r.range(0.6, 1.4), 0.035, 0.13));
+        let first = g.v.len();
+        const RIM: usize = 6;
+        let rim = |k: usize| { let a = PI * (k as f32 / RIM as f32 - 0.5); foot + (n * a.cos() + across * (0.8 * a.sin())) * size };
+        let (top, low) = (foot + flat * (0.3 * size), foot - flat * (0.12 * size));
+        for k in 0..RIM {
+            for (a, b, c, tone) in [(top, rim(k), rim(k + 1), hue), (low, rim(k + 1), rim(k), 0xefe3c8)] {
+                let up = if tone == hue { flat } else { -flat };
+                if dot(cross(b - a, c - a), up) >= 0. { g.tri(a, b, c, tone, PETAL); } else { g.tri(a, c, b, tone, PETAL); }
+            }
+        }
+        treeparts::foliage(g, host as i32, foot, first);
+    }
+    true
+}
+
 /// Radius at the foot of a young shoot.
 pub const SHOOT: f32 = 0.0055;
 /// Add a hand's breadth to a shoot, or start one on the limb `parent`.
@@ -178,6 +231,14 @@ mod checks {
                 if h == 5. { println!("{species:?} {quality}: {} triangles, {} limbs, {:.0} kg", m.v.len() / 3, m.limbs.len(), treeparts::milligrams(&m) as f64 * 1e-6); }
             } }
         }
+    }
+    #[test]
+    fn soft_wood_shows() {
+        let mut m = grow(9, SOFT, |m, r| tree(m, Species::Oak, r, V3::ZERO, 6., 0x5f8a3c, 1));
+        let (limbs, corners) = (m.limbs.len(), m.v.len());
+        assert!(fruit(&mut m, &mut RNG::new(4), X) && treeparts::valid(&m));
+        assert!(m.limbs.len() >= limbs + 3 && m.v.len() > corners);
+        assert!(!fruit(&mut m, &mut RNG::new(4), X), "fungus grew on fungus");
     }
     #[test]
     fn bushes_offer_sticks() {
