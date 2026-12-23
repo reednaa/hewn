@@ -13,7 +13,6 @@ pub mod anatomy;
 pub mod app;
 pub mod archery;
 pub mod archive;
-mod migration;
 pub mod artifact;
 pub mod assembly;
 pub mod backdrop;

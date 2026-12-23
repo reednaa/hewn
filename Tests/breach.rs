@@ -39,7 +39,6 @@ fn advance_scene(w: &mut World, _: Eye) { Ordnance::step(w, TICK as f32); }
 
 fn main() {
     if std::env::args().any(|a| a == "pace") { return paced(); }
-    if let Some(root) = std::env::var_os("HEWN_V22_SAVES") { return imports(root.as_ref()); }
     chips();
     laws();
     outdoors();
@@ -152,44 +151,6 @@ fn slowly() {
     let (normal, slow) = (run(1.), run(0.01));
     println!("normal {normal:?}\nslow   {slow:?}");
     assert!(normal.0 == slow.0 && (normal.1 - slow.1).abs() < 1e-6 && slow.2 > 8);
-}
-/// Saves written by the last release before this format.
-fn imports(root: &std::path::Path) {
-    let mut files: Vec<_> = std::fs::read_dir(root).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "hewn")).collect();
-    files.sort();
-    assert!(!files.is_empty());
-    for path in files {
-        let bytes = archive::load(&path).unwrap();
-        let fresh = || {
-            let mut w = Box::new(World::new());
-            w.revision = archive::vintage(&bytes).unwrap().1;
-            if let Some(seed) = archive::world_seed(&bytes) { w.generate(seed); }
-            w.build(None).unwrap();
-            w
-        };
-        let (mut w, mut eye, mut time) = (fresh(), Eye::default(), 0.);
-        archive::import_survival(&mut w, &mut eye, &mut time, &bytes).unwrap_or_else(|e| panic!("{}: {}", path.display(), e.0));
-        let chips = w.forest.debris.chips.len();
-        let next = archive::capture(&mut w, eye, time).unwrap();
-        // The new file names the revision of its world after the version, and every
-        // shape now lists its scars. An old world has none, so only counts differ.
-        let head = if archive::world_seed(&bytes).is_some() { 24 } else { 8 };
-        // The new file names the revision of its world after the version.
-        let (old, new) = (&bytes[head..bytes.len() - 8], &next[head + 4..]);
-        let (mut at, mut shapes) = (0, 0);
-        for (i, byte) in old.iter().enumerate() {
-            while new[at] != *byte {
-                assert_eq!(new[at..at + 4], [0; 4], "{}: byte {i}", path.display());
-                (at, shapes) = (at + 4, shapes + 1);
-            }
-            at += 1;
-        }
-        println!("{}: {} bytes, {} chips, {} shapes without scars", path.file_name().unwrap().to_string_lossy(), bytes.len(), chips, shapes);
-        assert!(shapes > 0);
-        let mut w = fresh();
-        archive::resume(&mut w, &mut eye, &mut time, &next).unwrap();
-        for _ in 0..30 { w.step(eye, TICK); }
-    }
 }
 /// The hitch a player sees. Ticks come at their real pace, so the burst has
 /// the flight time of the munition to be worked out.

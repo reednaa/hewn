@@ -5,10 +5,9 @@ use crate::voronoi;
 pub struct WorldSpec { pub seed: u64, pub revision: i32 }
 impl WorldSpec {
     /// Which generators grew a world. Damaged rock and cut soil refer to
-    /// generated triangles and columns, so a saved world keeps its own revision.
+    /// generated triangles and columns, so a save only opens in a world of
+    /// the same revision.
     pub const REVISION: i32 = 2;
-    /// The faceted world of saves up to version 22.
-    pub const FACETED: i32 = 1;
     pub const EXTENT: i32 = 240;
     pub const HALF: i32 = Self::EXTENT / 2;
     pub const PAGE: i32 = 10;

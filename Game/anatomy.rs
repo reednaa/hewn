@@ -1,7 +1,7 @@
 pub use crate::forearm::*;
 /// Names, materials and the old rounded shape of a body. `body_plan` holds the
-/// real one. The rounded shape still lays out the packets of blood, gives the
-/// ragdoll its bulk, and reads wounds from saves older than version 26.
+/// real one. The rounded shape still lays out the packets of blood and gives
+/// the ragdoll its bulk.
 pub mod anatomy {
 use std::sync::LazyLock;
 use super::*;

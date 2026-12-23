@@ -101,7 +101,6 @@ fn clear(trunks: &[Support], p: V2, margin: f32) -> bool { trunks.iter().all(|t|
 pub fn valley(w: &mut World) -> Res {
     let Some(terrain) = w.base.terrain.clone() else { fail!("The valley has no terrain") };
     let g = &*terrain;
-    let revision = w.base.revision;
     w.bed.open(terrain.clone());
     w.meadow.expand();
     w.housing.expanded = true;
@@ -150,10 +149,9 @@ pub fn valley(w: &mut World) -> Res {
     work_each(&mut w.forest.trees[first_tree..], |i, tree| {
         let (mut r, broad, tint, detail) = crowns[i];
         // Firs take over from pines on the high slopes.
-        let species = if broad { treeparts::Species::Maple } else if revision != WorldSpec::FACETED && tree.base.y > 13.5 { treeparts::Species::Fir } else { treeparts::Species::Pine };
-        plant(&mut tree.shape, revision, species, &mut r, tree.base, tree.height, tint, detail);
+        let species = if broad { treeparts::Species::Maple } else if tree.base.y > 13.5 { treeparts::Species::Fir } else { treeparts::Species::Pine };
+        plant(&mut tree.shape, species, &mut r, tree.base, tree.height, tint, detail);
     });
-    let stones = w.props.v.len();
     scatter(g, 65, 3, |Site { mut r, p, h, dry, .. }| {
         if !r.chance(0.12 + 0.5 * smooth(0.53, 1., g.stratum(p, h))) { return Ok(()); }
         let size = r.range(0.18, 0.8) * if h > 10. { 2.9 } else { 1. };
@@ -174,13 +172,11 @@ pub fn valley(w: &mut World) -> Res {
             let first = w.props.v.len();
             let radius = v3(a, a * r.range(0.55, 1.59), a * 0.84);
             let tint = shade(c, r.range(0.83, 1.08));
-            rock(&mut w.props, revision, kind, if dry < 1.5 { RIVER } else { WEATHERED }, &mut r, q, radius, tint);
-            w.place_anchor(first, q.xz())?;
+            rock(&mut w.props, kind, if dry < 1.5 { RIVER } else { WEATHERED }, &mut r, q, radius, tint);
+            w.anchor(first, q.xz())?;
         }
         Ok(())
     })?;
-    let mut rocks: Vec<_> = w.props.v[stones..].chunks_mut(2048).collect();
-    if revision == WorldSpec::FACETED { work_each(&mut rocks, |_, block| World::tint_stones(block, |p| w.bed.ground(p))); }
     w.forest.rebuild(false);
     w.index_rocks();
     let surroundings = Surroundings::new(w);
@@ -221,18 +217,14 @@ pub fn valley(w: &mut World) -> Res {
         let mut shape = Mesh::default();
         treeparts::record(&mut shape, id);
         let height = r.range(2.6, 4.3);
-        plant(&mut shape, revision, treeparts::Species::Pine, &mut r, -Y * (height * 0.5), height, 0x526743, 1);
-        let mut pose = shaping::along_ref(up(p, h), direction, Y);
-        let laid = revision > WorldSpec::FACETED;
-        if laid {
-            // Lie along the slope rather than across it.
-            let end = direction * (height * 0.5);
-            let (a, b) = (p - end.xz(), p + end.xz());
-            if !WorldSpec::inside(a, 0.) || !WorldSpec::inside(b, 0.) { return Ok(()); }
-            let (a, b) = (up(a, w.ground(a.x, a.y)), up(b, w.ground(b.x, b.y)));
-            pose = lay(w, &shape, a, b);
-            crush(w, &mut shape, &pose);
-        }
+        plant(&mut shape, treeparts::Species::Pine, &mut r, -Y * (height * 0.5), height, 0x526743, 1);
+        // Lie along the slope rather than across it.
+        let end = direction * (height * 0.5);
+        let (a, b) = (p - end.xz(), p + end.xz());
+        if !WorldSpec::inside(a, 0.) || !WorldSpec::inside(b, 0.) { return Ok(()); }
+        let (a, b) = (up(a, w.ground(a.x, a.y)), up(b, w.ground(b.x, b.y)));
+        let mut pose = lay(w, &shape, a, b);
+        crush(w, &mut shape, &pose);
         let mut lift = f32::NEG_INFINITY;
         for v in &shape.v {
             let q = pose.point(v.pos());
@@ -245,12 +237,10 @@ pub fn valley(w: &mut World) -> Res {
         pose.origin.y += lift;
         let mut body = Downwood { id, grams: Downwood::weigh(&shape), shape, pose, ..Default::default() };
         body.resting = !body.wake();
-        if laid {
-            for _ in 0..4 { Forest::settle_leaves(w, &mut body, 1. / 120., true); }
-            // Both halves of the stem have found ground, so it has long been at rest.
-            let gap = under(w, &body.shape, &body.pose);
-            body.resting = gap.iter().all(|g| g.0 < 0.03);
-        }
+        for _ in 0..4 { Forest::settle_leaves(w, &mut body, 1. / 120., true); }
+        // Both halves of the stem have found ground, so it has long been at rest.
+        let gap = under(w, &body.shape, &body.pose);
+        body.resting = gap.iter().all(|g| g.0 < 0.03);
         w.forest.wood.push(body);
         Ok(())
     })?;
@@ -283,7 +273,7 @@ pub fn valley(w: &mut World) -> Res {
         Ok(())
     })?;
     Blossoms::grow(w);
-    if revision > WorldSpec::FACETED { bury_stones(w, g); }
+    bury_stones(w, g);
     w.update_cover();
     w.water.create(g);
     WaterSystem::barriers(w);
@@ -291,8 +281,7 @@ pub fn valley(w: &mut World) -> Res {
     Ok(())
 }
 /// Stones set in the soil: many in a gravel bed by the water, fewer in the
-/// gravel of the hills and a stray one in earth. They come after every other
-/// find, so the finds of an earlier save keep their places in the list.
+/// gravel of the hills and a stray one in earth.
 fn bury_stones(w: &mut World, g: &WorldGenerator) {
     let surroundings = Surroundings::new(w);
     let origin = specimen_id(g.seed ^ 0x51ab5c0e7f21, 91);
@@ -323,7 +312,6 @@ fn bury_stones(w: &mut World, g: &WorldGenerator) {
         let last = *ranks.select_nth_unstable(MOST - 1).1;
         nodes.retain(|n| rank(n) <= last);
     }
-    w.survival.finds = w.survival.nodes.len();
     w.survival.nodes.extend(nodes);
     w.survival.remember();
     Survival::restore_world(w);

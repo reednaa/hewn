@@ -1073,7 +1073,7 @@ function recipe(data){
   return {kind:endings[steps.join()],name:name.trim(),steps,angle,force,aim,aimY,yaw,pitch};
 }
 try{
-  const saved=JSON.parse(localStorage.getItem(storageKey)??localStorage.getItem('subw.crafting.reference.v1')??'[]');
+  const saved=JSON.parse(localStorage.getItem(storageKey)??'[]');
   if(Array.isArray(saved))library=saved.slice(0,80).map(recipe);
 }catch{}
 function persist(){
@@ -1151,7 +1151,7 @@ $('import').onchange=async e=>{
   try{
     if(file.size>100000)throw Error();
     const doc=JSON.parse(await file.text());
-    if(!['hewn-crafting-study','subw-crafting-study'].includes(doc.format)||doc.version!==1||!Array.isArray(doc.designs)||!doc.designs.length||doc.designs.length+library.length>80)throw Error();
+    if(doc.format!=='hewn-crafting-study'||doc.version!==1||!Array.isArray(doc.designs)||!doc.designs.length||doc.designs.length+library.length>80)throw Error();
     library=[...doc.designs.map(recipe),...library];
     const stored=persist();render();journal();message(stored?'Added to your journal.':'Imported for this session.');
   }catch{message('Choose a study JSON file that fits in the journal.')}

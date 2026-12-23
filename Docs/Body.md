@@ -87,8 +87,7 @@ swimming and shooting all ask the same body. Someone who can hold nothing in
 either hand drops what they drag and cannot pick anything up.
 
 The body still moves as 17 sections that share the tissue around each joint, so
-muscles do not bulge or slide. Older saves keep their wounds: each one moves to
-the nearest tissue of the same kind.
+muscles do not bulge or slide.
 
 ### Following one shot
 

@@ -28,7 +28,7 @@ pub mod work {
         pub sharp: bool,
         /// An earlier step whose result is used, or -1.
         pub from: i32,
-        /// Zero is an unconstrained model from a sketch or older journal.
+        /// Zero accepts any substance, like a model from a sketch.
         pub substance: i32,
     }
     impl Default for Role {

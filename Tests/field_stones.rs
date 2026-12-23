@@ -24,46 +24,6 @@ fn first_face(w: &World, id: usize) -> i32 {
     assert!(face >= 0);
     face
 }
-fn set(n: &Resource) -> bool { n.objects.first().is_some_and(|a| a.shape.v[0].albedo >> 24 != 0) && !n.dropped }
-/// A world saved before there were stones in the soil gets them once, in the
-/// places a new world has them, however much was laid down in it.
-fn earlier_saves() {
-    let fresh = world(7);
-    let first = fresh.survival.nodes.iter().position(set).unwrap();
-    let ids = |w: &World| -> Vec<u64> { w.survival.nodes.iter().filter(|n| set(n)).map(|n| n.objects[0].id).collect() };
-    let stones = ids(&fresh);
-    for drops in [0, 3, stones.len() + 5] {
-        let mut old = world(7);
-        old.survival.nodes.truncate(first);
-        for k in 0..drops {
-            let mut n = fresh.survival.nodes[first + k % stones.len()].clone();
-            std::sync::Arc::make_mut(&mut n.objects[0]).id = specimen_id(0xd409, k as u32);
-            n.dropped = true;
-            old.survival.nodes.push(n);
-        }
-        Survival::restore_world(&mut old);
-        let eye = old.spawn;
-        let mut bytes = archive::capture(&mut old, eye, 0.).unwrap();
-        let before = bytes.len();
-        for _ in 0..2 {
-            let mut w = world(7);
-            archive::resume(&mut w, &mut Eye::default(), &mut 0., &bytes).unwrap();
-            assert!(ids(&w) == stones, "{drops} drops");
-            let laid = &w.survival.nodes[first + stones.len()..];
-            assert!(laid.len() == drops && laid.iter().enumerate().all(|(k, n)| n.dropped && n.objects[0].id == specimen_id(0xd409, k as u32)));
-            bytes = archive::capture(&mut w, eye, 0.).unwrap();
-            // The stones still follow from the seed and take almost no space.
-            assert!(bytes.len() < before + 64 * stones.len(), "{} to {}", before, bytes.len());
-        }
-    }
-    let Ok(path) = std::env::var("HEWN_STONELESS_SAVE") else { return };
-    let old = std::fs::read(path).unwrap();
-    let mut w = world(archive::world_seed(&old).unwrap());
-    let stones = ids(&w);
-    archive::resume(&mut w, &mut Eye::default(), &mut 0., &old).unwrap();
-    assert!(ids(&w) == stones);
-    println!("A real save from before has its {} stones", stones.len());
-}
 fn main() {
     // Room is left for everything a player may drop.
     let counts: Vec<usize> = std::thread::scope(|s| {
@@ -123,6 +83,5 @@ fn main() {
     assert!(archive::capture(&mut w, eye, 0.).is_err());
     assert_eq!(w.survival.nodes.len(), whole + 1);
     w.survival.nodes.pop();
-    earlier_saves();
     println!("{} stones in the soil, one taken, laid down and saved. Finds per world: {counts:?}", sunk.len());
 }

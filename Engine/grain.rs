@@ -6,9 +6,6 @@
 //! `attrs`   8..18 x, 18 species, high bit, 19..32 along
 //! `albedo` 24..32 z, low bits
 //! `normal` 24..26 z, high bits, 26..28 species, low bits, 28..31 girth, 31 present
-//!
-//! Up to save version 24 bit 18 was the finest step along the stem. Clearing
-//! it turns an old vertex into a new one, two millimetres off at most.
 use crate::mesh::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -31,7 +28,7 @@ impl Species {
     pub fn wood(self) -> Wood {
         let wood = |density, spread, strength, modulus| Wood { density, spread, strength, modulus };
         match self {
-            // The four species of revision 2 share one wood. Saved worlds rely on it.
+            // These four share one wood.
             Species::Pine | Species::Maple | Species::Fir | Species::Hazel => wood(410., 153, 1., 3.5e9),
             Species::Birch => wood(540., 90, 1.15, 4.2e9),
             Species::Oak => wood(660., 110, 1.4, 4.4e9),
@@ -85,8 +82,6 @@ impl Vertex {
         self.albedo = (self.albedo & 0xffffff) | (z & 255) << 24;
         self.normal = (self.normal & 0xffffff) | (z >> 8) << 24 | (species & 3) << 26 | (g.girth & 7) << 28 | 1 << 31;
     }
-    /// Bring a vertex saved up to version 24 into today's packing.
-    #[inline] pub fn repack(&mut self) { if self.grained() { self.attrs &= !(1 << 18); } }
     /// Without its place in a stem.
     #[inline] pub fn plain(mut self) -> Vertex {
         if self.grained() { self.attrs &= 255; self.albedo &= 0xffffff; self.normal &= 0xffffff; }
@@ -196,16 +191,5 @@ mod checks {
                 assert_eq!((v.attrs & 255, v.albedo & 0xffffff), (TIMBER, 0x76503c));
             }
         }
-    }
-    /// Packing of version 24: two bits of species, and 1/512 m along the stem.
-    #[test]
-    fn old_vertices_repack() {
-        for y in [0u32, 1, 4097, 16383] { for species in 0..4 {
-            let mut v = Vertex { attrs: HANDLE | 700 << 8 | y << 18, albedo: 9 << 24, normal: 1 << 24 | species << 26 | 3 << 28 | 1 << 31, ..Vertex::default() };
-            v.repack();
-            let g = v.grain().unwrap();
-            assert!(g.species as u32 == species && g.girth == 3 && (g.p.y - y as f32 / 512.).abs() < 0.002);
-            assert_eq!((g.p.x, g.p.z), (188. / 800., -247. / 800.));
-        } }
     }
 }

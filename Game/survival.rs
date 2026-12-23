@@ -10,8 +10,6 @@ use std::sync::{Arc, Weak};
 pub struct Survival {
     pub inv: Inventory,
     pub nodes: Vec<Resource>,
-    /// How many finds a new world has before the stones in its soil.
-    pub(crate) finds: usize,
     /// Unaltered specimens already have a lossless description in the world
     /// seed. A replacement with the same ID (e.g. a chip taken) must be saved.
     original: Vec<Vec<Weak<Artifact>>>,
