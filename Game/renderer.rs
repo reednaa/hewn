@@ -1094,7 +1094,7 @@ impl Renderer {
             Frustum { floor: u.hydro.y - 0.01, ..self.water.view(u.eye.xyz(), u.axis.xyz(), right, top) }
         } else { Frustum::new(u.eye.xyz(), u.axis.xyz(), right, top) };
         // A touched crown is drawn bent, through the moving stream.
-        let trees = self.stand(self.culling.then_some(&view), |i, d| if self.forms[i].2 { Detail::NONE } else if mirror { d.whole() } else { d });
+        let trees = self.stand(self.culling.then_some(&view), |i, d| if self.forms[i].2 { Detail::NONE } else if mirror { d.mirrored() } else { d });
         self.scene_draw(&e, Pass::Opaque, ms, self.culling.then_some(&view), mirror, &trees);
         self.humans.draw(&e, ms, false);
         self.draw_pierced(&e, ms, self.culling.then_some(&view), mirror, &trees);
@@ -1301,7 +1301,9 @@ impl Renderer {
         let scale = if fixed { 1. } else { 39. / 12. };
         let sunlight = Frustum::sunlight(center, u.light_x.xyz() * scale, u.light_y.xyz() * scale);
         let view = self.culling.then_some(&sunlight);
-        let trees = if fixed { self.stand(view, |_, _| Detail::FULL) } else { Stand { full: vec![], near: vec![], fading: vec![], lists: vec![] } };
+        let trees = if fixed { self.stand(view, |i, _| self.grove.extent(i).map_or(Detail::FULL, |b| {
+            Detail::shading(distance(self.shadow_center, vclamp(self.shadow_center, b.lo.xz(), b.hi.xz())))
+        })) } else { Stand { full: vec![], near: vec![], fading: vec![], lists: vec![] } };
         self.scene_draw(&e, if fixed { Pass::Static } else { Pass::Editable }, false, view, false, &trees);
         e.endEncoding();
     }
