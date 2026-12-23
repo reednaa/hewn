@@ -38,6 +38,7 @@ fn check() -> Res {
     let before = snapshot(&mut game)?;
     assert!(!game.display(0, 0));
     assert!(game.display(2560, 1440));
+    assert!(game.renderer.frame.river.is_none());
     let presentation = game.renderer.texture(2560, 1440, Renderer::PIXEL, true)?;
     finish(&*draw(&mut game, &presentation)?)?;
     inspect(&game.renderer.hud);
@@ -71,11 +72,11 @@ fn check() -> Res {
     assert!(abbreviated.shortened && abbreviated.advance <= 98. * hud.lettering.scale + 0.1);
     let original = std::mem::replace(&mut game.ui.bench.guide_title, "Hand-fitted workshop hatchet with a very long name".into());
     game.ui.pointer = v2(510., 153.);
-    hud.paint(&game.world, game.player, &game.ui);
+    hud.paint(&game.world, game.player, &game.ui)?;
     assert!(hud.full_label == game.ui.bench.guide_title);
     game.ui.pointer = v2(-1., -1.);
     game.ui.bench.guide_title = original;
-    hud.paint(&game.world, game.player, &game.ui);
+    hud.paint(&game.world, game.player, &game.ui)?;
     assert!(hud.full_label.is_empty());
     assert!(hud.lettering.get("Älg · 大きな枝", 0, 16., 0., 160.)?.start == unicode.start);
     // SAFETY: the GPU never writes the glyph buffer.
@@ -123,4 +124,76 @@ fn check() -> Res {
     println!("{draws} frames across all AA modes, zoom and resizing passed. World unchanged.");
     Ok(())
 }
-fn main() -> Res { autoreleasepool(|_| check()) }
+
+/// Two projections share each water upload. Keep all six commands pending
+/// while the next level is prepared, then compare with a drained queue.
+fn river() -> Res {
+    let mut world = Box::<World>::default();
+    world.generate(7);
+    world.build(None)?;
+    let mut r = Renderer::new()?;
+    r.configure(641, 379, AA_MSAA, DisplaySettings::default())?;
+    assert!(r.frame.river.is_none());
+    r.upload(&world)?;
+    assert!(r.frame.river.is_some());
+    let eye = world.camera(0.);
+    // Replace two pieces of the regular ground with irregular cut faces.
+    // The indexed runs around them must match the complete triangle stream.
+    let camera = Eye::new(eye.p, eye.yaw, -0.9);
+    let site = (camera.p + camera.forward() * 2.).xz();
+    let bed = &mut world.bed;
+    let (from, to) = (bed.at(site), bed.at(site + v2(0.35, 0.)));
+    let cell = &mut bed.cells[from as usize];
+    let load = cell.extract(cell.units(0.25));
+    bed.touch(from);
+    assert!(bed.deposit(to, &load));
+    bed.update_meshes();
+    let dst = r.texture(641, 379, Renderer::PIXEL, true)?;
+    let mut ground = Vec::new();
+    for culling in [false, true] {
+        r.culling = culling;
+        r.fixed_dirty = true;
+        r.shadow_dirty = true;
+        let cmd = r.render(&world, camera, 0., &dst, None)?;
+        cmd.commit();
+        finish(&cmd)?;
+        ground.push(r.read(&dst));
+    }
+    assert!(ground[0] == ground[1]);
+    let center = WaterSystem::id(eye.p.xz());
+    let mut reference = Vec::new();
+    for queued in [false, true] {
+        let mut pending = Vec::new();
+        for depth in [0.7, 1.2, 0.4] {
+            let level = eye.p.y - depth;
+            for z in -10..=10 { for x in -10..=10 {
+                let cell = &mut world.water.cells[(center + z * WaterSystem::N + x) as usize];
+                cell.depth = (level - cell.bed).max(0.) as f64;
+            } }
+            world.water.refresh();
+            for yaw in [0., 0.4] {
+                let camera = Eye::new(eye.p, eye.yaw + yaw, -0.9);
+                let dst = r.texture(641, 379, Renderer::PIXEL, true)?;
+                let cmd = r.render(&world, camera, 0., &dst, None)?;
+                if queued { pending.push((cmd, dst)); }
+                else {
+                    cmd.commit();
+                    finish(&cmd)?;
+                    reference.push(r.read(&dst));
+                }
+            }
+        }
+        for (cmd, _) in &pending { cmd.commit(); }
+        for ((cmd, dst), pixels) in pending.iter().zip(&reference) {
+            finish(cmd)?;
+            assert!(r.read(dst) == *pixels);
+        }
+    }
+    assert!(reference[0] != reference[2] && reference[2] != reference[4]);
+    println!("Three water levels and two projections matched with six frames pending.");
+    Ok(())
+}
+fn main() -> Res {
+    autoreleasepool(|_| check())?;
+    autoreleasepool(|_| river())
+}

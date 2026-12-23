@@ -1,7 +1,7 @@
 pub use crate::forage_site::*;
 pub use crate::inventory::*;
 pub use crate::resource_geometry::*;
-use crate::world::{Bed, World, WorldSpec, forage, shaping, treeparts};
+use crate::world::{World, WorldSpec, forage, shaping, treeparts};
 use std::sync::{Arc, Weak};
 
 /// IDs are stable across collection and restores. A spent cluster retains its
@@ -20,6 +20,7 @@ pub struct Survival {
     ground: Vec<V2>,
     /// Bed revision of the current supports, None before the first update.
     last_bed: Option<i32>,
+    last_housing: i32,
 }
 /// A single object within a resource cluster, found by a contacted face.
 #[derive(Clone)]
@@ -271,14 +272,19 @@ impl Survival {
         if !full && !terrain && self.pending >= self.nodes.len() { return; }
         self.ground.resize(self.nodes.len(), V2::ZERO);
         let first = if full || terrain { 0 } else { self.pending };
+        let since = self.last_bed.unwrap_or(0);
+        let local = !full && since <= world.bed.revision && self.last_housing == world.housing.revision;
         for i in first..self.nodes.len() {
             let n = &self.nodes[i];
             if n.objects.is_empty() { continue; }
             let (x, z) = (n.p.x, n.p.z);
             let d = if n.item() == Item::Log { 0.48 * n.objects[0].length } else { 0.21 };
-            // Edits cannot affect supports entirely outside the active bed.
-            if !full && i < self.pending && world.bed.terrain.is_none()
-                && (x + d < Bed::X0 || x - d > Bed::X1 || z + d < Bed::Z0 || z - d > Bed::Z1) { continue; }
+            // A footprint usually disturbs only one or two tiles. Check all
+            // tiles under the slope samples, including the ends of a log.
+            if local && i < self.pending {
+                let reach = if n.item() == Item::Log { d * max(1., max(n.axis.x.abs(), n.axis.y.abs())) } else { d };
+                if !world.bed.changed_near(n.p.xz(), reach, since) { continue; }
+            }
             let base = world.ground(x, z);
             let mut h = if valid_item(n.tool) { base } else { forage::floor(world, n.p.xz(), base) };
             let mut grad = V2::ZERO;
@@ -299,6 +305,7 @@ impl Survival {
             }
         }
         self.last_bed = Some(world.bed.revision);
+        self.last_housing = world.housing.revision;
         self.pending = self.nodes.len();
         if full {
             self.geometry.clear(&mut self.mesh);

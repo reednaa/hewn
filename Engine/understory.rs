@@ -2,12 +2,15 @@ pub use crate::plants::*;
 pub use crate::stone_contact::*;
 use crate::bed::Bed;
 use crate::error::Res;
-use crate::meadow::Meadow;
+use crate::meadow::{Meadow, Stem};
 use crate::world::World;
 
 #[allow(clippy::too_many_arguments)]
 pub fn tuft(meadow: &mut Meadow, bed: &Bed, r: &mut RNG, p: V3, size: f32, hue: C, count: i32) {
-    for _ in 0..count {
+    for stem in tuft_stems(r, p, size, hue, count) { meadow.plant_stem(bed, stem); }
+}
+pub(crate) fn tuft_stems(r: &mut RNG, p: V3, size: f32, hue: C, count: i32) -> impl Iterator<Item = Stem> + '_ {
+    (0..count).map(move |_| {
         let n = radial(TAU * r.f());
         let h = size * r.range(0.5, 1.35);
         let base = p + n * h * 0.17 - Y * 0.033;
@@ -15,8 +18,8 @@ pub fn tuft(meadow: &mut Meadow, bed: &Bed, r: &mut RNG, p: V3, size: f32, hue: 
         let w = cross(Y, n) * h * r.range(0.047, 0.155);
         let bottom = shade(hue, r.range(0.56, 0.86));
         let tip = shade(hue, r.range(0.93, 1.31));
-        meadow.plant(bed, base.xz(), lean.xz(), w.xz() * 0.566, h, mix_color(bottom, tip, 0.69));
-    }
+        Stem::shoot(base.xz(), lean.xz(), w.xz() * 0.566, h, mix_color(bottom, tip, 0.69))
+    })
 }
 /// The broad grass around stones has the same root, bend and cut history
 /// as the rest of the meadow. Avoid creating stems inside buried boulders.

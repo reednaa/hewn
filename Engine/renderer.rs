@@ -8,10 +8,10 @@ pub use crate::reflection::*;
 pub use crate::valley_draw::*;
 use crate::error::{Error, Res, fail};
 use crate::metal::{Buffer, Commands, CommandsRef, Compute, DepthState, Device, DeviceRef, Draw, EncoderRef, Kernel, Library, Pipeline, Queue,
-    Texture, TextureRef, function, kernel, ns_string, shader_source, size};
+    Texture, TextureRef, done, function, kernel, ns_string, shader_source, size};
 use crate::work_ranges::{Shared, work_ranges};
 use objc2::rc::Retained;
-use objc2::AnyThread;
+use objc2::{AnyThread, Message};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace};
 use objc2_foundation::{NSDictionary, NSError, NSString};
 use objc2_metal::*;
@@ -134,23 +134,29 @@ const DEPTH: MTLPixelFormat = MTLPixelFormat::Depth32Float;
 
 /// Pipelines that every configuration needs.
 struct Pipelines {
-    sky: Pipeline, surface: Pipeline, meadow: Pipeline, meadow_light: Pipeline,
+    sky: Pipeline, surface: Pipeline, ground: Pipeline, meadow: Pipeline, meadow_light: Pipeline,
     channel: Pipeline, shadow: Pipeline, local: Pipeline, direct: Pipeline,
     terrain_depth: Option<Pipeline>,
     bright: Kernel,
     water: Option<Kernel>,
     /// Those below belong to an anti-aliasing mode and are built on first use.
     composite: Option<Pipeline>, spatial: Option<Pipeline>, temporal: Option<Pipeline>,
-    ms_terrain_depth: Option<Pipeline>, ms_sky: Option<Pipeline>, ms_surface: Option<Pipeline>, ms_meadow: Option<Pipeline>,
+    ms_terrain_depth: Option<Pipeline>, ms_sky: Option<Pipeline>, ms_surface: Option<Pipeline>,
+    ms_ground: Option<Pipeline>, ms_meadow: Option<Pipeline>,
 }
+
+/// One water tick can be projected by several frames in flight.
+#[derive(Default)]
+struct RiverUpload { data: Option<Buffer>, readers: Vec<Commands> }
 
 pub struct Renderer {
     pub humans: HumanDraw,
     pub valley_draw: ValleyDraw,
-    heights: Option<Buffer>,
-    wet_cells: Option<Buffer>,
+    river_uploads: [RiverUpload; 2],
+    river_indices: Buffer,
+    wet_cells: Vec<i32>,
+    river_targets: Vec<V2>,
     level_revision: i32,
-    wet_count: usize,
     river_camera: Camera,
     river_offset: V2,
     river_level: f32,
@@ -290,6 +296,8 @@ impl Renderer {
         // spans separate so wind and clipped tips retain their exact values.
         let blade_indices = Buffer::with(&device, &[0u16, 1, 2, 2, 1, 5, 6, 7, 8, 8, 7, 11, 12, 13, 14, 14, 13, 17])
             .ok_or_else(|| Error::new("Meadow index allocation failed"))?;
+        // Adjacent triangles of one water cell share the two diagonal corners.
+        let river_indices = Buffer::with(&device, &[0u16, 1, 2, 0, 2, 5]).ok_or_else(|| Error::new("Water index allocation failed"))?;
         let water = kernel(&device, &shaders, "findWater");
         let bright = function(&shaders, "extractLight").ok_or_else(|| Error::new("extractLight is missing"))?;
         let ps = Pipelines {
@@ -297,6 +305,7 @@ impl Renderer {
             meadow_light: make("meadowLight", None, DEPTH_ONLY)?,
             sky: make("full", Some("sky"), LIT)?,
             surface: make("geometry", Some("surface"), LIT)?,
+            ground: make("ground", Some("groundSurface"), LIT)?,
             channel: make("waterLevel", None, DEPTH_ONLY)?,
             shadow: make("lightSpace", None, DEPTH_ONLY)?,
             local: make("nearSpace", None, DEPTH_ONLY)?,
@@ -304,7 +313,8 @@ impl Renderer {
             terrain_depth: if water.is_some() { Some(make("geometry", None, DEPTH_ONLY)?) } else { None },
             bright: device.newComputePipelineStateWithFunction_error(&bright).map_err(|e| describe(&e))?,
             water,
-            composite: None, spatial: None, temporal: None, ms_terrain_depth: None, ms_sky: None, ms_surface: None, ms_meadow: None,
+            composite: None, spatial: None, temporal: None, ms_terrain_depth: None, ms_sky: None, ms_surface: None,
+            ms_ground: None, ms_meadow: None,
         };
         let humans = HumanDraw {
             surface: Some(make("humanBounds", Some("humanPixel"), LIT)?),
@@ -317,7 +327,8 @@ impl Renderer {
         let less = device.newDepthStencilStateWithDescriptor(&ds).ok_or_else(|| Error::new("Depth state unavailable"))?;
         Ok(Renderer {
             humans, valley_draw: ValleyDraw::default(),
-            heights: None, wet_cells: None, level_revision: -1, wet_count: 0, river_camera: Camera::default(),
+            river_uploads: Default::default(), river_indices, wet_cells: Vec::new(), river_targets: Vec::new(),
+            level_revision: -1, river_camera: Camera::default(),
             river_offset: V2::ZERO, river_level: 0., river_tiles: Vec::new(),
             hud,
             shadow: texture(&device, 2304, 2304, DEPTH, false)?,
@@ -339,7 +350,7 @@ impl Renderer {
         })
     }
 
-    fn bound_river(&mut self, surface: &WaterSystem, wet: &[i32]) {
+    fn bound_river(&mut self, surface: &WaterSystem) {
         // Every corner in waterLevel() averages up to four wet neighbours.
         // The vertical range of a tile and its eight neighbours encloses
         // every projected triangle, also when a bank has just changed.
@@ -348,7 +359,14 @@ impl Renderer {
         const SIDE: usize = N / TILE;
         const _: () = assert!(SIDE * TILE == N);
         let mut levels = [V2::splat(f32::INFINITY); SIDE * SIDE];
-        for &id in wet {
+        self.wet_cells.clear();
+        self.river_targets.clear();
+        for &id in &surface.route {
+            let depth = surface.cells[id as usize].depth;
+            if depth <= 0.001 { continue; }
+            self.wet_cells.push(id);
+            // Preserve route order for ties when the camera is on dry ground.
+            if depth >= 0.01 { self.river_targets.push(WaterSystem::position(id)); }
             let id = id as usize;
             let range = &mut levels[(id / N / TILE) * SIDE + id % N / TILE];
             let h = surface.surface[id];
@@ -396,6 +414,27 @@ impl Renderer {
         let b = vmin(size, (hi + 1.) * 0.5 * size + 2.);
         self.water.constrain(size, [a.x as u32, a.y as u32, b.x as u32, b.y as u32]);
     }
+    fn upload_river(&mut self, water: &WaterSystem, offset: usize) -> Res {
+        self.bound_river(water);
+        if self.wet_cells.is_empty() { return Ok(()); }
+        // Try the previous tick's buffer when the current projection is
+        // still pending. If both are busy, Metal retains the replaced one.
+        if !self.river_uploads[0].readers.is_empty() { self.river_uploads.swap(0, 1); }
+        let slot = &mut self.river_uploads[0];
+        let bytes = offset + size_of_val(&self.wet_cells[..]);
+        if !slot.readers.is_empty() || slot.data.as_ref().is_none_or(|b| b.size() < bytes) {
+            slot.data = Some(FrameUpload::buffer(&self.device, bytes + 4096)?);
+            slot.readers.clear();
+        }
+        // One upload holds the grid followed by the active cell IDs.
+        let data = slot.data.as_ref().unwrap();
+        // SAFETY: the buffer is new or all its readers have completed.
+        unsafe {
+            data.write(0, &water.surface);
+            data.write(offset / size_of::<i32>(), &self.wet_cells);
+        }
+        Ok(())
+    }
     fn draw_water(&mut self, cmd: &CommandsRef, u: &mut Uniforms, w: &World) -> Res {
         let Some(terrain) = &w.terrain else { return Ok(()) };
         let water = &w.water;
@@ -405,7 +444,14 @@ impl Renderer {
         // It has no time or lighting inputs. Reuse its stored depth until
         // either changes, while shading waves and reflections every frame.
         let camera = Camera { eye: u.eye.xyz(), right: u.right, top: u.top, axis: u.axis, revision: w.bed.revision };
+        for slot in &mut self.river_uploads { slot.readers.retain(|r| !done(r)); }
         if self.level_revision == water.revision && camera == self.river_camera && u.screen.zw() == self.river_offset { return Ok(()); }
+        let offset = size_of_val(&water.surface[..]);
+        if self.level_revision != water.revision {
+            self.upload_river(water, offset)?;
+            self.level_revision = water.revision;
+        }
+        self.water.ready = false;
         self.river_camera = camera;
         self.river_offset = u.screen.zw();
         let eye = v2(u.eye.x, u.eye.z);
@@ -413,33 +459,29 @@ impl Renderer {
         if level < -900. {
             let mut nearest = f32::INFINITY;
             let target = eye + v2(u.axis.x, u.axis.z) * 6.;
-            for &i in &water.route {
-                if (water.cells[i as usize].depth as f64) < 0.01 { continue; }
-                let d = distance_squared(WaterSystem::position(i), target);
-                if d < nearest { nearest = d; level = water.head(i); }
+            let mut closest = V2::ZERO;
+            for &p in &self.river_targets {
+                let d = distance_squared(p, target);
+                if d < nearest { nearest = d; closest = p; }
             }
+            if nearest.is_finite() { level = water.head(WaterSystem::id(closest)); }
         }
         self.river_level = if level < -900. { 0. } else { level };
         u.hydro.y = self.river_level;
-        if self.level_revision != water.revision {
-            self.level_revision = water.revision;
-            let wet: Vec<i32> = water.route.iter().copied().filter(|&i| water.cells[i as usize].depth > 0.001).collect();
-            self.wet_count = wet.len();
-            self.bound_river(water, &wet);
-            if !wet.is_empty() {
-                self.heights = Buffer::with(&self.device, &water.surface);
-                self.wet_cells = Buffer::with(&self.device, &wet);
-                if self.heights.is_none() || self.wet_cells.is_none() { fail!("Water allocation failed"); }
-            }
-        }
         let e = encoder(cmd, &depth_pass(self.frame.river.as_deref()), ns_string!("Water surface"));
-        if self.wet_count != 0 {
+        if !self.wet_cells.is_empty() {
+            let slot = &mut self.river_uploads[0];
+            slot.readers.push(cmd.retain());
             e.setDepthStencilState(Some(&self.less));
             e.setRenderPipelineState(&self.ps.channel);
             e.vertex_bytes(u, 1);
-            e.vertex_buffer(self.heights.as_ref(), 0, 0);
-            e.vertex_buffer(self.wet_cells.as_ref(), 0, 2);
-            e.triangle_instances(0, 6, self.wet_count);
+            e.vertex_buffer(slot.data.as_ref(), 0, 0);
+            e.vertex_buffer(slot.data.as_ref(), offset, 2);
+            // SAFETY: six valid u16 indices and one cell ID per instance.
+            unsafe {
+                e.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(
+                    MTLPrimitiveType::Triangle, 6, MTLIndexType::UInt16, &self.river_indices, 0, self.wet_cells.len());
+            }
         }
         e.endEncoding();
         Ok(())
@@ -477,10 +519,7 @@ impl Renderer {
                 }
             });
         }
-        for i in 0..PATCH_COUNT {
-            self.edits[i] = Geometry::default();
-            self.detail[i] = self.far_patch[i].count == 0;
-        }
+        for i in 0..PATCH_COUNT { self.detail[i] = self.far_patch[i].count == 0; }
         let total: usize = bands.iter().map(|m| m.v.len()).sum();
         self.horizon.count = total as i32;
         if total == 0 { return Ok(()); }
@@ -509,10 +548,16 @@ impl Renderer {
         for (j, patch) in w.bed.patches.iter().enumerate() {
             let far = &mut self.far_patch[j];
             let (lo, hi) = (far.bounds.lo.xz(), far.bounds.hi.xz());
-            let range = eye.xz() - vclamp(eye.xz(), lo, hi);
-            self.detail[j] = far.count == 0 || patch.revision != 1 || length_squared(range) < sq(6.75);
+            let distance = length_squared(eye.xz() - vclamp(eye.xz(), lo, hi));
+            self.detail[j] = far.count == 0 || patch.revision != 1 || distance < sq(6.75);
             let g = &mut self.edits[j];
-            if !self.detail[j] || g.revision == patch.revision { continue; }
+            if !self.detail[j] {
+                // Keep nearby copies for backtracking. The bed still owns
+                // every triangle, and edited patches always stay detailed.
+                if g.count != 0 && distance > sq(12.) { *g = Geometry::default(); }
+                continue;
+            }
+            if g.revision == patch.revision { continue; }
             g.set(&self.device, &patch.mesh)?;
             g.revision = patch.revision;
             if patch.revision != 1 {
@@ -522,8 +567,8 @@ impl Renderer {
         }
         Ok(())
     }
-    fn draw_ground(&self, e: &EncoderRef, view: Option<&Frustum>) {
-        if !self.valley_draw.pages.is_empty() { self.valley_draw.draw(e, view); return; }
+    fn draw_ground(&self, e: &EncoderRef, view: Option<&Frustum>, flat: bool) {
+        if !self.valley_draw.pages.is_empty() { self.valley_draw.draw(e, view, flat); return; }
         let sees = |b: &Bounds| view.is_none_or(|v| v.sees(b));
         if self.horizon.count != 0 {
             e.vertex_buffer(self.horizon.vertices.as_ref(), 0, 0);
@@ -607,7 +652,12 @@ impl Renderer {
             self.baskets.draw(e, None);
         }
         if pass == Pass::Static { return; }
-        self.draw_ground(e, view);
+        // The soil mesh has one colour and normal per face. Keep the full
+        // vertex path for inspection and the unculled comparison renderer.
+        let flat = pass == Pass::Opaque && self.inspect == 0 && self.culling;
+        if flat { e.setRenderPipelineState(if ms { self.ps.ms_ground.as_ref().unwrap() } else { &self.ps.ground }); }
+        self.draw_ground(e, view, flat);
+        if flat { e.setRenderPipelineState(if ms { self.ps.ms_surface.as_ref().unwrap() } else { &self.ps.surface }); }
         e.vertex_buffer(self.anchors.as_ref(), 0, 2);
         // Anchored objects move with excavations and can leave their
         // original bounds. Keep the entire set for the editable sun map.
@@ -681,6 +731,7 @@ impl Renderer {
             ensure(&mut ps.ms_sky, "full", Some("sky"), LIT_MS)?;
             ensure(&mut self.humans.ms_surface, "humanBounds", Some("humanPixel"), LIT_MS)?;
             ensure(&mut ps.ms_surface, "geometry", Some("surface"), LIT_MS)?;
+            ensure(&mut ps.ms_ground, "ground", Some("groundSurface"), LIT_MS)?;
             ensure(&mut ps.ms_meadow, "meadow", Some("surface"), LIT_MS)?;
             next.ms_color = Some(transient(device, w, h, HDR, true)?);
             next.ms_depth = Some(transient(device, w, h, DEPTH, true)?);
@@ -694,11 +745,13 @@ impl Renderer {
             } else { ensure(&mut ps.spatial, "full", Some("spatialResolve"), FINAL)?; }
         }
         let bloom = texture_descriptor(w / 4, h / 4, HDR, true);
+        // halo() samples through level 3.8. Stop the mipmap blit at level 4.
+        unsafe { bloom.setMipmapLevelCount(bloom.mipmapLevelCount().min(5)); }
         bloom.setStorageMode(MTLStorageMode::Private);
         bloom.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite);
         next.glow = Some(device.newTextureWithDescriptor(&bloom).ok_or_else(|| Error::new("Could not allocate highlight texture"))?);
         next.depth = Some(texture(device, w, h, DEPTH, false)?);
-        next.river = Some(texture(device, w, h, DEPTH, false)?);
+        if !self.valley_draw.pages.is_empty() { next.river = Some(texture(device, w, h, DEPTH, false)?); }
         next.color = Some(texture(device, w, h, HDR, false)?);
         next.reflection = Some(texture(device, w / 2, h / 2, HDR, false)?);
         next.mirror_depth = Some(transient(device, w / 2, h / 2, DEPTH, false)?);
@@ -713,9 +766,20 @@ impl Renderer {
     /// Publish a new landscape.
     pub fn upload(&mut self, w: &World) -> Res {
         self.level_revision = -1;
-        self.heights = None;
-        self.wet_cells = None;
-        self.wet_count = 0;
+        self.river_uploads = Default::default();
+        self.wet_cells.clear();
+        self.river_targets.clear();
+        self.horizon = Geometry::default();
+        for g in &mut self.edits { *g = Geometry::default(); }
+        if w.terrain.is_some() {
+            self.far_patch.fill(Cluster::default());
+            self.detail.fill(false);
+            // Captures can configure the display before loading a landscape.
+            let size = self.frame.size;
+            if size.width != 0 && self.frame.river.is_none() {
+                self.frame.river = Some(texture(&self.device, size.world_width, size.world_height, DEPTH, false)?);
+            }
+        } else { self.frame.river = None; }
         self.hud.aim = Default::default();
         self.sequence = 0;
         self.shadow_dirty = true;
@@ -803,7 +867,7 @@ impl Renderer {
         e.setRenderPipelineState(if ms { &self.ps.ms_terrain_depth } else { &self.ps.terrain_depth }.as_ref().expect("terrain depth pipeline"));
         let camera = Frustum::new(u.eye.xyz(), u.axis.xyz(), u.right.xyz() * u.right.w, u.top.xyz() * u.top.w);
         self.terrain.draw(&e, Some(&camera));
-        self.draw_ground(&e, Some(&camera));
+        self.draw_ground(&e, Some(&camera), false);
         e.endEncoding();
         let depth = self.frame.depth.as_ref().unwrap();
         let scan = cmd.computeCommandEncoder().expect("compute encoder");
@@ -897,7 +961,7 @@ impl Renderer {
         if take(&mut self.fixed_dirty) { self.sun_map(cmd, &u, true); }
         if take(&mut self.shadow_dirty) { self.sun_map(cmd, &u, false); }
         if !self.culling || self.inspect != 0 || self.temporal() || self.ps.water.is_none() { self.water = ReflectionWindow::default(); }
-        else if w.terrain.is_some() { self.reflect_river(&u); }
+        else if w.terrain.is_some() { if !self.water.ready { self.reflect_river(&u); } }
         else {
             let camera = Camera { eye: u.eye.xyz(), right: u.right, top: u.top, axis: u.axis, revision: w.bed.revision };
             if self.water.request(cmd, camera, u.screen.xy()) { self.find_water(cmd, &u); }
@@ -930,7 +994,7 @@ impl Renderer {
             self.humans.draw(&e, false, true);
             e.endEncoding();
         }
-        if self.inspect == 0 && self.water.visible() && (w.terrain.is_none() || self.wet_count != 0) { self.draw_scene(cmd, &u, true); }
+        if self.inspect == 0 && self.water.visible() && (w.terrain.is_none() || !self.wet_cells.is_empty()) { self.draw_scene(cmd, &u, true); }
         self.draw_scene(cmd, &u, false);
         let glow = self.frame.glow.as_ref().unwrap();
         if self.look >= 2 && self.inspect == 0 {
@@ -1005,9 +1069,12 @@ impl Renderer {
         light.quality.z = !fixed as i32 as f32;
         e.vertex_bytes(&light, 1);
         if fixed { e.setDepthBias_slopeScale_clamp(0.000024, 1.15, 0.0015); } else { e.setDepthBias_slopeScale_clamp(0.000005, 0.83, 0.0015); }
-        let sunlight = Frustum::sunlight(up(self.shadow_center, self.shadow_height),
-            u.light_x.xyz() * (39. / 12.), u.light_y.xyz() * (39. / 12.));
-        self.scene_draw(&e, if fixed { Pass::Static } else { Pass::Editable }, false, (!fixed && self.culling).then_some(&sunlight), false);
+        // Mirror lightPos and bedPos. Only the fixed map of a classic
+        // landscape is centred on the world origin.
+        let center = if fixed && u.hydro.x == 0. { V3::ZERO } else { up(self.shadow_center, self.shadow_height) };
+        let scale = if fixed { 1. } else { 39. / 12. };
+        let sunlight = Frustum::sunlight(center, u.light_x.xyz() * scale, u.light_y.xyz() * scale);
+        self.scene_draw(&e, if fixed { Pass::Static } else { Pass::Editable }, false, self.culling.then_some(&sunlight), false);
         e.endEncoding();
     }
     /// BGRA pixels of a shared texture whose commands have completed.

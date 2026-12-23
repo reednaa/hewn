@@ -10,9 +10,10 @@ fn digest(bytes: &[u8]) {
     hash.write(bytes);
     print!(",{},{:016x}", bytes.len(), hash.finish());
 }
-/// Two runs must print the same digests. `--metal` also exercises the
-/// application's asynchronous soil generator.
+/// Two runs must print the same digests. `--every-frame` checks the whole
+/// trajectory. `--metal` exercises the asynchronous soil generator.
 fn main() {
+    let every_frame = std::env::args().any(|a| a == "--every-frame");
     let mut w = Box::new(World::new());
     w.style = BedStyle::Joined;
     if std::env::args().any(|a| a == "--metal") {
@@ -26,7 +27,7 @@ fn main() {
     let mut exhibit = Exhibit::default();
     for i in 0..430 {
         exhibit.animate(&mut w, "cutaway", i as f32 / 429., 1. / 60.).unwrap();
-        if [0, 180, 320, 335, 360, 429].contains(&i) {
+        if every_frame || [0, 180, 320, 335, 360, 429].contains(&i) {
             print!("{i}");
             digest(&archive::capture(&mut w, Eye::default(), 0.).unwrap());
             digest(vertex_bytes(&w.moving.v));

@@ -2,6 +2,7 @@ use hewn::error::Res;
 use hewn::frame_upload::*;
 use hewn::geometry::Geometry;
 use hewn::metal::*;
+use hewn::page_manager::PageManager;
 use hewn::visibility::*;
 use objc2::rc::autoreleasepool;
 use std::mem::offset_of;
@@ -93,6 +94,82 @@ fn generations(device: &DeviceRef, queue: &QueueRef) -> Res {
 #[repr(C)]
 struct Sample { support: V2, anchor: V2, bent: GrassPose, cut: GrassPose, v: Vertex }
 
+/// A generated valley appends support IDs on demand, in a different order
+/// from map tiles. Reuse two slots across edits, growth and house changes.
+fn valley_supports(device: &DeviceRef) -> Res {
+    let mut w = Box::<World>::default();
+    w.generate(7);
+    w.bed.open(w.base.terrain.as_ref().unwrap().clone());
+    let mut slots = FrameUploads::default();
+    for i in 0..12 {
+        for j in 0..180 {
+            w.bed.activate(WorldSpec::key(19 * i - 80, 3 * j - 90));
+        }
+        // Edit both an old block and the growing tail. Even and odd slots
+        // must pick up changes made while the other one was resident.
+        let id = if i % 2 == 0 { i as usize } else { w.bed.cells.len() - 1 };
+        let amount = w.bed.cells[id].units(0.009);
+        w.bed.cells[id].extract(amount);
+        w.bed.touch(id as i32);
+        w.bed.update_meshes();
+        if i == 4 || i == 8 {
+            w.structure_revision += 1;
+            w.housing.footprint_revision = w.structure_revision;
+            w.covered = if i == 4 { vec![0, 6, 255, 456] } else { Vec::new() };
+        }
+        w.update_cover();
+        let mut expected = w.bed.supports.to_vec();
+        for &k in &w.covered { expected[k as usize].y = 2.; }
+        if !w.covered.is_empty() { assert_eq!(w.support_mask, expected); }
+        let frame = &mut slots.slots[i as usize % 2];
+        frame.ground(device, &w)?;
+        // SAFETY: neither slot is in flight.
+        let actual = unsafe { frame.supports.as_ref().unwrap().slice::<V2>(expected.len()) };
+        assert_eq!(bytes(actual), bytes(&expected));
+    }
+    println!("Growing valley supports matched the full terrain and house mask in both slots.");
+    Ok(())
+}
+
+/// Check every streamed panel against a direct CPU build. A cut crossing
+/// the panel edge also adds vertical faces below its original bounds.
+fn valley_page(device: &DeviceRef) -> Res {
+    let mut w = Box::<World>::default();
+    w.generate(7);
+    let g = w.base.terrain.as_ref().unwrap().clone();
+    let page = PageManager::index(V2::ZERO);
+    let full = PageManager::fine(device, &g, page)?;
+    assert_eq!(full.batches.groups.len(), PageManager::PANELS);
+    assert_eq!(full.count as usize, PageManager::PANELS * PageManager::VERTICES);
+    // SAFETY: the worker has returned and no draw uses this buffer.
+    let data = unsafe { full.vertices.as_ref().unwrap().slice::<Vertex>(full.count as usize) };
+    let check = |panel: &Mesh, actual: &Bounds| {
+        let mut expected = Bounds::default();
+        for v in &panel.v { expected.include_vertex(v); }
+        assert_eq!((actual.lo, actual.hi), (expected.lo, expected.hi));
+    };
+    let mut panel = Mesh::default();
+    for (k, group) in full.batches.groups.iter().enumerate() {
+        panel.v.clear();
+        PageManager::panel(&mut panel, &g, page, k, None);
+        assert_eq!(group.start as usize, k * PageManager::VERTICES);
+        assert_eq!(group.count as usize, panel.v.len());
+        assert_eq!(bytes(&data[group.start as usize..][..panel.v.len()]), bytes(&panel.v));
+        check(&panel, &group.bounds);
+    }
+    w.bed.open(g.clone());
+    let id = w.bed.activate(WorldSpec::key(-1, 2));
+    let depth = w.bed.cells[id as usize].units(0.4);
+    w.bed.cells[id as usize].extract(depth);
+    w.bed.touch(id);
+    panel.v.clear();
+    let bounds = PageManager::panel(&mut panel, &g, page, 0, Some(&w.bed));
+    assert!(panel.v.len() > PageManager::VERTICES);
+    check(&panel, &bounds);
+    println!("Streamed terrain bytes and panel bounds matched, including an edited edge.");
+    Ok(())
+}
+
 /// Keep several commands uncommitted until all their input buffers have
 /// been acquired. A fixed modulo ring would corrupt frame 0 on frame 3.
 fn main() -> Res {
@@ -100,6 +177,8 @@ fn main() -> Res {
     let queue = device.newCommandQueue().unwrap();
     batches();
     generations(&device, &queue)?;
+    valley_supports(&device)?;
+    valley_page(&device)?;
     let mut w = Box::<World>::default();
     const LAST: usize = Bed::COUNT as usize - 1;
     const COLS: usize = Bed::COLS as usize;

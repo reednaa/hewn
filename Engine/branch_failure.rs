@@ -9,7 +9,7 @@ pub mod wood {
     /// alter the local demand at the individual bond, even on one cross section.
     pub mod bending {
         use super::*;
-        use crate::wood_atoms::wood::{Beam, Scratch, tear, with_grid};
+        use crate::wood_atoms::wood::{Beam, Scratch, stress_from_moments, tear, with_grid};
         use std::sync::Arc;
 
         pub const TENSION: f32 = 24.0e6;
@@ -67,8 +67,7 @@ pub mod wood {
         /// of the inverse area tensor, the most distant corner and the weakest
         /// bond. Only a section which can exceed the current maximum needs to
         /// clip and inspect the individual grain faces again.
-        fn limit_of(s: &Slice, g: &WoodGrid) -> BendLimit {
-            let (xx, zz, xz) = s.second_moments(g);
+        fn limit_of(s: &Slice, (xx, zz, xz): (f32, f32, f32)) -> BendLimit {
             let weak = s.fibres.iter().fold(f32::INFINITY, |weak, f| weak.min(f.limit));
             let det = (xx * zz - xz * xz).max(1.0e-25);
             let inverse = 0.5 * (xx + zz + (sq(xx - zz) + 4. * xz * xz).sqrt()) / det;
@@ -104,7 +103,9 @@ pub mod wood {
                 // Distinct rows read the same material and write disjoint bounds.
                 // Combine maxima in grain order to preserve the serial tie break.
                 let rows = (last - first + 1) as usize;
-                let jobs = if rows >= 24 && rows as i32 * grid.layer() >= 6000 { 6 } else { 1 };
+                // The thick end of a taper has many more live bonds per
+                // row. Short ranges let workers share that end as well.
+                let jobs = if rows >= 24 && rows as i32 * grid.layer() >= 6000 { (rows / 4).min(24) } else { 1 };
                 let per = rows.div_ceil(jobs);
                 let mut parts: Vec<_> = b.limits[first as usize..=last as usize].chunks_mut(per).map(|limits| (limits, *worst)).collect();
                 work_each(&mut parts, |i, (limits, worst)| {
@@ -118,8 +119,10 @@ pub mod wood {
                         }
                         applied.section(&beam, row, x, &mut scratch, &mut slice);
                         if slice.fibres.is_empty() { continue; }
-                        if limit.bending == 0. { *limit = limit_of(&slice, grid); }
-                        let state = stress(&slice, grid);
+                        // The bound and exact stress use the same tensor.
+                        let moments = slice.second_moments(grid);
+                        if limit.bending == 0. { *limit = limit_of(&slice, moments); }
+                        let state = stress_from_moments(&slice, grid, moments);
                         let center = grid.local(state.centroid).xz() / grid.pitch;
                         for fibre in &slice.fibres {
                             let demand = demand(&state, fibre, &slice, center, grid.pitch);

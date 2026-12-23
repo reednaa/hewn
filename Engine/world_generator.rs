@@ -148,11 +148,15 @@ impl WorldGenerator {
         blend(blend(h[k], h[k + 1], u), blend(h[k + Self::N], h[k + Self::N + 1], u), v)
     }
     #[inline] pub fn level(&self, p: V2) -> f32 {
+        if self.region == Region::Islands { return 0.; }
         let q = self.basin(p);
         if q.x.abs() < self.breadth(q.y) + 2. { self.stage(q.y) } else { 0. }
     }
     #[inline] pub fn moisture(&self, p: V2, h: f32) -> f32 {
-        saturate(0.48 * self.rain + 0.29 * (self.field(p * 0.086, 8) - 0.5) + 0.71 * smooth(1.5, 0., h - self.level(p)) - 0.013 * h)
+        self.moisture_at(p, h, h - self.level(p))
+    }
+    #[inline] pub(crate) fn moisture_at(&self, p: V2, h: f32, dry: f32) -> f32 {
+        saturate(0.48 * self.rain + 0.29 * (self.field(p * 0.086, 8) - 0.5) + 0.71 * smooth(1.5, 0., dry) - 0.013 * h)
     }
     #[inline] pub fn forest(&self, p: V2) -> f32 {
         self.field(p * 0.035, 11) * 0.67 + self.field(p * 0.095, 15) * 0.33 + self.rain * 0.19
@@ -161,14 +165,17 @@ impl WorldGenerator {
         (0.95 * h + 0.18 * dot(p, self.east) + 2.6 * self.field(p * 0.024, 6) + self.phase).sin()
     }
     pub fn tint(&self, p: V2, h: f32) -> C {
+        self.tint_at(p, h, h - self.level(p))
+    }
+    /// Reuse the height above the water profile when sampling a column.
+    pub(crate) fn tint_at(&self, p: V2, h: f32, dry: f32) -> C {
         let (r, f) = (self.field(p * 0.31, 21), self.field(p * 0.058, 22));
-        let y = h - self.level(p);
         let shade_forest = smooth(0.49, 0.82, self.forest(p));
         let mut turf = mix_color(if self.region == Region::Heath { 0xa98040 } else { 0x699442 },
             if self.region == Region::Highlands { 0x95ba62 } else { 0xccce58 }, 0.47 * r + 0.48 * f);
         turf = mix_color(turf, mix_color(0x3d653c, 0x86663a, f), shade_forest * 0.83);
         let pale = mix_color(0xc99564, 0xffedb2, 0.43 * r + 0.55 * f);
-        let earth = mix_color(pale, turf, smooth(0.13, 0.73, y + 0.45 * (r - 0.5)));
+        let earth = mix_color(pale, turf, smooth(0.13, 0.73, dry + 0.45 * (r - 0.5)));
         let ledge = smooth(13., 28., h + 9. * (f - 0.5));
         mix_color(earth, mix_color(0x786b5d, 0xccbea1, r), ledge)
     }

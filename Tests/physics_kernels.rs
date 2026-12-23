@@ -173,7 +173,7 @@ fn poses() {
     let mut expected = actual.clone();
     let size = |i: usize| if i % 7 != 0 { source.v.len() - i % 3 } else { 0 };
     let pose = |i: usize| shaping::along(X * i as f32, Y + Z * (0.01 * i as f32));
-    append_runs(&mut actual, 161, size, |i, out| shaping::rigid_vertices(out, &source.v[..size(i)], &pose(i)));
+    append_runs(&mut actual, 161, size, |i| shaping::rigid_vertices(&source.v[..size(i)], pose(i)));
     for i in 0..161 {
         let frame = pose(i);
         for v in &source.v[..size(i)] {

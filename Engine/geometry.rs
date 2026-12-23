@@ -35,6 +35,19 @@ fn allocate<'a>(device: &DeviceRef, vertices: &'a mut Option<Buffer>, count: &mu
     }
 }
 
+/// Copy the larger moving and settled meshes in disjoint ranges.
+pub(crate) fn copy_vertices(target: &mut [Vertex], source: &[Vertex]) {
+    let jobs = 8.min(1 + size_of_val(source) / (2 * 1024 * 1024));
+    // On a normal valley frame a single copy beats dispatching two workers.
+    if jobs < 4 { target.copy_from_slice(source); return; }
+    let target = Shared::new(target);
+    Batches::parallel(jobs, |i| {
+        let (start, end) = (source.len() * i / jobs, source.len() * (i + 1) / jobs);
+        // SAFETY: the jobs partition the target.
+        unsafe { target.range(start, end) }.copy_from_slice(&source[start..end]);
+    });
+}
+
 impl Geometry {
     pub fn allocate(&mut self, device: &DeviceRef, n: usize) -> Res<&mut [Vertex]> {
         allocate(device, &mut self.vertices, &mut self.count, n)
@@ -63,15 +76,9 @@ impl Geometry {
         if replace { self.count = 0; }
         let first = self.count as usize;
         let source = &mesh.v[first..];
-        let jobs = 8.min(1 + size_of_val(source) / (2 * 1024 * 1024));
         // SAFETY: no command reads past `first`, see above.
         let target = unsafe { std::slice::from_raw_parts_mut(self.vertices.as_ref().unwrap().ptr::<Vertex>().add(first), next - first) };
-        let target = Shared::new(target);
-        Batches::parallel(jobs, |i| {
-            let (start, end) = (source.len() * i / jobs, source.len() * (i + 1) / jobs);
-            // SAFETY: the jobs partition the target.
-            unsafe { target.range(start, end) }.copy_from_slice(&source[start..end]);
-        });
+        copy_vertices(target, source);
         self.revision = generation;
         self.count = next as i32;
         Ok(())

@@ -29,12 +29,26 @@ pub trait Patch: Clone {
 /// analytic and a row two or more steps away can never be closer.
 #[inline] pub fn address(p: V3) -> V3 {
     let k = p.z.floor() as i32;
-    let (mut best_x, mut best_z, mut best) = (0, 0, f32::INFINITY);
-    for j in k - 1..=k + 1 {
+    let vertical = |j: i32| sq(p.z - (j as f32 + 0.5));
+    let row = |j, dz2| {
         let x = p.x - stagger(j);
         let i = x.floor() as i32;
-        let d = sq(p.z - (j as f32 + 0.5)) + sq(x - (i as f32 + 0.5));
-        if d < best { best = d; best_x = i; best_z = j; }
+        (i, dz2 + sq(x - (i as f32 + 0.5)))
+    };
+    // Most points are closer to their own site than to either adjacent
+    // row, even before applying the stagger. The earlier row wins ties.
+    let (mut best_x, mut best) = row(k, vertical(k));
+    if !best.is_finite() { return v3(0., p.y.floor(), 0.); }
+    let mut best_z = k;
+    let above = vertical(k - 1);
+    if above <= best {
+        let (x, d) = row(k - 1, above);
+        if d <= best { (best_x, best_z, best) = (x, k - 1, d); }
+    }
+    let below = vertical(k + 1);
+    if below < best {
+        let (x, d) = row(k + 1, below);
+        if d < best { (best_x, best_z) = (x, k + 1); }
     }
     v3(best_x as f32, p.y.floor(), best_z as f32)
 }

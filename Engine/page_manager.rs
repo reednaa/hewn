@@ -1,6 +1,10 @@
 pub use crate::bed::*;
 use crate::error::Res;
+use crate::geometry::Geometry;
+use crate::metal::DeviceRef;
+use crate::visibility::{Bounds, Cluster};
 use crate::voronoi::Footprint;
+use objc2::{Message, rc::autoreleasepool};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -8,7 +12,7 @@ use std::thread::JoinHandle;
 /// fan and displaced material. Only the immutable base is built off-thread.
 #[derive(Default)]
 pub struct PageManager {
-    running: Vec<(usize, JoinHandle<Mesh>)>,
+    running: Vec<(usize, JoinHandle<Res<Geometry>>)>,
     pub generator: Option<Arc<WorldGenerator>>,
     /// Pages whose full mesh is ready or on its way.
     pub queued: Vec<bool>,
@@ -41,39 +45,64 @@ impl PageManager {
         ((page as i32 % Self::SIDE - Self::SIDE / 2) * Self::CELLS, (page as i32 / Self::SIDE - Self::SIDE / 2) * Self::CELLS)
     }
     /// Append one square of complete cells, displaced by `change`.
-    pub fn panel(dst: &mut Mesh, g: &WorldGenerator, page: usize, k: usize, change: Option<&Bed>) {
+    pub fn panel(dst: &mut Mesh, g: &WorldGenerator, page: usize, k: usize, change: Option<&Bed>) -> Bounds {
+        let mut bounds = Bounds::default();
         let (x0, z0) = Self::origin(page);
         let (i0, j0) = (x0 + k as i32 % Self::TILES * Layout::TILE, z0 + k as i32 / Self::TILES * Layout::TILE);
         for j in j0..j0 + Layout::TILE {
             let f = Footprint::new(j);
             for i in i0..i0 + Layout::TILE {
                 let id = WorldSpec::key(i, j);
-                let site = WorldSpec::centre(id);
+                let base = v2(i as f32, j as f32);
+                let site = (base + f.center) * Layout::PITCH;
                 let h = g.height(site);
-                let delta = change.map_or(0., |b| b.offset_at(id));
-                let (c, cover) = match change.and_then(|b| b.addresses.find(id).map(|a| &b.cells[a as usize])) {
-                    Some(col) => (col.albedo(), col.cover()),
-                    None => (g.tint(site, h), if h < g.level(site) + 0.55 { SAND } else { LOAM }),
+                let (delta, c, cover) = match change.and_then(|b| b.addresses.find(id).map(|a| &b.cells[a as usize])) {
+                    Some(col) => (col.offset(), col.albedo(), col.cover()),
+                    None => {
+                        let level = g.level(site);
+                        (0., g.tint_at(site, h, h - level), if h < level + 0.55 { SAND } else { LOAM })
+                    }
                 };
                 let center = up(site, h + delta);
-                let rim = f.rim.map(|v| { let p = (v2(i as f32, j as f32) + v) * Layout::PITCH; up(p, g.height(p) + delta) });
+                bounds.include(center);
+                let rim = f.rim.map(|v| { let p = (base + v) * Layout::PITCH; up(p, g.height(p) + delta) });
                 let mut left = rim[5];
                 for (n, right) in rim.into_iter().enumerate() {
-                    dst.tri(center, left, right, c, EARTH | ((cover as u32 + 1) << 8));
+                    bounds.include(right);
+                    dst.tri(center, left, right, c, EARTH | ((cover + 1) << 8));
                     if let Some(b) = change {
                         let d = delta - b.offset_at(Bed::adjacent(id, (n as i32 + 5) % 6));
-                        if d > 0.000001 { dst.quad(left, left - Y * d, right - Y * d, right, shade(c, 0.8), EARTH); }
+                        if d > 0.000001 {
+                            let (a, b) = (left - Y * d, right - Y * d);
+                            bounds.include(a);
+                            bounds.include(b);
+                            dst.quad(left, a, b, right, shade(c, 0.8), EARTH);
+                        }
                     }
                     left = right;
                 }
             }
         }
+        bounds
     }
-    pub fn fine(g: &WorldGenerator, page: usize) -> Mesh {
+    /// Fill the final Metal buffer on the worker, keeping only one panel
+    /// of scratch vertices. The render thread receives an immutable page.
+    pub fn fine(device: &DeviceRef, g: &WorldGenerator, page: usize) -> Res<Geometry> {
+        let mut full = Geometry::default();
+        let target = full.allocate(device, Self::VERTICES * Self::PANELS)?;
+        let mut groups = Vec::with_capacity(Self::PANELS);
         let mut m = Mesh::default();
-        m.v.reserve_exact(Self::VERTICES * Self::PANELS);
-        for k in 0..Self::PANELS { Self::panel(&mut m, g, page, k, None); }
-        m
+        m.v.reserve_exact(Self::VERTICES);
+        let (panels, tail) = target.as_chunks_mut::<{ Self::VERTICES }>();
+        debug_assert!(tail.is_empty());
+        for (k, panel) in panels.iter_mut().enumerate() {
+            m.v.clear();
+            let bounds = Self::panel(&mut m, g, page, k, None);
+            panel.copy_from_slice(&m.v);
+            groups.push(Cluster { bounds, start: (k * Self::VERTICES) as i32, count: Self::VERTICES as i32 });
+        }
+        full.batches.groups = groups;
+        Ok(full)
     }
     /// Outer edges follow every Voronoi corner, including the diagonal
     /// joining two staggered rows. The interior needs only one fan per metre.
@@ -106,14 +135,15 @@ impl PageManager {
         m
     }
     /// Hand over the finished pages near the eye and start building the next.
-    pub fn prepare(&mut self, eye: V2, mut accept: impl FnMut(usize, &Mesh) -> Res) -> Res {
+    pub fn prepare(&mut self, device: &DeviceRef, eye: V2, mut accept: impl FnMut(usize, Geometry)) -> Res {
         let center = Self::index(eye);
         let mut i = 0;
         while i < self.running.len() {
             if !self.running[i].1.is_finished() { i += 1; continue; }
             let (id, work) = self.running.remove(i);
             match work.join() {
-                Ok(m) if Self::range(center, id) <= 2 => if let Err(e) = accept(id, &m) { self.queued[id] = false; return Err(e); },
+                Ok(Ok(page)) if Self::range(center, id) <= 2 => accept(id, page),
+                Ok(Err(e)) if Self::range(center, id) <= 2 => { self.queued[id] = false; return Err(e); }
                 Ok(_) => self.queued[id] = false,
                 Err(panic) => std::panic::resume_unwind(panic),
             }
@@ -124,7 +154,8 @@ impl PageManager {
             if self.queued[i] || Self::range(i, center) != d || Self::distance2(eye, i) >= sq(14.) { continue; }
             self.queued[i] = true;
             let g = g.clone();
-            self.running.push((i, std::thread::spawn(move || Self::fine(&g, i))));
+            let device = device.retain();
+            self.running.push((i, std::thread::spawn(move || autoreleasepool(|_| Self::fine(&device, &g, i)))));
         } }
         Ok(())
     }

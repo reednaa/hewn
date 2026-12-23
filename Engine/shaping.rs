@@ -43,21 +43,21 @@ pub mod shaping {
     }
     /// A planar cut repeats a single packed normal across many vertices.
     /// Keep its rotated encoding until the material normal changes.
-    pub fn rigid_vertices(dst: &mut [Vertex], src: &[Vertex], frame: &Frame) {
-        let Some(first) = src.first() else { return };
-        let turn = |v: &Vertex| Vertex::encode(frame.direction(normal(v)));
-        let (mut prior, mut encoded) = (first.normal, turn(first));
-        for (d, v) in dst[..src.len()].iter_mut().zip(src) {
-            if v.normal != prior { prior = v.normal; encoded = turn(v); }
+    #[inline] pub fn rigid_vertices(src: &[Vertex], frame: Frame) -> impl ExactSizeIterator<Item = Vertex> + '_ {
+        let mut prior = None;
+        let mut encoded = 0;
+        src.iter().map(move |v| {
+            if prior != Some(v.normal) {
+                prior = Some(v.normal);
+                encoded = Vertex::encode(frame.direction(normal(v)));
+            }
             let p = frame.point(v.pos());
-            *d = Vertex { x: p.x, y: p.y, z: p.z, albedo: v.albedo, normal: encoded, attrs: v.attrs };
-        }
+            Vertex { x: p.x, y: p.y, z: p.z, albedo: v.albedo, normal: encoded, attrs: v.attrs }
+        })
     }
     /// Append a moved range of vertices.
     pub fn rigid_slice(g: &mut Mesh, src: &[Vertex], frame: &Frame) {
-        let start = g.v.len();
-        g.v.resize(start + src.len(), Vertex::default());
-        rigid_vertices(&mut g.v[start..], src, frame);
+        g.v.extend(rigid_vertices(src, *frame));
     }
     #[inline] pub fn rigid(g: &mut Mesh, src: &Mesh, frame: &Frame) { rigid_slice(g, &src.v, frame); }
     pub fn deform(g: &mut Mesh, src: &Mesh, mut mapping: impl FnMut(V3) -> V3) {

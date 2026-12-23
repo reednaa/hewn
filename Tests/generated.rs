@@ -38,6 +38,79 @@ fn relocate(b: &mut Bed, from: i32, to: i32, depth: f32) {
     b.touch(from);
     assert!(b.deposit(to, &soil));
 }
+/// A changed gradient can tilt an object whose own column was untouched.
+/// Check both the short slope probes across a tile edge and a diagonal log.
+fn resource_supports() {
+    let mut w = Box::<World>::default();
+    w.generate(29);
+    Arc::get_mut(w.terrain.as_mut().unwrap()).unwrap().elevation.fill(2.);
+    w.bed.open(w.base.terrain.as_ref().unwrap().clone());
+    let stone = forage::grow(Item::Stone, 7654, 0, false, false);
+    let log = forage::grow(Item::Log, 7655, 0, false, false);
+    let axis = v2(0.8, 0.6);
+    let (a, b) = (v2(-0.11, 0.32), v2(10.06, -5.23));
+    let far_end = b + axis * (0.48 * log.length);
+    w.survival.nodes.push(Resource { p: up(a, 2.), objects: vec![stone], ..Default::default() });
+    w.survival.nodes.push(Resource { p: up(b, 2.), objects: vec![log], axis, ..Default::default() });
+    Survival::restore_world(&mut w);
+    let before = w.survival.mesh.v.clone();
+    let old = w.bed.at(a + v2(0.21, 0.));
+    let new = w.bed.at(far_end);
+    relocate(&mut w.bed, old, new, 0.09);
+    w.bed.update_meshes();
+    // Edits can span more than one bed revision between support checks.
+    let old = w.bed.at(v2(43., 19.));
+    let new = w.bed.at(v2(44., 19.));
+    relocate(&mut w.bed, old, new, 0.04);
+    w.bed.update_meshes();
+    Survival::update_world(&mut w);
+    let updated = w.survival.mesh.v.clone();
+    assert_ne!(before[0], updated[0]);
+    assert!(w.survival.nodes[1].p.y > 2.04);
+    Survival::restore_world(&mut w);
+    assert_eq!(vertex_bytes(&updated), vertex_bytes(&w.survival.mesh.v));
+}
+fn still_sea() {
+    let mut g = WorldGenerator::new(0);
+    g.generate();
+    let mut f = F::default();
+    f.create(&g);
+    assert!(f.spring < 0 && f.initial > 0. && f.boundary.iter().any(|&b| b));
+    f.solve(1. / 60.);
+    let revision = f.revision;
+    for _ in 0..8 { f.solve(1. / 60.); }
+    assert_eq!(f.revision, revision);
+    assert_eq!(f.volume(), f.initial);
+    // A changed grade drives flow even if both faces had zero discharge.
+    let i = f.cells.windows(2).enumerate().position(|(i, c)| i % F::N as usize + 1 < F::N as usize &&
+        !f.boundary[i] && !f.boundary[i + 1] && c[0].depth > 0.5 && c[1].depth > 0.5).unwrap();
+    f.cells[i].bed -= 0.125;
+    f.solve(1. / 60.);
+    assert!(f.revision > revision && f.cells[i].qx < 0. && f.conserved());
+    assert_eq!(f.surface[i].x, f.head(i as i32));
+    // An impulse on a previously level surface must also wake the solver.
+    f.create(&g);
+    f.solve(1. / 60.);
+    f.cells[i].qx = 0.1;
+    let depth = f.cells[i].depth;
+    f.solve(1. / 60.);
+    assert!(f.cells[i].depth < depth && f.conserved());
+    // A zero-supply spring forces the full-grid path for comparison.
+    // Use the game's two substeps and let the ripple reach the sea edge.
+    let mut w = Box::<World>::default();
+    let mut full = f.clone();
+    full.spring = i as i32;
+    full.supply = 0.;
+    for _ in 0..18 {
+        for grid in [&mut f, &mut full] { coupled(&mut w, grid, |w| F::advance(w, 1. / 30.)); }
+    }
+    assert_eq!((f.incoming, f.outgoing), (full.incoming, full.outgoing));
+    assert_eq!(f.route, full.route);
+    assert_eq!(f.surface, full.surface);
+    for (a, b) in f.cells.iter().zip(&full.cells) {
+        assert_eq!((a.depth.to_bits(), a.qx.to_bits(), a.qz.to_bits()), (b.depth.to_bits(), b.qx.to_bits(), b.qz.to_bits()));
+    }
+}
 fn diversion() {
     // A pond against a dry, level bank. Lower the saddle across x=0 by
     // moving those exact columns into a berm, then watch the empty side fill.
@@ -149,11 +222,28 @@ fn physical_water(w: &mut World) {
     assert!(person.swimming && person.velocity.x > 0.01);
     println!("Failure, wood and swimming passed.");
 }
+/// The stem's material seed includes its local handle. Replant in serial
+/// order to check duplicate roots and sites already occupied by rocks.
+fn check_field(w: &World) {
+    let mut bed = Bed::default();
+    bed.open(w.terrain.as_ref().unwrap().clone());
+    for (&id, &stone) in w.anchor_cells.iter().zip(&w.anchor_stone) {
+        if stone { assert_eq!(bed.activate(w.bed.cells[id as usize].source as i32), id); }
+    }
+    let grass = &w.meadow.stems[..w.meadow.flowers.first as usize];
+    for s in grass {
+        let p = s.base.xyz().xz();
+        assert_eq!(bed.at(p), s.cell);
+        assert_eq!(bed.sample(s.cell, p) - 0.008, s.base.y);
+    }
+    assert!(bed.cells.len() < grass.len());
+}
 fn saved() {
     let mut world = Box::new(World::new());
     let w = &mut *world;
     w.generate(7);
     w.build(None).unwrap();
+    check_field(w);
     let mut eye = w.spawn;
     assert!(w.forest.trees.iter().filter(|t| length(t.base.xz()) >= 80.).any(|t| {
         let at = t.base + Y * 0.41;
@@ -213,6 +303,8 @@ fn saved() {
 }
 fn main() {
     joins();
+    resource_supports();
+    still_sea();
     diversion();
     saved();
     println!("Generated valley checks passed");

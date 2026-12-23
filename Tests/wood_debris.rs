@@ -60,7 +60,48 @@ fn on_rock(mut chip: WoodChip) {
     assert!(landed.pose.point(kerf::center(&landed.shape)).y < 0.2 && mass(&debris) == mg);
 }
 
+/// Digging in another tile can still reach the end of a long splinter,
+/// or move a rock whose support is outside the fragment's footprint.
+fn valley_supports() {
+    let mut w = Box::<hewn::world::World>::default();
+    w.generate(29);
+    std::sync::Arc::get_mut(w.terrain.as_mut().unwrap()).unwrap().elevation.fill(2.);
+    w.bed.open(w.base.terrain.as_ref().unwrap().clone());
+    let (tip, anchor) = (WorldSpec::centre(WorldSpec::key(2, 0)), v2(15., 15.));
+    w.props.block(v3(6., 2.2, 5.), v3(0.17, 0.2, 0.15), 0x736452, STONE);
+    w.anchor(0, anchor).unwrap();
+    w.index_rocks();
+    let mut debris = WoodDebris::default();
+    for (p, half) in [(up(tip - v2(0.31, 0.), 2.003), 0.31), (v3(6., 2.403, 5.), 0.015)] {
+        let mut c = WoodChip { settled: true, milligrams: 200, ..Default::default() };
+        c.shape.block(V3::ZERO, v3(half, 0.003, 0.002), 0x986844, TIMBER);
+        c.pose.origin = p;
+        debris.launch(c);
+    }
+    debris.tick(&*w, DT);
+    let relocate = |bed: &mut Bed, from, to| {
+        let (a, b) = (bed.at(from), bed.at(to));
+        let c = &mut bed.cells[a as usize];
+        let soil = c.extract(c.units(0.09));
+        bed.touch(a);
+        assert!(bed.deposit(b, &soil));
+        bed.update_meshes();
+    };
+    let revision = debris.revision;
+    relocate(&mut w.bed, v2(-10., 12.), v2(-11., 12.));
+    debris.tick(&*w, DT);
+    assert_eq!(debris.revision, revision);
+    relocate(&mut w.bed, anchor, tip);
+    // More than one change can occur between flight passes.
+    relocate(&mut w.bed, v2(12., 14.), v2(13., 14.));
+    w.sync_anchors();
+    debris.tick(&*w, DT);
+    assert!(debris.chips[0].settled && debris.chips[0].pose.origin.y > 2.07);
+    assert!(!debris.chips[1].settled && debris.active() == 1);
+}
+
 fn main() {
+    valley_supports();
     let mut trunk = Mesh::default();
     treeparts::record(&mut trunk, 109);
     treeparts::rod(&mut trunk, -1, TreeRole::Trunk, v3(1., 0., 2.), v3(1., 2., 2.), 0.17, 0.12, 7, 0x673b24);

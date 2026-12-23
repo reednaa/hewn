@@ -655,19 +655,32 @@ impl Forest {
         p.inherit(motion.center(&p.pose), motion.velocity, motion.omega);
         true
     }
+    fn solid_limb(l: &TreeLimb) -> bool {
+        l.role != TreeRole::Foliage && l.role != TreeRole::Root && l.r0.max(l.r1) > 0. && distance_squared(l.a, l.b) > 1.0e-11
+    }
+    /// Union of exactly the deformed segment boxes used by `partners`.
+    fn body_bounds(p: &Downwood) -> shaping::Extents {
+        let mut bounds = shaping::Extents::default();
+        for (i, l) in p.shape.limbs.iter().enumerate().filter(|(_, l)| Self::solid_limb(l)) {
+            let f = p.motion.branches.frame(&p.pose, i as i32);
+            let (a, b, r) = (f.point(l.a), f.point(l.b), l.r0.max(l.r1));
+            bounds.add(vmin(a, b) - r);
+            bounds.add(vmax(a, b) + r);
+        }
+        bounds
+    }
     /// A swept bound for each moving segment rejects the distant forest.
     /// The narrow phase follows the actual deformed axes on every substep.
     /// `body` has been taken out of `wood`, which leaves an empty slot.
-    fn partners(trees: &[Tree], wood: &mut [Downwood], body: &Downwood, dt: f32) -> Vec<TimberNeighbor> {
+    fn partners(trees: &[Tree], wood: &mut [Downwood], body: &Downwood, dt: f32, boxes: &[shaping::Extents]) -> Vec<TimberNeighbor> {
         struct Segment { local: TimberAxis, world: TimberAxis, lo: V3, hi: V3, margin: f32 }
         let mut result = vec![];
         let mut bounds = shaping::Extents::default();
         let rod = |l: &TreeLimb, limb: usize| TimberAxis { a: l.a, b: l.b, start: l.r0, end: l.r1, limb: limb as i32 };
-        let solid = |l: &TreeLimb| l.role != TreeRole::Foliage && l.role != TreeRole::Root && l.r0.max(l.r1) > 0. && distance_squared(l.a, l.b) > 1.0e-11;
         let motion = &body.motion;
         let center = motion.center(&body.pose);
         let (speed, turn) = (length(motion.velocity), length(motion.omega));
-        let moving: Vec<Segment> = body.shape.limbs.iter().enumerate().filter(|(_, l)| solid(l)).map(|(i, l)| {
+        let moving: Vec<Segment> = body.shape.limbs.iter().enumerate().filter(|(_, l)| Self::solid_limb(l)).map(|(i, l)| {
             let local = rod(l, i);
             let world = local.world(&motion.branches.frame(&body.pose, i as i32));
             let speed = speed + turn * distance(world.a, center).max(distance(world.b, center));
@@ -681,7 +694,7 @@ impl Forest {
         let mut meet = |shape: &Mesh, frame: &dyn Fn(i32) -> Frame, trunks: bool, pose: Frame, resting: bool, index: i32| {
             let common = shape.tree_id != 0 && shape.tree_id == body.shape.tree_id;
             for (j, l) in shape.limbs.iter().enumerate() {
-                if !solid(l) || (trunks && l.role != TreeRole::Trunk) { continue; }
+                if !Self::solid_limb(l) || (trunks && l.role != TreeRole::Trunk) { continue; }
                 let axis = rod(l, j).world(&frame(j as i32));
                 let r = l.r0.max(l.r1);
                 let (lo, hi) = (vmin(axis.a, axis.b) - r, vmax(axis.a, axis.b) + r);
@@ -697,7 +710,10 @@ impl Forest {
                 }
             }
         };
-        for (i, o) in wood.iter().enumerate() { meet(&o.shape, &|j| o.motion.branches.frame(&o.pose, j), false, o.pose, o.resting, i as i32); }
+        for (i, o) in wood.iter().enumerate() {
+            if let Some(b) = boxes.get(i) && (b.lo.gt(bounds.hi).any() || b.hi.lt(bounds.lo).any()) { continue; }
+            meet(&o.shape, &|j| o.motion.branches.frame(&o.pose, j), false, o.pose, o.resting, i as i32);
+        }
         for tree in trees.iter().filter(|t| t.shape.tree_id != body.shape.tree_id) {
             let range = tree.radius + tree.height * 0.25 + 0.1;
             if tree.base.xz().gt(bounds.hi.xz() + range).any() || tree.base.xz().lt(bounds.lo.xz() - range).any() { continue; }
@@ -710,7 +726,7 @@ impl Forest {
     /// resting bodies which it touches from above.
     fn supported<W: ForestWorld + ?Sized>(w: &W, wood: &mut [Downwood], i: usize, on: &mut Vec<i32>) -> bool {
         let mut p = take(&mut wood[i]);
-        let peers = Self::partners(&w.forest().trees, wood, &p, 0.);
+        let peers = Self::partners(&w.forest().trees, wood, &p, 0., &[]);
         let fixed = p.motion.supported(w, &p.pose, &peers, wood, on);
         wood[i] = p;
         fixed
@@ -757,11 +773,16 @@ impl Forest {
             changed |= Self::wake_unsupported(w, wood, earth_moved);
         }
         if w.forest().active == 0 && !changed { return false; }
+        // Several falling crowns can shed hundreds of pieces. A peer impulse
+        // changes rates, not the current geometry. Only the body just stepped
+        // needs its box refreshed before the next body searches for contacts.
+        let mut boxes: Vec<_> = if w.forest().active >= 4 { wood.iter().map(Self::body_bounds).collect() } else { vec![] };
         let (mut freed, mut earth) = (vec![], false);
         for i in 0..wood.len() {
             if wood[i].resting { continue; }
             let mut p = take(&mut wood[i]);
-            changed |= Self::step_body(w, wood, &mut p, dt, &mut freed, &mut earth);
+            changed |= Self::step_body(w, wood, &mut p, dt, &mut freed, &mut earth, &boxes);
+            if let Some(b) = boxes.get_mut(i) { *b = Self::body_bounds(&p); }
             wood[i] = p;
         }
         for p in wood.iter_mut().filter(|p| p.resting && p.motion.disturbed) {
@@ -787,7 +808,12 @@ impl Forest {
             if !p.resting { held[i] = false; continue; }
             let solved = p.motion.quiet > 0.;
             if if solved { !p.prime() } else { !earth_moved } { continue; }
-            let gap = p.clearance(w, &p.pose, false);
+            let gap = if p.motion.fitted() {
+                // A single low corner proves support unless the soil changed.
+                // Then a deeper corner could indicate burial and must wake it.
+                let stop = if solved && earth_moved { -0.002 } else { 0.023 };
+                p.motion.clearance_until(w, &p.pose, stop)
+            } else { p.clearance(w, &p.pose, false) };
             held[i] = gap <= 0.023 && (!solved || !earth_moved || gap >= -0.002);
             if gap > 0.023 && solved {
                 on.clear();
@@ -807,10 +833,11 @@ impl Forest {
         woken
     }
     /// Move one body, which is not in `wood`, and carry out what its contacts did.
-    fn step_body<W: ForestWorld + ?Sized>(w: &mut W, wood: &mut [Downwood], p: &mut Downwood, dt: f32, freed: &mut Vec<Downwood>, earth: &mut bool) -> bool {
+    fn step_body<W: ForestWorld + ?Sized>(w: &mut W, wood: &mut [Downwood], p: &mut Downwood, dt: f32,
+                                        freed: &mut Vec<Downwood>, earth: &mut bool, boxes: &[shaping::Extents]) -> bool {
         if !p.motion.fitted() && !p.wake() { return false; }
         let trees = &w.forest().trees;
-        let neighbors = Self::partners(trees, wood, p, dt);
+        let neighbors = Self::partners(trees, wood, p, dt, boxes);
         let tree = trees.get(p.hinge as usize);
         let mut settled = false;
         if tree.is_some() && !p.bridge.ties.is_empty() {

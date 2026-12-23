@@ -74,6 +74,64 @@ fn pole(id: u64, origin: V3, half: f32, radius: f32, sides: i32, color: C) -> Do
     treeparts::rod(&mut body.shape, -1, TreeRole::Trunk, v3(-half, 0., 0.), v3(half, 0., 0.), radius, radius, sides, color);
     body
 }
+/// Two coincident faces press in opposite directions. The last face
+/// wins an exact tie, even within a run or across several grid cells.
+fn dense_contacts(w: &mut World) {
+    fn press(w: &mut World, half: f32, duplicates: usize, velocity: f32) -> Vec<GrassPose> {
+        w.meadow = Meadow::default();
+        w.forest.wood.clear();
+        for x in -10..=10 { for z in -10..=10 { shoot(w, x as f32 * 0.006, z as f32 * 0.006, 0.002); } }
+        for (id, count, speed) in [(1, duplicates, -velocity), (2, 1, velocity)] {
+            if count == 0 { continue; }
+            let mut p = pole(id, up(SITE, 0.126), half, 0.02, 8, 0x73542b);
+            p.resting = false;
+            p.motion.velocity = X * speed;
+            p.grams = 220;
+            p.shape.v.clear();
+            for _ in 0..count {
+                p.shape.quad(v3(-half, 0., -half), v3(-half, 0., half), v3(half, 0., half), v3(half, 0., -half), 0x73542b, TIMBER);
+            }
+            p.shape.limbs[0].count = p.shape.v.len() as u32;
+            w.forest.wood.push(p);
+        }
+        w.forest.rebuild(false);
+        live(w, 1. / 60.);
+        assert_eq!(w.meadow.flex.records.len(), w.meadow.stems.len());
+        (0..w.meadow.stems.len() as i32).map(|id| w.meadow.pose(id)).collect()
+    }
+    for half in [0.08, 0.3] {
+        let reference = press(w, half, 0, 1.);
+        assert_ne!(reference, press(w, half, 0, -1.));
+        // 71 duplicates and the winner fill six 24-face runs. Larger
+        // meshes also exercise parallel queries and their ordered merge.
+        assert_eq!(reference, press(w, half, 71, 1.));
+        assert_eq!(reference, press(w, half, 80, 1.));
+    }
+    w.forest.wood.clear();
+    w.forest.rebuild(false);
+}
+/// Moving trunks visit overlapping bins once and in planting-bin order,
+/// even when the bodies are spread across opposite sides of the field.
+fn distant_trunks(w: &mut World) {
+    w.meadow = Meadow::default();
+    let z = 0.4;
+    let right = shoot(w, 22., z, WIDE);
+    let middle = shoot(w, 11., z, WIDE);
+    let left = shoot(w, 0., z, WIDE);
+    for (id, x) in [(1, 22.), (2, 0.), (3, 0.1)] {
+        let mut body = pole(id, up(SITE + v2(x, z), 0.126), 0.33, 0.035, 8, 0x73542b);
+        body.resting = false;
+        body.grams = 260;
+        w.forest.wood.push(body);
+    }
+    w.forest.rebuild(false);
+    live(w, 1. / 60.);
+    assert!(bent(w, left) && !bent(w, middle) && bent(w, right));
+    let order: Vec<_> = w.meadow.flex.records.iter().map(|b| b.id).collect();
+    assert_eq!(order, [left, right]);
+    w.forest.wood.clear();
+    w.forest.rebuild(false);
+}
 /// The narrow ledge of this single spray and the main shaft have different
 /// stiffnesses. The space between them must remain entirely untouched.
 fn timber(w: &mut World) {
@@ -208,6 +266,8 @@ fn main() {
     for c in w.bed.cells.iter_mut() { c.base = 0.; }
     for r in w.bed.rims.iter_mut() { r.y = 0.; }
     footsteps(&mut w);
+    dense_contacts(&mut w);
+    distant_trunks(&mut w);
     timber(&mut w);
     sever(&mut w);
     walker(&mut w);

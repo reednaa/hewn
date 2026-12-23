@@ -201,8 +201,14 @@ pub mod kerf {
             /// solve needs the same cut polygon again once it knows the section
             /// centroid. Keep just its transverse coordinates.
             pub fn bond_face(&self, lower_id: i32, outline: Option<&mut Vec<V2>>) -> BondFace {
+                let base = unit_cell(self.grid, lower_id);
+                self.bond_face_of(&Footprint::new(base.z as i32), base, outline)
+            }
+            /// A whole transverse row shares one footprint. The section
+            /// solver already has both that polygon and the cell address.
+            pub(crate) fn bond_face_of(&self, foot: &Footprint, base: V3, outline: Option<&mut Vec<V2>>) -> BondFace {
                 let g = self.grid;
-                let ring = self.face(unit_cell(g, lower_id), 1, 1);
+                let ring = self.face_of(foot, base, 1, 1);
                 let ring = ring.points();
                 if ring.len() < 3 { return BondFace::default(); }
                 let (mut twice, mut moment, origin) = (0f32, V3::ZERO, ring[0]);

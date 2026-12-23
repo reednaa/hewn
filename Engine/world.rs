@@ -270,16 +270,33 @@ impl World {
             Survival::restore_world(self);
         }
         if structure || self.support_revision != self.bed.revision {
-            self.support_revision = self.bed.revision;
             self.sync_anchors();
-            self.support_mask.clear();
-            if !self.covered.is_empty() {
-                self.support_mask.extend(self.bed.supports.iter());
+            if self.covered.is_empty() {
+                self.support_mask.clear();
+            } else {
+                if self.bed.terrain.is_some() {
+                    let reset = structure || self.support_mask.is_empty();
+                    self.support_mask.resize(self.bed.supports.len(), V2::ZERO);
+                    self.bed.sync_supports(&mut self.support_mask, if reset { -1 } else { self.support_revision });
+                } else {
+                    self.support_mask.clear();
+                    self.support_mask.extend(self.bed.supports.iter());
+                }
                 for &i in &self.covered { self.support_mask[i as usize].y = 2.; }
             }
+            self.support_revision = self.bed.revision;
         }
     }
     pub fn anchor(&mut self, start: usize, p: V2) -> Res {
+        self.place_anchor(start, p)?;
+        let mut props = std::mem::take(&mut self.props);
+        Self::tint_stones(&mut props.v[start..], |p| self.ground(p.x, p.y));
+        self.props = props;
+        Ok(())
+    }
+    /// Assign supports in placement order. A field of stones can then be
+    /// coloured in parallel without changing the handle of any column.
+    pub(crate) fn place_anchor(&mut self, start: usize, p: V2) -> Res {
         let id = self.bed.at(p);
         if id < 0 || start == self.props.v.len() { return Ok(()); }
         if self.anchor_cells.len() >= 65535 { fail!("Too many anchored objects"); }
@@ -287,14 +304,18 @@ impl World {
         self.anchor_stone.push(self.props.v[start].attrs & 255 == STONE);
         let anchor = (self.anchor_cells.len() as u32) << 16;
         let dy = self.bed.sample(id, p) - self.height(p.x, p.y);
-        let mut props = std::mem::take(&mut self.props);
-        for v in &mut props.v[start..] {
+        for v in &mut self.props.v[start..] {
             v.attrs |= anchor;
             v.y += dy;
-            if v.attrs & 255 == STONE && v.y >= self.ground(v.x, v.z) { v.albedo = mix_color(v.albedo, 0xc25529, mineral::grade(v.pos())); }
         }
-        self.props = props;
         Ok(())
+    }
+    pub(crate) fn tint_stones(vertices: &mut [Vertex], ground: impl Fn(V2) -> f32) {
+        for v in vertices {
+            if v.attrs & 255 == STONE && v.attrs >> 16 != 0 && v.y >= ground(v.pos().xz()) {
+                v.albedo = mix_color(v.albedo, 0xc25529, mineral::grade(v.pos()));
+            }
+        }
     }
     /// A capsule rolling past rock sees the same anchored and scarred
     /// triangle skin as a blade. Clip to the body above the step height

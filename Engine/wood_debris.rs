@@ -87,9 +87,9 @@ fn rotate(f: &mut shaping::Frame, speed: V3, dt: f32) {
     f.y = cross(f.z, f.x);
 }
 fn append_poses(mesh: &mut Mesh, chips: &[WoodChip], ids: &[usize]) {
-    append_runs(mesh, ids.len(), |i| chips[ids[i]].shape.v.len(), |i, dst| {
+    append_runs(mesh, ids.len(), |i| chips[ids[i]].shape.v.len(), |i| {
         let c = &chips[ids[i]];
-        shaping::rigid_vertices(dst, &c.shape.v, &c.pose);
+        shaping::rigid_vertices(&c.shape.v, c.pose)
     });
 }
 
@@ -149,12 +149,15 @@ impl WoodDebris {
         let h = dt / steps as f32;
         // A flight pass reads a frozen terrain surface. Each job owns
         // distinct chip states. Merge landings strictly in input order.
-        const BLOCK: usize = 48;
+        // The last few splinters often carry the largest contact meshes.
+        // Shrink blocks as the cloud settles so one worker doesn't inherit
+        // the whole collision pass while other cores are idle.
+        let block = self.flying.len().div_ceil(32).clamp(8, 48);
         let (clock, still) = (world.wind_clock(), world.still());
         {
             let chips = Shared::new(&mut self.chips);
             let (flying, cache, corners) = (&self.flying, &self.cache, &self.corners);
-            let advance_block = |job: usize| for &id in &flying[job * BLOCK..flying.len().min((job + 1) * BLOCK)] {
+            let advance_block = |job: usize| for &id in &flying[job * block..flying.len().min((job + 1) * block)] {
                 // SAFETY: `synchronize` verified that `flying` is strictly ascending.
                 let chip = unsafe { chips.at(id) };
                 for _ in 0..steps {
@@ -162,7 +165,7 @@ impl WoodDebris {
                     advance(&still, clock, chip, &cache[id], cache[id].corners(corners), h);
                 }
             };
-            let jobs = flying.len().div_ceil(BLOCK);
+            let jobs = flying.len().div_ceil(block);
             if jobs >= 4 { work_ranges(jobs, advance_block); } else { (0..jobs).for_each(advance_block); }
         }
         let (count, chips, landed) = (self.flying.len(), &self.chips, &mut self.landed);
@@ -241,11 +244,17 @@ impl WoodDebris {
     }
     fn resettle<W: DebrisWorld + ?Sized>(&mut self, w: &W) {
         let mut changed = false;
-        let soil = w.soil().filter(|b| b.terrain.is_none());
+        let soil = w.soil();
         for (chip, g) in self.chips.iter_mut().zip(&self.cache).filter(|(c, _)| c.settled) {
             // Only changed terrain tiles can disturb settled chips.
             // Include neighbouring irregular cells along tile seams.
-            if let Some(b) = soil {
+            if let Some(b) = soil.filter(|b| b.terrain.is_some()) {
+                let p = chip.pose.point(g.center).xz();
+                // A rock's anchor can lie beyond the chip's footprint.
+                // Include any stone in these bins, even after it sank.
+                if b.revision > self.last_bed && !b.changed_near(p, g.radius, self.last_bed)
+                    && !near_stone(w, up(p, f32::MIN), g.radius + 0.001) { continue; }
+            } else if let Some(b) = soil {
                 let center = chip.pose.point(g.center);
                 let r = g.radius;
                 if center.x + r < Bed::X0 || center.x - r > Bed::X1 || center.z + r < Bed::Z0 || center.z - r > Bed::Z1 { continue; }

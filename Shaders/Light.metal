@@ -40,6 +40,7 @@ float3 scatteredLight(float3 dir,float z,uint2 pixel,constant U& u,depth2d<float
     return float3(1.,.795,.487)*l;
 }
 float edgeAt(float z,float2 uv,constant U& u,depth2d<float> depth){
+    if(z>=96.)return 0.;
     float2 texel=1./u.screen.xy;
     float farthest=z;
     for(float s=-1.;s<=1.;s+=2.){
