@@ -301,6 +301,8 @@ impl Forest {
             old = (spans.split_off(keep), standing.v.split_off(base), base);
         }
         let prefix = if roots { 0 } else { standing.v.len() as i32 };
+        // Bodies keep their order, so the next one is nearly always next.
+        let mut at = 0;
         self.active = self.wood[..first_body].iter().filter(|p|p.moving()).count() as i32;
         for (i, body) in self.wood.iter().enumerate().skip(first_body) {
             if body.moving() { self.active += 1; continue; }
@@ -308,7 +310,9 @@ impl Forest {
             body.submit(standing);
             let v = &standing.v[first..];
             let place = ForestSpan { first: first as i32, end: standing.v.len() as i32, tree: -1, body: i as i32, id: body.id, ..Default::default() };
-            let prior = old.0.iter().find(|s| s.id == body.id && same(&old.1[s.first as usize - old.2..s.end as usize - old.2], v));
+            let k = (at..old.0.len()).chain(0..at).find(|&k| old.0[k].id == body.id);
+            if let Some(k) = k { at = k + 1; }
+            let prior = k.map(|k| &old.0[k]).filter(|s| same(&old.1[s.first as usize - old.2..s.end as usize - old.2], v));
             spans.push(match prior {
                 Some(s) => ForestSpan { foliage: s.foliage, stamp: s.stamp, ..place },
                 None => ForestSpan { foliage: extent(v), stamp: revision, ..place },

@@ -12,14 +12,25 @@ vertex Hit grove(uint vid [[vertex_id]],uint k [[instance_id]],device const Vert
 }
 // Small things on the ground, while they fade out between two distances.
 // Each triangle takes its share from its first corner.
-vertex Hit scattered(uint vid [[vertex_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],
-                     device const float2* support [[buffer(2)]],constant float2& range [[buffer(4)]]){
-    Hit h=placed(vid,v[vid],u,support);
-    float share=1.-smoothstep(range.x,range.y,length(v[vid-vid%3].p-u.eye.xyz));
+Hit scatter(uint vid,Vertex a,Vertex first,constant U& u,device const float2* support,float2 range){
+    Hit h=placed(vid,a,u,support);
+    float share=1.-smoothstep(range.x,range.y,length(first.p-u.eye.xyz));
     if(share<=.004)h.position=float4(0,0,-1,1);
     else if(share<1.)h.attrs|=clamp(uint(round(share*127.)),1u,127u)<<24;
     return h;
 }
+#define SCATTERED uint vid [[vertex_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],\
+                  device const float2* support [[buffer(2)]],constant float2& range [[buffer(4)]]
+// As with solid and pierced, each pass leaves out the triangles of the other.
+vertex Hit scattered(SCATTERED){
+    if(cutout(v[vid])){Hit h={};h.position=float4(0,0,-1,1);return h;}
+    return scatter(vid,v[vid],v[vid-vid%3],u,support,range);
+}
+vertex Hit scatteredLeaves(SCATTERED){
+    if(!cutout(v[vid])){Hit h={};h.position=float4(0,0,-1,1);return h;}
+    return scatter(vid,v[vid],v[vid-vid%3],u,support,range);
+}
+#undef SCATTERED
 vertex float4 groveLight(uint vid [[vertex_id]],uint k [[instance_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],
                          device const Piece* pieces [[buffer(4)]]){
     return float4(lightPos(v[pieces[k].first+vid].p,u),1);

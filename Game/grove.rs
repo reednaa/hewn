@@ -76,7 +76,7 @@ fn whole(l: &TreeLimb) -> bool { l.faces == 0 && l.net_volume <= 0. && l.sides >
 
 /// A prism inside the limb, between points of its real surface. Those carry
 /// their bark, so the pattern does not move when the form changes.
-fn stem(t: &DistantTree, l: &TreeLimb, sides: usize, capped: bool, out: &mut Vec<Vertex>) {
+fn stem(t: &DistantTree, l: &TreeLimb, sides: usize, [foot, top]: [bool; 2], out: &mut Vec<Vertex>) {
     let own = skin(t, l);
     let mut rim: Vec<[Vertex; 2]> = Vec::with_capacity(sides);
     if whole(l) {
@@ -105,11 +105,9 @@ fn stem(t: &DistantTree, l: &TreeLimb, sides: usize, capped: bool, out: &mut Vec
         out.extend([a, b, c]);
         if l.r1 > 0. { out.extend([c, b, d]); }
     }
-    if !capped { return; }
     // Close an open end in the colour of the wood below the bark.
     let fresh = !whole(l);
-    for end in 0..if l.parent < 0 { 2 } else { 1 } {
-        let end = 1 - end;
+    for end in [(0, foot), (1, top)].into_iter().filter(|e| e.1).map(|e| e.0) {
         let n = face(rim[0][end].pos(), rim[1][end].pos(), rim[2][end].pos());
         let n = if dot(n, rim[0][1].pos() - rim[0][0].pos()) * (end as f32 - 0.5) < 0. { -n } else { n };
         for k in 1..rim.len() - 1 {
@@ -129,6 +127,9 @@ fn shoot(own: &[Vertex], scale: f32, out: &mut Vec<Vertex>) -> bool {
     use crate::leaf_geometry::botany::{surface, tissue};
     // The six corners of a grown plate, see `botany::leaf`.
     let Some(g) = own.len().checked_sub(12).map(|k| &own[k..]).filter(|g| g.iter().all(|v| v.normal >> 24 & 127 != 0)) else { return false };
+    // A torn leaf is made of other triangles. It has to keep its own.
+    let joined = [(3, 1), (5, 2), (6, 0), (7, 2), (9, 8), (10, 2)].iter().all(|&(a, b)| g[a].pos() == g[b].pos());
+    if !joined || own.len() > 18 || tissue(g[0].albedo).x != 0. || tissue(g[2].albedo).x != 1. { return false; }
     let (root, tip) = (g[0], g[2]);
     let run = tip.pos() - root.pos();
     let pin = root.pos() + run * 0.55;
@@ -180,7 +181,7 @@ pub fn reduce(t: &DistantTree) -> Reduced {
             if l.r0 < thin || (l.role == TreeRole::Root && rule.sides < 4) { continue; }
             if !whole(l) && l.count as usize <= 3 * rule.rough { wood.extend_from_slice(skin(t, l)); continue; }
             let sides = if l.role == TreeRole::Trunk { rule.sides } else { 3 };
-            stem(t, l, sides, !goes_on[i] && l.r1 > 0.012 && !carries[i], wood);
+            stem(t, l, sides, [l.parent < 0, !goes_on[i] && l.r1 > 0.012 && !carries[i]], wood);
         }
         for s in sprays.iter().flatten() {
             let n = s.shoots.len();
@@ -268,9 +269,6 @@ impl Grove {
     fn bounds(skin: &[Vertex]) -> Bounds {
         let mut b = Bounds::default();
         for v in skin { b.include(v.pos()); }
-        // A shoot can reach past the crown it stands for.
-        b.lo -= 0.3;
-        b.hi += 0.3;
         b
     }
     /// Reduce everything at once, for a new landscape.
@@ -313,6 +311,8 @@ impl Grove {
         } }
         let e = self.entries.get_mut(&key).expect("a known tree");
         e.runs = Some(runs);
+        // A larger shoot can reach past the crown it stands for.
+        for v in forms.parts.iter().flatten().flatten() { e.bounds.include(v.pos()); }
         e.waiting = false;
         Ok(())
     }
@@ -340,8 +340,10 @@ impl Grove {
         }
         for e in old.into_values() { self.retire(e.runs); }
     }
-    /// Collect finished forms and start the next, in the background.
-    pub fn advance<'a>(&mut self, device: &DeviceRef, trees: impl FnOnce() -> Vec<DistantTree<'a>>) -> Res {
+    /// Collect finished forms and start the next, in the background. True if
+    /// any tree has got its forms, so shadows drawn from it are out of date.
+    pub fn advance<'a>(&mut self, device: &DeviceRef, trees: impl FnOnce() -> Vec<DistantTree<'a>>) -> Res<bool> {
+        let mut changed = false;
         let pages = &mut self.pages;
         self.retired.retain(|(reader, r)| {
             let busy = reader.as_ref().is_some_and(|c| !done(c));
@@ -358,9 +360,9 @@ impl Grove {
             let job = self.jobs.swap_remove(i);
             // The tree may have been struck again since.
             let Some(e) = self.entries.get_mut(&job.key).filter(|e| e.stamp == job.stamp && e.runs.is_none()) else { continue };
-            match result { Some(r) => self.place(device, job.key, &r)?, None => e.waiting = true }
+            match result { Some(r) => { self.place(device, job.key, &r)?; changed = true; } None => e.waiting = true }
         }
-        if self.jobs.len() >= Self::JOBS || !self.entries.values().any(|e| e.waiting) { return Ok(()); }
+        if self.jobs.len() >= Self::JOBS || !self.entries.values().any(|e| e.waiting) { return Ok(changed); }
         for (t, key) in trees().iter().zip(&self.order) {
             let e = self.entries.get_mut(key).expect("a known tree");
             if !e.waiting { continue; }
@@ -370,7 +372,7 @@ impl Grove {
             self.jobs.push(Job { key: *key, stamp, result });
             if self.jobs.len() >= Self::JOBS { break; }
         }
-        Ok(())
+        Ok(changed)
     }
     /// Finish all outstanding forms. Only for captures, which must not depend
     /// on how busy the machine is.
@@ -470,6 +472,27 @@ mod checks {
             // The fallen bough has forms of its own.
             assert!(reduce(&view(&lost)).triangles(1) > 0);
         }
+    }
+    #[test]
+    fn a_felled_stem_is_closed_and_a_torn_leaf_stays_torn() {
+        let mut m = grown(Species::Pine, 1);
+        let cut = treeparts::cut_at(&m, 0, 0.5);
+        let mut top = Mesh::default();
+        assert!(treeparts::split(&mut m, cut, &mut top));
+        for form in reduce(&view(&top)).parts {
+            // Some triangle has to face down the stem at its lower end.
+            let low = spread(&form[0]).lo.y;
+            assert!(form[0].chunks_exact(3).any(|t| t.iter().all(|v| v.y < low + 0.12) && t[0].pos() != t[1].pos()
+                && face(t[0].pos(), t[1].pos(), t[2].pos()).y.abs() > 0.8));
+        }
+        let m = grown(Species::Pine, 1);
+        let l = m.limbs.iter().find(|l| l.role == TreeRole::Foliage).unwrap();
+        let mut leaf = skin(&view(&m), l).to_vec();
+        assert!(shoot(&leaf, 2., &mut Vec::new()));
+        let n = leaf.len();
+        let p = leaf[n - 2].pos() * 0.9;
+        leaf[n - 2].set_pos(p);
+        assert!(!shoot(&leaf, 2., &mut Vec::new()));
     }
     #[test]
     fn shares_of_two_forms_add_up() {

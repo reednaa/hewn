@@ -187,7 +187,7 @@ impl Trees {
         let make = |vertex, fragment| pipeline(device, shaders, vertex, Some(fragment), PipelineOptions { samples, ..LIT });
         Ok(Trees {
             solid: make("grove", "surface")?, veiled: make("grove", "veiledSurface")?, leaves: make("grove", "veiledLeaves")?,
-            scattered: make("scattered", "veiledSurface")?, scattered_leaves: make("scattered", "veiledLeaves")?,
+            scattered: make("scattered", "veiledSurface")?, scattered_leaves: make("scatteredLeaves", "veiledLeaves")?,
         })
     }
 }
@@ -755,7 +755,7 @@ impl Renderer {
         }
         self.fixed_dirty |= fixed;
         if self.waits { self.grove.settle(device, &w.forest.distant())?; }
-        self.grove.advance(device, || w.forest.distant())?;
+        self.fixed_dirty |= self.grove.advance(device, || w.forest.distant())?;
         self.fragments.append(device, &w.forest.debris.landed, w.forest.debris.generation, upload.submitted.as_ref())?;
         upload.meadow(device, &w.meadow, &self.stem_slot)?;
         upload.ground(device, w)?;
@@ -872,12 +872,22 @@ impl Renderer {
         order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let near = order.iter().filter(|t| t.2.full == 1.).map(|t| t.1).collect();
         let fading = order.iter().filter(|t| t.2.full < 0.).map(|t| (t.1, t.2.full)).collect();
+        let mut failed = false;
         let lists = self.grove.gather(order.iter().map(|t| (t.1, t.2))).into_iter().map(|p| {
             let (a, b) = (p.solid.len(), p.solid.len() + p.fading.len());
             let all = [p.solid, p.fading, p.leaves].concat();
             let part = |from: usize, to: usize| (from * size_of::<Piece>(), to - from);
-            Buffer::with(&self.device, &all).map(|buffer| (buffer, [part(0, a), part(a, b), part(b, all.len())]))
+            let buffer = Buffer::with(&self.device, &all);
+            failed |= buffer.is_none() && !all.is_empty();
+            buffer.map(|buffer| (buffer, [part(0, a), part(a, b), part(b, all.len())]))
         }).collect();
+        if failed {
+            // Without memory for the lists, full trees need none.
+            let near: Vec<usize> = order.iter().filter(|t| t.2 != Detail::NONE).map(|t| t.1).collect();
+            let mut full = near.clone();
+            full.sort_unstable();
+            return Stand { full, near, fading: vec![], lists: vec![] };
+        }
         Stand { full, near, fading, lists }
     }
     /// Leaves the pipeline of the pass bound again.

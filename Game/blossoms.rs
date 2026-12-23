@@ -82,7 +82,8 @@ impl Blossoms {
         self.points[h.first..h.end].iter().map(move |p| Vertex::new(f.point(p.p), f.direction(p.n), p.tint, PETAL))
     }
     pub fn draw(&self, out: &mut Mesh, h: &Head, f: &shaping::Frame) {
-        out.v.extend(self.vertices(h, *f));
+        // A cut flower no longer stands in the grass.
+        out.v.extend(self.vertices(h, *f).map(|v| Vertex { albedo: v.albedo & !Self::ROOTED, ..v }));
     }
     pub(crate) fn visible(m:&Meadow,mask:&[V2],i:usize)->bool {
         let id = m.flowers.first as usize + i;
