@@ -275,7 +275,7 @@ impl Field<'_> {
             self.audit.people += spent as f64;
             for (part, &joules) in pass.spent.iter().enumerate() {
                 if joules > 0. {
-                    let tissue = anatomy::sections()[part].at(pass.center[part] / joules);
+                    let tissue = pass.tissue[part];
                     self.wounds.push(Wound { patient: id, part: part as u32, tissue: tissue as u32, joules, cause: f.origin, fragment: f.id, speed, source: f.source });
                 }
             }
@@ -610,7 +610,7 @@ impl Ordnance {
             if impulse < 15. { continue; }
             let d = (p - blast.at) / max(r, 1e-5);
             let Some(body) = w.person_mut(id) else { continue };
-            let bounds = anatomy::sections()[part].bounds;
+            let bounds = body.plan().half[part];
             let area = 4. * bounds.x * max(bounds.y, bounds.z) * 0.7;
             let push = impulse * area;
             // Tissue behind the skin moves as one layer of about 60 kg/m2.

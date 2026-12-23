@@ -72,7 +72,10 @@ impl Walker {
         if w.actions.bow.drawing || w.housing.active { pace *= 0.62; }
         if let Some(timber) = w.survival.inv.hauled() {
             let load = timber.grams as f32 * 0.001;
-            pace = min(pace, 2.16 / (1. + 0.032 * load));
+            // Weak arms make the same timber heavier. Dead hands drop it.
+            let heave = if w.body.active { max(0.1, w.body.heave()) } else { 1. };
+            pace = min(pace, 2.16 / (1. + 0.032 * load / heave));
+            if w.body.handless() { Actions::set_down(w, *e); }
         }
         if w.body.active {
             if sprint && w.body.pace() < 0.72 { pace = min(pace, 2.46); }
@@ -89,6 +92,8 @@ impl Walker {
         }
         let wet = smooth(0.04, 1.12, depth);
         pace *= 1. - 0.54 * wet;
+        // A swimmer moves by both arms and legs.
+        if self.swimming && w.body.active { pace *= 0.4 + 0.6 * w.body.heave(); }
         if q > 0. && !self.airborne { pace /= 1. + w.tangle(e.p.xz()); }
         let v = e.right().xz() * axes.x + cross(Y, e.right()).xz() * axes.y;
         let drift = if wet > 0. { w.water.current(e.p.xz()) * wet } else { V2::ZERO };

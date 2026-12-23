@@ -13,6 +13,8 @@ pub struct Hands {
     pub shapes: [Option<ArtifactRef>; 5],
     pub assembled: Option<ArtifactRef>,
     pub station: bool,
+    /// The work list was opened away from a bench.
+    pub ground: bool,
     pub reading: bool,
     pub leaf: usize,
 }
@@ -54,6 +56,11 @@ impl Interface {
     pub fn at_bench(&mut self, w: &mut World) {
         self.inventory(w);
         self.hands.station = true;
+    }
+    /// The same work, wherever the player stands.
+    pub fn at_work(&mut self, w: &mut World, e: Eye) {
+        self.at_bench(w);
+        self.hands.ground = !crate::joinery::nearby(w, e);
     }
     pub fn shapes(&mut self, a: &ArtifactRef, b: &ArtifactRef) {
         self.hands = Hands { stones: [a.id, b.id], shapes: Form::HEADS.map(|form| handcraft::preview(a, form)), ..Default::default() };
@@ -102,7 +109,8 @@ impl Interface {
             let inputs = [a.clone(), b.clone()];
             self.finish_handwork(w, &inputs, workshop::twist(&inputs));
         } else if a.item == Item::Stone && b.item == Item::Stone {
-            let prefer_a = a.passes > 0 || (b.passes == 0 && a.form == Form::Raw && a.grams > b.grams);
+            let (hot, cold) = (handcraft::iron(a) && a.matter.temperature >= handcraft::FORGE, handcraft::iron(b) && b.matter.temperature >= handcraft::FORGE);
+            let prefer_a = if hot != cold { hot } else { a.passes > 0 || (b.passes == 0 && a.form == Form::Raw && a.grams > b.grams) };
             if prefer_a {
                 self.shapes(a, b);
             } else {
@@ -211,7 +219,7 @@ impl Interface {
             return false;
         }
         if self.hands.station {
-            if crate::joinery::BIND_BOOK.contains(p) {
+            if !self.hands.ground && crate::joinery::BIND_BOOK.contains(p) {
                 crate::logbook::bind_book(w);
                 self.sync(w);
             } else if let Some(i) = (0..8).find(|&i| station_button(i).contains(p)) {
@@ -329,7 +337,8 @@ impl Ink {
             let selected =
                 (0..5).find(|&i| shape_button(i).contains(ui.pointer)).or_else(|| h.shapes.iter().position(Option::is_some)).unwrap_or(0);
             let source = ui.find(w, h.stones[0], false);
-            self.cap(489., 164., "CARVE A HEAD", GOLD);
+            let metal = source.as_ref().is_some_and(|a| handcraft::iron(a));
+            self.cap(489., 164., if metal { "FORGE A HEAD" } else { "CARVE A HEAD" }, GOLD);
             self.label_in(1150., 164., "Choose a shape to begin", 16., MUTED, Body, 1.);
             let blank = rect(500., 188., 282., 157.);
             self.preview_at(blank, source.as_ref(), 0.06, ui.rotation, 1.);
@@ -340,7 +349,10 @@ impl Ink {
             }
             self.preview_at(rect(854., 188., 282., 157.), output, 0.06, ui.rotation, 1.);
             let summary = match (source, output) {
+                (Some(src), Some(a)) if metal => format!("{} g of iron     /     {}", a.grams,
+                    if src.matter.temperature >= handcraft::FORGE { "Hot enough to hammer" } else { "Heat it in a bloomery first" }),
                 (Some(src), Some(a)) => format!("{} g stone     /     {} g head     /     {} g flakes", src.grams, a.grams, src.grams - a.grams),
+                _ if metal => "This shape needs more iron".into(),
                 _ => "This shape needs a different stone".into(),
             };
             self.label_in(821., 379., &summary, 17., MINT, Body, 0.5);
@@ -410,6 +422,7 @@ impl Ink {
             _ if a.form == Form::Book => ("Read", "J opens the logbook. Keep it dry and away from the fire."),
             _ if a.parts.len() > 1 && Interface::can_unlash(a.item) => ("Unlash", "Drag to the quick bar to keep this piece handy."),
             Item::Stone if handcraft::head(&a) => ("Bind", "Drop onto wood, then add cord to bind the head."),
+            Item::Stone if handcraft::iron(&a) => ("Forge", "Heat it in a bloomery, then drop a hammer stone onto it."),
             Item::Stone => ("Carve", "Drag two stones together to choose a shape."),
             Item::Fibre => ("Twist", "Twist two fibres into one length of cord."),
             Item::Stick | Item::Log if a.length >= 1.1 && a.form == Form::Raw => ("Bench", "N builds a bench from thick wood and two cords."),

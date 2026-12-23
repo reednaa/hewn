@@ -189,6 +189,7 @@ impl Actions {
     }
     pub fn build(w: &mut World, e: Eye, remove: bool) -> bool {
         if !w.housing.active { return false; }
+        if w.body.handless() { return Self::refuse(w, "Neither hand can hold anything"); }
         let bench = !remove && w.housing.free_build && w.housing.candidate.member.as_ref().is_some_and(|a|a.form==Form::Bench);
         let ok = if remove { Housing::remove(w, e) } else { Housing::place(w, e) };
         w.actions.flash(w.housing.feedback.clone());
@@ -234,6 +235,7 @@ impl Actions {
         if held { id } else { -1 }
     }
     pub fn harvest(w: &mut World, id: i32, e: Eye) -> bool {
+        if w.body.handless() { return Self::refuse(w, "Neither hand can hold anything"); }
         let s = &mut w.survival;
         if !s.active(id) { return false; }
         let k = id as usize;
@@ -257,6 +259,7 @@ impl Actions {
         if w.actions.swing > 0. || w.actions.bow.drawing || Self::tool_engaged(w) || w.survival.inv.hauled().is_some() {
             return Self::refuse(w, "Free your hands first");
         }
+        if w.body.active && w.body.grip(1) < 0.1 { return Self::refuse(w, "Right arm cannot throw"); }
         let Some(thrown) = Thrown::launch(w, e, chosen) else { return Self::refuse(w, "Leave room for the whole object") };
         w.actions.airborne.moving.push(thrown);
         if w.actions.held == chosen.item { Self::equip(w, Item::Count); }
@@ -298,10 +301,14 @@ impl Actions {
             if w.bed.hit(e.p, e.forward(), 2.65).is_some_and(|p| w.housing.trace(e.p, p).is_some()) {
                 return Self::refuse(w, "Clear the floor before digging");
             }
+            let heave = if w.body.active { w.body.heave() } else { 1. };
+            if heave < 0.1 { return Self::refuse(w, "Arms too weak to dig"); }
             if !w.tool.start(&w.bed, e) {
                 let full = w.tool.load.volume() != 0;
                 return Self::refuse(w, if full { "Tip out the load first" } else { "Aim down at clear ground in the meadow" });
             }
+            // Weak arms cut a shallower slice.
+            w.tool.resistance = saturate(w.tool.resistance + 1. - heave);
             w.actions.sound(Cue::Gravel);
             return true;
         }
@@ -335,6 +342,7 @@ impl Actions {
     /// can still be present and worn, so this is a disjoint range of atoms,
     /// never ownership of the source record itself.
     pub fn recover_chip(w: &mut World, eye: Eye, quiet: bool) -> bool {
+        if w.body.handless() { return !quiet && Self::refuse(w, "Neither hand can hold anything"); }
         let mut pick = w.forest.debris.aimed_slab(eye, Survival::REACH, |p| Self::visible(w, eye, p));
         let mut best = 0.083;
         let fallback = if pick.is_some() { &[][..] } else { w.forest.debris.chips.as_slice() };
@@ -369,6 +377,15 @@ impl Actions {
             if a.source_sites.len() != a.source_cells.len() { return false; }
             a.shape = c.shape.clone();
         }
+        // Hold it by its length, broad side up, however it broke away.
+        if a.passes == 0 && a.form == Form::Raw {
+            let turn = shaping::lengthwise(&a.shape);
+            let shape = std::mem::take(&mut a.shape);
+            shaping::rigid(&mut a.shape, &shape, &turn);
+            for b in &mut a.fracture.bonds { b.point = turn.point(b.point); b.normal = turn.direction(b.normal); }
+            for p in &mut a.source_sites { *p = turn.point(*p); }
+            a.cell_origin = turn.point(a.cell_origin);
+        }
         let extent = shaping::bounds(&a.shape);
         if a.cell_seed != 0 { a.cell_origin += extent.mid(); }
         a.fracture.remap(extent.mid());
@@ -377,7 +394,10 @@ impl Actions {
         let size = extent.size();
         (a.length, a.diameter) = (size.y, max(size.x, size.z));
         let note = format!("{}   {} mg", specimen_name(&a), a.milligrams());
-        if !w.survival.inv.put(Arc::new(a)) { return Self::refuse(w, "Make room for the chip"); }
+        let grams = a.grams;
+        if !w.survival.inv.put(Arc::new(a)) {
+            return Self::refuse(w, &if grams < 1000 { "Make room for the chip".into() } else { format!("Set something down to lift {:.1} kg of stone", grams as f32 * 0.001) });
+        }
         w.survival.inv.prefer(id);
         w.forest.debris.chips.remove(pick);
         w.forest.debris.rebuild();
@@ -393,6 +413,7 @@ impl Actions {
     }
     pub fn interact(w: &mut World, e: Eye) -> bool {
         if w.housing.active { return false; }
+        if w.body.handless() { return Self::refuse(w, "Neither hand can hold anything"); }
         let empty = !valid_item(w.actions.held);
         if empty && Self::recover_chip(w, e, true) { return true; }
         let shaft = Self::embedded(w, e);
@@ -801,10 +822,18 @@ impl Actions {
     /// Everything the player holds, throws or wears, appended to `w.moving`.
     pub fn draw(w: &mut World, eye: Eye) {
         let mut mesh = std::mem::take(&mut w.moving);
-        Self::draw_into(w, eye, &mut mesh);
+        w.body.suit(w.build_of(w.party.active));
+        w.body.hold = Self::draw_into(w, eye, &mut mesh);
+        if w.body.active { w.body.draw_care(&mut mesh); }
+        else {
+            for (i, hold) in w.body.hold.iter().enumerate() {
+                if let Some(h) = hold { gear::grasp(&mut mesh, w.body.build, eye, h, i == 0); }
+            }
+        }
         w.moving = mesh;
     }
-    fn draw_into(w: &World, eye: Eye, mesh: &mut Mesh) {
+    /// Draw what is held and in flight. Returns how each hand holds its tool.
+    fn draw_into(w: &World, eye: Eye, mesh: &mut Mesh) -> [Option<crate::skin::Hold>; 2] {
         let (own, inv, time) = (&w.actions, &w.survival.inv, w.meadow.clock);
         let (striking, drawing) = (own.striking(), own.drawing_tool());
         if w.party.active==0 {
@@ -814,27 +843,34 @@ impl Actions {
         }
         if w.arm.active && !striking { gear::forearm(mesh, &w.arm); }
         if let Some(s) = &w.sitter { s.draw(mesh); }
-        if w.body.active { anatomy::Figure::new(mesh, &w.body).moving(); w.body.draw_care(mesh); }
+        if w.body.active { anatomy::Figure::new(mesh, &w.body).moving(); }
         if w.party.active==0 {own.airborne.draw(mesh);}
         own.haul.draw(mesh, inv);
         if w.carving.active() {
-            w.carving.draw(mesh, inv, w.carving.view(eye), w.body.inspect);
-            return;
+            return w.carving.draw(mesh, inv, w.carving.view(eye));
         }
-        let Some(tool) = inv.find(own.held) else { return };
+        let Some(tool) = inv.find(own.held) else { return [None; 2] };
         if drawing && (!w.body.inspect || own.bow.drawing) && (!w.body.active || w.body.grip(0) > 0.01) {
             let arrow = if own.bow.recoil < 0.42 { Archery::projectile(inv) } else { None };
-            gear::bow(mesh, eye, &tool, own.bow.draw, own.bow.recoil, time, arrow.as_ref(), w.arm.active || w.body.active, !w.body.active);
+            gear::bow(mesh, w.body.build, eye, &tool, own.bow.draw, own.bow.recoil, time, arrow.as_ref(), w.arm.active || w.body.active, !w.body.active);
+        }
+        if striking && w.body.active && w.body.physics.falling {
+            // The tool goes down in the hand that held it.
+            let mut f = crate::skin::Skin::dropped(&w.body, 1);
+            let at = f.origin;
+            f.origin -= f.direction(own.edge.grip);
+            shaping::rigid(mesh, &tool.shape, &f);
+            return [None, Some(crate::skin::Hold { at, along: f.y, palm: f.x, back: f.z })];
         }
         if striking && !w.body.inspect {
             if let Some(p) = w.limbing.as_ref().and_then(|job| job.pose(eye, &own.edge)) {
                 shaping::rigid(mesh, &tool.shape, &p.frame);
-                gear::grasp(mesh, eye, p.hand, p.frame.y, false);
-                return;
+                return [None, Some(gear::hold(eye, p.hand, p.frame.y, false))];
             }
             let display = if own.hit { Self::interpolate(own.impact_eye, eye, smooth(0.54, 0.84, own.swing / Self::PERIOD)) } else { eye };
             let phase = own.display_phase();
-            gear::stone_tool(mesh, display, &tool, &own.edge, phase, time, Self::retract(w, display, phase, time));
+            return [None, Some(gear::stone_tool(mesh, display, &tool, &own.edge, phase, time, Self::retract(w, display, phase, time)))];
         }
+        [None; 2]
     }
 }

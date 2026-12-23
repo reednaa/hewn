@@ -452,7 +452,11 @@ impl Interface {
             }
             if p.y < 128. || L::THROW_BUTTON.contains(p) { return; }
         }
-        if !held.right && L::WORK_TAB.contains(p) { self.new_work(w, Some(obj)); return; }
+        if !held.right && L::WORK_TAB.contains(p) {
+            if self.survival && !crate::joinery::nearby(w, eye) { w.actions.flash("Use a crafting bench for designs"); }
+            else { self.new_work(w, Some(obj)); }
+            return;
+        }
         let right = self.storing() && p.x > 800.;
         if !self.bench.open {
             let at = self.pack_at(w, p, right);
@@ -498,7 +502,7 @@ impl Interface {
         if self.projects {
             if p.x > 478. {
                 let complete = if self.wagon { w.industry.cart.complete() } else { w.industry.hearth.complete() };
-                let op = if !complete { 0 } else if !self.wagon && obj.item == Item::Stick { 1 } else { 2 };
+                let op = if !complete { 0 } else if !self.wagon && crate::handcraft::wood(&obj) { 1 } else { 2 };
                 let message = Industry::act(w, eye, self.wagon, op, Some(obj));
                 w.actions.flash(message); self.sync(w);
             }
@@ -685,8 +689,8 @@ impl Interface {
         }
         if L::KIT_TAB.contains(p) { self.basket = -1; self.inventory(w); return NONE; }
         if self.survival && !self.storing() && !crate::joinery::nearby(w, e) &&
-            (L::STORAGE_TAB.contains(p) || L::BOOK_TAB.contains(p) || L::WORK_TAB.contains(p) || L::NEW_BUTTON.contains(p)) {
-            w.actions.flash("Use a crafting bench for projects and designs");
+            (L::BOOK_TAB.contains(p) || L::WORK_TAB.contains(p) || L::NEW_BUTTON.contains(p)) {
+            w.actions.flash("Use a crafting bench for designs");
             return NONE;
         }
         if L::STORAGE_TAB.contains(p) { self.inventory(w); self.projects = self.basket < 0; return NONE; }
@@ -758,6 +762,7 @@ impl Interface {
                 let message = Industry::act(w, e, wagon, i, obj);
                 w.actions.flash(message); self.sync(w);
                 if !wagon && i == 4 && w.industry.hearth.charge.is_empty() && let Some(a) = w.survival.inv.find(Item::Stone) {
+                    self.projects = false;
                     self.select(w, a.id, false, false);
                 }
             }

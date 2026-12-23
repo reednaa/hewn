@@ -294,6 +294,8 @@ impl Archery {
             let lift = if body.inspect { body.reach } else { 1. };
             body.place(eye, hold.frame.origin, hold.nock + eye.right() * 0.030, lift);
         } else { body.place(eye, V3::ZERO, V3::ZERO, 0.); }
+        // A tool moves the arm that holds it, so hits must find it there.
+        body.build.skin().raise(&mut body);
         body.physics.step(w, &mut body.pose, dt, limp);
         body.follow(dt);
         if !body.fluid.drops.is_empty() {

@@ -46,6 +46,13 @@ fn main() {
         let (mut w, eye, time) = restore(&old);
         assert_eq!(w.revision, archive::vintage(&old).unwrap().1);
         let cut = w.forest.trees.iter().filter(|t| t.cut.changed).count();
+        if w.body.active {
+            // Wounds from the rounded body lie in real tissue now.
+            let b = &w.body;
+            println!("{:?}: {} wounds in {}, status {}", path.file_name().unwrap(), b.wounds.len(),
+                b.cuts.keys().map(|&k| b.plan().name(k)).filter(|n| !["skin", "fat"].contains(n)).take(5).collect::<Vec<_>>().join(", "), b.status());
+            assert!(b.wounds.keys().all(|&id| b.plan().at((id >> 24) as usize, hewn::world::anatomy::Human::site(id)) != 0));
+        }
         let bytes = archive::capture(&mut w, eye, time).unwrap();
         let (mut copy, e, t) = restore(&bytes);
         assert!(archive::capture(&mut copy, e, t).unwrap() == bytes, "{path:?} changed when saved again");

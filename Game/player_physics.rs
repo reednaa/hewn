@@ -81,7 +81,7 @@ impl PlayerPhysics {
     pub const PARENT: [i32; PARTS] = [1, 2, 3, 4, -1, 2, 2, 5, 6, 7, 8, 4, 4, 11, 12, 13, 14];
     pub fn fit(&mut self) {
         if !self.segments.is_empty() { return; }
-        self.segments = sections().iter().zip(GRAMS).map(|(section, grams)| {
+        self.segments = rounded().iter().zip(GRAMS).map(|(section, grams)| {
             let mut s = Segment::default();
             assert!(s.motion.fit(&envelope(section), grams), "Cannot fit player section");
             s

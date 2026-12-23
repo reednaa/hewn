@@ -11,7 +11,7 @@ pub fn circulation() -> &'static BloodGrid {
     static LAYOUT: LazyLock<BloodGrid> = LazyLock::new(|| {
         let mut make = BloodGridBuilder::new(0.011);
         let pitch = make.grid.pitch;
-        for (part, s) in sections().iter().enumerate() {
+        for (part, s) in rounded().iter().enumerate() {
             let k = part as i32;
             let inside = |p: V3| ![AIR, SKIN, BONE, SPINAL].contains(&s.at(p));
             for t in s.paths.iter().filter(|t| t.kind == VESSEL) {
@@ -58,13 +58,4 @@ pub fn circulation() -> &'static BloodGrid {
     &LAYOUT
 }
 
-/// Outward normal to the moving elliptical envelope, including end caps.
-pub fn skin_normal(part: Part, p: V3) -> V3 {
-    let s = &sections()[part];
-    if (p.y - s.front().y).abs() < 0.003 { return -Y; }
-    if (p.y - s.back().y).abs() < 0.003 { return Y; }
-    let r = s.slice(p.y);
-    let normal = v3(p.x / sq(r.x), 0., (p.z - r.back) / sq(r.z));
-    if length_squared(normal) > 1.0e-7 { unit(normal) } else { -Z }
-}
 }

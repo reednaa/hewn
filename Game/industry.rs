@@ -42,6 +42,16 @@ impl ProjectSite {
     }
 }
 
+/// A hot head goes on cooling after it is bound to a handle.
+fn warm(a: &Artifact) -> bool { a.matter.temperature > 20. || a.parts.iter().any(|p| warm(p)) }
+fn cooled(a: &ArtifactRef, degrees: f32) -> ArtifactRef {
+    if !warm(a) { return a.clone(); }
+    let mut cold = (**a).clone();
+    cold.matter.temperature = max(20., a.matter.temperature - degrees);
+    for p in &mut cold.parts { *p = cooled(p, degrees); }
+    Arc::new(cold)
+}
+
 #[derive(Clone)]
 pub struct Bloomery {
     pub site: ProjectSite,
@@ -74,15 +84,18 @@ impl Bloomery {
         if self.charge.len() >= 128 || self.reheating() || hauled { return false; }
         if obj.matter.iron != 0 {
             if !self.charge.is_empty() { return false; }
-        } else if obj.matter.ore == 0 || stock_milligrams(&self.charge) + obj.milligrams() > 3000000 { return false; }
+        } else if obj.matter.ore == 0 || stock_milligrams(&self.charge) + obj.milligrams() > 8000000 { return false; }
         let Some(input) = bag.take_id(obj.id) else { return false };
+        // Fresh ore has had none of the heat which the rest has taken up.
+        let before = stock_milligrams(&self.charge) as f32;
+        self.soak *= before / (before + input.milligrams() as f32);
         self.charge.push(input);
         true
     }
     pub fn char_wood(&mut self, bag: &mut Inventory, obj: Option<ArtifactRef>) -> bool {
         let hauled = same(&obj, &bag.hauled());
         let Some(obj) = obj else { return false };
-        if obj.item != Item::Stick || obj.grams < 4 || hauled || self.fuel > 5000000 { return false; }
+        if !crate::handcraft::wood(&obj) || obj.grams < 4 || hauled || self.fuel > 5000000 { return false; }
         let Some(wood) = bag.take_id(obj.id) else { return false };
         let carbon = wood.milligrams() / 4;
         self.fuel += carbon;
@@ -279,14 +292,10 @@ impl Industry {
             if w.industry.cooling >= 1. {
                 let seconds = w.industry.cooling as i32;
                 w.industry.cooling -= seconds as f32;
-                let cool = |a: &ArtifactRef| {
-                    let mut cold = (**a).clone();
-                    cold.matter.temperature = max(20., a.matter.temperature - (seconds * 8) as f32);
-                    Arc::new(cold)
-                };
-                let warm: Stock = w.survival.inv.stock().iter().filter(|a| a.matter.temperature > 20.).cloned().collect();
-                for a in warm { let cold = cool(&a); w.survival.inv.update_tool(&a, &cold); }
-                let stored = |stock: &mut Stock| for a in stock { if a.matter.temperature > 20. { *a = cool(a); } };
+                let cool = |a: &ArtifactRef| cooled(a, (seconds * 8) as f32);
+                let hot: Stock = w.survival.inv.stock().iter().filter(|a| warm(a)).cloned().collect();
+                for a in hot { let cold = cool(&a); w.survival.inv.update_tool(&a, &cold); }
+                let stored = |stock: &mut Stock| for a in stock { if warm(a) { *a = cool(a); } };
                 for p in &mut w.party.players {if p.present(){stored(&mut p.inv.carried);}}
                 stored(&mut w.industry.cart.cargo);
                 for basket in &mut w.storage.baskets { stored(&mut basket.contents); }
@@ -347,10 +356,10 @@ impl Industry {
         }
         if !wagon && hearth.complete() {
             match action {
-                1 => return either(hearth.char_wood(inv, obj), "Stick charred for fuel", "Select a stick to char"),
+                1 => return either(hearth.char_wood(inv, obj), "Wood charred for fuel", "Select wood to char"),
                 2 => return either(hearth.feed(inv, obj), "Loaded", "Select ore or one iron piece"),
                 3 => return either(if w.party.hosting && hearth.fuel>0 {hearth.air=1.;hearth.lit=true;true} else {hearth.pump()}, "Bellows pumped", "Char a stick first"),
-                4 => return either(hearth.tap(inv), "Iron ready to hammer", "Check the heat and pack space"),
+                4 => return either(hearth.tap(inv), "Iron ready   ·   Drop a hammer stone onto it to forge a head", "Check the heat and pack space"),
                 6 => {
                     hearth.lit = false;
                     hearth.air = 0.;

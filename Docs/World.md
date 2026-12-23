@@ -1,10 +1,29 @@
 # A larger procedural world
 
-The current survival world is a **240 m × 240 m generated valley**. [Play it](../README.md),
+A new survival world is **one watershed, a kilometre across**, with rivers, lakes and ten
+biomes. [Play it](../README.md),
 [compare twenty starts](Images/Valley/Starts.png) or [inspect the tests](../Trials/Landscape/README.md).
 The three earlier landscapes remain accessible in Game.
 
 ![A generated river valley seen from the starting bank](Images/Valley/River.png)
+
+## Biomes
+
+| Biome | Where |
+| --- | --- |
+| Oak and hazel wood | Deep loam on low slopes |
+| Birch wood | Thin or disturbed soil |
+| Pine forest | Dry sand and ridges |
+| Fir slope | High or shaded ground |
+| Willow carr | Wet banks |
+| Reed marsh | Lake edges and slow water |
+| Flood meadow | Flat ground by the river |
+| Heath | Poor, exposed ground |
+| Crag and scree | Steep or high ground |
+| Shore | Coast |
+
+Each biome splits into stands with one leading species and one age. Nature takes back
+footprints, chips and unprotected holes. A hole lasts if boards, stones or a roof protect it.
 
 ## The first playable region
 
@@ -29,7 +48,7 @@ The [architecture](../ARCHITECTURE.md) describes the resolution and limits.
 **If I can see a tree on the skyline, I want to walk to it, cut a branch from
 it and recognise the gap on my way home.**
 
-The next scale to explore is **one watershed, roughly a kilometre across**. Stand in the
+That is what one watershed should allow. Stand in the
 [cove](../Output/Field/Meadow.png), follow the [river](../Output/Field/Amber.png)
 to its source at the [tarn](../Output/Field/Dusk.png), then come back over the
 ridge. Use the three studies for their qualities of light, enclosure and
@@ -125,12 +144,12 @@ Leave the buildings, roads and industry to the people who settle here.
 
 ## How the world stays affordable
 
-The [generated bed](../Game/bed.rs) addresses 14,745,600 soil columns.
-A square kilometre at the same density would require **256 million columns**.
+A square kilometre holds **256 million soil columns**. The [generated bed](../Game/bed.rs)
+only creates the ones that somebody touches.
 The generator samples untouched sites directly. [Draw pages](../Game/valley_draw.rs)
 can come and go while the objects in the valley keep their identities.
-The present simulation keeps activated soil, vegetation, objects and the
-water field resident. The table describes how to take the next step.
+Land grows in [plots](../Game/plots.rs) around the people in it, and untouched plants
+far from everybody give up their wood again. Activated soil and objects stay resident.
 
 | Scope | Keep available | When it changes |
 | --- | --- | --- |

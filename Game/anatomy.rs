@@ -1,4 +1,7 @@
 pub use crate::forearm::*;
+/// Names, materials and the old rounded shape of a body. `body_plan` holds the
+/// real one. The rounded shape still lays out the packets of blood, gives the
+/// ragdoll its bulk, and reads wounds from saves older than version 26.
 pub mod anatomy {
 use std::sync::LazyLock;
 use super::*;
@@ -9,7 +12,7 @@ macro_rules! indices { ($($n:ident)*) => { indices!(@ 0usize; $($n)*); }; (@ $i:
 indices!(HEAD NECK CHEST BELLY HIPS L_ARM R_ARM L_FORE R_FORE L_HAND R_HAND L_THIGH R_THIGH L_CALF R_CALF L_FOOT R_FOOT PARTS);
 pub type Tissue = usize;
 indices!(AIR SKIN FAT MUSCLE TENDON VESSEL BONE NERVE SPINAL BRAIN LEFT_EYE RIGHT_EYE THROAT HEART LEFT_LUNG RIGHT_LUNG LIVER STOMACH
-    SPLEEN LEFT_KIDNEY RIGHT_KIDNEY BOWEL BLADDER VEIN TISSUES);
+    SPLEEN LEFT_KIDNEY RIGHT_KIDNEY BOWEL BLADDER VEIN WOMB TISSUES);
 pub const NAMES: [&str; PARTS] = ["Head", "Neck", "Chest", "Abdomen", "Pelvis", "Left arm", "Right arm",
     "Left forearm", "Right forearm", "Left hand", "Right hand", "Left thigh", "Right thigh",
     "Left shin", "Right shin", "Left foot", "Right foot"];
@@ -24,7 +27,8 @@ pub const MATERIALS: [Material; TISSUES] = {
     m("Right eye", 0x71dad9, 0.032), m("Airway", 0x96caba, 0.089), m("Heart", 0xdf3039, 0.105),
     m("Left lung", 0xdc7777, 0.043), m("Right lung", 0xe38b80, 0.043), m("Liver", 0x8f3830, 0.075),
     m("Stomach", 0xf3ac83, 0.048), m("Spleen", 0x924561, 0.065), m("Left kidney", 0xc8434c, 0.074),
-    m("Right kidney", 0xc8434c, 0.074), m("Intestine", 0xd48664, 0.053), m("Bladder", 0xdbac68, 0.052), m("Vein", 0x684bc9, 0.041)]
+    m("Right kidney", 0xc8434c, 0.074), m("Intestine", 0xd48664, 0.053), m("Bladder", 0xdbac68, 0.052), m("Vein", 0x684bc9, 0.041),
+    m("Womb", 0xc9697c, 0.070)]
 };
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Ring { pub y: f32, pub x: f32, pub z: f32, pub back: f32 }
@@ -81,7 +85,7 @@ impl Section {
     }
 }
 fn rings(rows: &[[f32; 4]]) -> Vec<Ring> { rows.iter().map(|&[y, x, z, back]| Ring { y, x, z, back }).collect() }
-pub fn sections() -> &'static [Section; PARTS] {
+pub fn rounded() -> &'static [Section; PARTS] {
     static DATA: LazyLock<[Section; PARTS]> = LazyLock::new(build);
     &DATA
 }

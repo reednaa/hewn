@@ -147,6 +147,7 @@ impl World {
     }
     /// Swap only personal state. Launched objects, impacts, house geometry,
     /// project stock, and the soil already in flight stay in the world.
+    pub fn build_of(&self, id: u64) -> crate::skin::Build { if id == HOST { self.chosen } else { self.chosen.of_guest(id) } }
     pub(crate) fn switch_actor(&mut self, i: usize) {
         let p = &mut self.party.players[i];
         swap(&mut self.party.active, &mut p.id);
@@ -330,7 +331,8 @@ impl World {
                 continue;
             }
             self.switch_actor(i);
-            let e = self.body.view;
+            // Sitting down to carve lowers the view, and drawing does that itself.
+            let e = if self.carving.active() { self.party.players[i].eye } else { self.body.view };
             let flags = (self.body.inspect, self.body.inside);
             self.body.inspect = false;
             self.body.inside = false;

@@ -503,9 +503,12 @@ impl Renderer {
             composite: None, spatial: None, temporal: None, ms_terrain_depth: None, ms_sky: None, ms_surface: None, ms_pierced: None,
             ms_ground: None, ms_marker: None, ms_meadow: None, ms_grove: None,
         };
+        crate::skin::ready()?;
+        crate::body_plan::ready()?;
         let humans = HumanDraw {
             surface: Some(make("humanBounds", Some("humanPixel"), LIT)?),
-            depth: Some(make("humanShadow", None, DEPTH_ONLY)?),
+            skin: Some(make("skinned", Some("surface"), LIT)?),
+            skin_depth: Some(make("skinnedShadow", None, DEPTH_ONLY)?),
             ..HumanDraw::default()
         };
         let ds = MTLDepthStencilDescriptor::new();
@@ -1112,6 +1115,7 @@ impl Renderer {
             if ps.water.is_some() { ensure(&mut ps.ms_terrain_depth, "geometry", None, DEPTH_ONLY_MS)?; }
             ensure(&mut ps.ms_sky, "full", Some("sky"), LIT_MS)?;
             ensure(&mut self.humans.ms_surface, "humanBounds", Some("humanPixel"), LIT_MS)?;
+            ensure(&mut self.humans.ms_skin, "skinned", Some("surface"), LIT_MS)?;
             ensure(&mut ps.ms_surface, "solid", Some("surface"), LIT_MS)?;
             ensure(&mut ps.ms_pierced, "pierced", Some("piercedSurface"), LIT_MS)?;
             ensure(&mut ps.ms_marker, "geometry", Some("strikeMarker"), LIT_MS)?;
@@ -1350,7 +1354,7 @@ impl Renderer {
         // A touched crown is drawn bent, through the moving stream.
         let trees = self.stand(self.culling.then_some(&view), |i, d| if self.forms[i].2 { Detail::NONE } else if mirror { d.mirrored() } else { d });
         self.scene_draw(&e, Pass::Opaque, ms, self.culling.then_some(&view), mirror, &trees);
-        self.humans.draw(&e, ms, false);
+        self.humans.draw(&e, ms, false, mirror);
         self.draw_pierced(&e, ms, self.culling.then_some(&view), mirror, &trees);
         if !mirror && self.marker_count > 0 {
             e.setRenderPipelineState(if ms { self.ps.ms_marker.as_ref().unwrap() } else { &self.ps.marker });
@@ -1415,7 +1419,7 @@ impl Renderer {
         self.choose(w, &u);
         self.grove.reader = Some(cmd.retain());
         let person_view = Frustum::new(eye.p, u.axis.xyz(), u.right.xyz() * u.right.w, u.top.xyz() * u.top.w);
-        self.humans.prepare(&self.device, w, upload, self.culling.then_some(&person_view))?;
+        self.humans.prepare(&self.device, w, upload, eye.p, self.culling.then_some(&person_view))?;
         drop(_upload);
         if self.humans.count != 0 { u.observer.w = 1.; }
         if self.temporal() {
@@ -1475,7 +1479,7 @@ impl Renderer {
                 Some(v) if self.active.groups != 0 => self.active.draw(&e, v, 2),
                 _ => self.moving.draw(&e, None),
             }
-            self.humans.draw(&e, false, true);
+            self.humans.draw(&e, false, true, false);
             e.endEncoding();
         }
         if self.inspect == 0 && self.water.visible() && (!valley || !self.wet_cells.is_empty()) { self.draw_scene(cmd, &u, true); }

@@ -91,7 +91,7 @@ fn reachable(w: &World, e: Eye, b: &Human, part: usize, at: V3, own: bool) -> bo
     {
         return false;
     }
-    if !(0..2).any(|k| w.body.grip(k) > 0.1 && !(own && (part == L_HAND + k || part == L_FORE + k || part == L_ARM + k))) {
+    if !(0..2).any(|k| w.body.clasp(k) > 0.1 && !(own && (part == L_HAND + k || part == L_FORE + k || part == L_ARM + k))) {
         return false;
     }
     let p = b.pose[part].point(at);
@@ -255,11 +255,10 @@ impl Human {
         if self.care.healing >= 1. {
             self.care.healing -= 1.;
             let mut wounds = std::mem::take(&mut self.wounds);
-            self.fibres.clear();
-            self.lost = [[0.; TISSUES]; PARTS];
+            self.recount();
             for (id, n) in &mut wounds {
                 let i = (*id >> 24) as usize;
-                let tissue = sections()[i].at(Self::site(*id));
+                let tissue = self.plan().at(i, Self::site(*id));
                 if matches!(tissue, SKIN | FAT) || (tissue == MUSCLE && *n < 1.) {
                     *n -= 1. / 240.;
                 }
@@ -288,17 +287,8 @@ impl Human {
     }
     pub fn draw_care(&self, mesh: &mut Mesh) {
         for d in &self.care.worn {
-            let f = self.pose[d.part];
-            let mid = f.point(Y * d.at.y);
-            let r = sections()[d.part].slice(d.at.y).x + 0.012;
-            if d.item.form == Form::Splint {
-                for side in [-1., 1.] {
-                    let c = mid + side * f.x * r;
-                    mesh.rod(c - f.y * 0.17, c + f.y * 0.17, 0.012, 0.012, 6, 0xb78952, HANDLE);
-                }
-            }
             let color = mix_color(0xe5d8ad, 0x6e1716, d.item.wear);
-            mesh.rod(mid - f.y * 0.037, mid + f.y * 0.037, r, r, 16, color, HANDLE);
+            self.build.skin().wrap(mesh, self, d.part, d.at.y, color, d.item.form == Form::Splint);
         }
     }
 }
