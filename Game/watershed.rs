@@ -14,12 +14,13 @@ pub const PITCH: f32 = 4.;
 const MARGIN: i32 = 40;
 /// Ground which has to drain through a point before a stream shows there.
 const STREAM: f32 = 26_000.;
-/// Water per square metre of catchment, in cubic metres per second.
-const RUNOFF: f32 = 2.4e-6;
+/// Water per square metre of catchment, in cubic metres per second. More than
+/// real rain gives, so that a square kilometre has rivers and not only brooks.
+const RUNOFF: f32 = 7.2e-6;
 
 /// One bend of a river. `level` is the surface of the water.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Reach { pub p: V2, pub level: f32, pub half: f32, pub flow: f32 }
+pub struct Reach { pub p: V2, pub level: f32, pub half: f32, pub flow: f32, pub deep: f32 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct River { pub course: Vec<Reach> }
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -27,7 +28,7 @@ pub struct Lake { pub level: f32, pub sill: V2, pub area: f32, pub deep: f32 }
 /// The water at a place: its level, and how far inside (below zero) or
 /// outside the bank the place lies.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Shore { pub level: f32, pub bank: f32 }
+pub struct Shore { pub level: f32, pub bank: f32, pub deep: f32 }
 
 #[derive(Clone, Debug)]
 pub struct Watershed {
@@ -263,7 +264,7 @@ impl Watershed {
             loop {
                 let k = i as usize;
                 let flow = RUNOFF * area[k] * (0.4 + 0.9 * rain);
-                course.push(Reach { p: self.place(i), level: d.fill[k], half: 0.55 + 6.2 * flow.sqrt(), flow });
+                course.push(Reach { p: self.place(i), level: d.fill[k], half: 0.55 + 3.6 * flow.sqrt(), flow, deep: 0. });
                 // The last point lies inside the water that it joins.
                 join = owner[k];
                 if join.is_some() || self.lake[k] >= 0 || self.ground[k] <= 0. { break; }
@@ -316,7 +317,25 @@ impl Watershed {
             let mut level = f32::INFINITY;
             for c in course { level = min(level, max(c.level, to.level)); c.level = level; }
         }
+        for course in &mut courses { Self::dig(course); }
         self.rivers = courses.into_iter().map(|course| River { course }).collect();
+    }
+    /// Give each bed the depth at which its slope and friction carry just the
+    /// water that comes down it. The numbers are those of `WaterSystem`.
+    fn dig(course: &mut [Reach]) {
+        const SPAN: usize = 6;
+        let last = course.len() - 1;
+        let deep: Vec<f32> = (0..=last).map(|k| {
+            let (a, b) = (k.saturating_sub(SPAN), (k + SPAN).min(last));
+            let run: f32 = course[a..=b].windows(2).map(|s| distance(s[0].p, s[1].p)).sum();
+            let slope = max(0.0012, (course[a].level - course[b].level) / max(1., run));
+            // The banks slope, so the outer part carries little.
+            let q = course[k].flow / max(0.7, 1.6 * course[k].half);
+            let mut h = 0.5f32;
+            for _ in 0..24 { h = 0.5 * (h + (0.34 * q + 0.085 * sq(q / h)) / (9.81 * slope)); }
+            clamp(h, 0.14, 1.5)
+        }).collect();
+        for (c, d) in course.iter_mut().zip(deep) { c.deep = d; }
     }
     /// List the segments that a place has to be compared with.
     fn sort(&mut self) {
@@ -375,14 +394,14 @@ impl Watershed {
             let along = s[1].p - s[0].p;
             let t = saturate(dot(p - s[0].p, along) / max(0.01, length_squared(along)));
             let bank = distance(p, blend(s[0].p, s[1].p, t)) - blend(s[0].half, s[1].half, t);
-            if best.is_none_or(|b| bank < b.bank) { best = Some(Shore { level: blend(s[0].level, s[1].level, t), bank }); }
+            if best.is_none_or(|b| bank < b.bank) { best = Some(Shore { level: blend(s[0].level, s[1].level, t), bank, deep: blend(s[0].deep, s[1].deep, t) }); }
         }
         // A lake covers whatever lies below its own level around it.
         for z in 0..2 { for x in 0..2 {
             let Ok(id) = usize::try_from(self.lake[((j + z) * self.n + i + x) as usize]) else { continue };
             let level = self.lakes[id].level;
             let bank = clamp((self.land(p) - level) * 3., -12., 4.);
-            if best.is_none_or(|b| bank < b.bank) { best = Some(Shore { level, bank }); }
+            if best.is_none_or(|b| bank < b.bank) { best = Some(Shore { level, bank, deep: 1.05 }); }
         } }
         best
     }

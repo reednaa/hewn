@@ -39,13 +39,50 @@ fn walk(w: &mut World, from: Eye, metres: f32) -> Eye {
     }
     eye
 }
+/// Stand by a river, flood it, leave, and let it fall asleep.
+fn river(seed: u64) {
+    let mut w = world(seed);
+    let shed = w.terrain.as_ref().unwrap().shed.clone().unwrap();
+    let course = &shed.rivers.iter().max_by_key(|r| r.course.len()).unwrap().course;
+    let r = course[course.len() / 2];
+    let flowing = |w: &World| { let i = w.water.id(r.p) as usize; let c = &w.water.cells[i]; (c.depth, length(v3(c.qx, 0., c.qz))) };
+    let full = flowing(&w).0;
+    let eye = Eye::at(up(r.p, r.level + 1.6));
+    let away = Eye::at(up(-r.p, 30.));
+    let run = |w: &mut World, eye: Eye, seconds: i32, note: &str| {
+        for _ in 0..seconds * 30 { hewn::water::WaterSystem::advance(w, eye, 1. / 30.); }
+        let (depth, q) = flowing(w);
+        println!("river {seed} {note}: depth {depth:.2} of {full:.2} m, {q:.3} m2/s, {} tiles awake", w.water.waking().unwrap());
+        assert!(w.water.conserved(), "water was lost");
+        depth
+    };
+    for k in 1..=4 { run(&mut w, eye, 60, &format!("after {k} min")); }
+    let depth = run(&mut w, eye, 60, "after 5 min");
+    if std::env::var_os("HEWN_COURSE").is_some() {
+        for (k, c) in course.iter().enumerate().step_by(2) {
+            if w.water.id(c.p) < 0 { continue; }
+            let i = w.water.id(c.p) as usize;
+            let cell = &w.water.cells[i];
+            println!("{k:3} at {:6.1} {:6.1} level {:6.2} bed {:6.2} head {:6.2} flow {:.2} half {:.1} deep {:.2} q {:.2} away {:.0}", c.p.x, c.p.y, c.level, cell.bed, w.water.head(i as i32), c.flow, c.half, c.deep, length(v3(cell.qx, 0., cell.qz)), distance(c.p, r.p));
+        }
+    }
+    assert!(depth > 0.4 * full, "the river ran dry");
+    // A flood that nobody watches still runs its course.
+    let (i, n) = (w.water.id(r.p), w.water.n());
+    for z in 0..12 { for x in 0..12 { w.water.pour(i + z * n + x, 1.); } }
+    run(&mut w, away, 2, "flooded, 2 s");
+    let calm = run(&mut w, away, 240, "flooded, 4 min later");
+    assert!((calm - depth).abs() < 0.35, "the flood froze on its way");
+}
 fn main() {
+    if let Some(seed) = std::env::args().nth(2).and_then(|a| a.parse().ok()) { return river(seed); }
     if let Some(metres) = std::env::args().nth(1).and_then(|a| a.parse::<f32>().ok()) {
         let mut w = world(7);
         let mut eye = w.spawn;
         for _ in 0..(metres / 100.) as i32 { eye = walk(&mut w, eye, 100.); survey(&w, "so far"); }
         return;
     }
+    river(7);
     for seed in [7u64, 12] {
         let t = Instant::now();
         let mut w = world(seed);

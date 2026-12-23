@@ -585,7 +585,7 @@ impl World {
             let (housing, plates, index, props, forest) = (&self.housing, &self.ordnance.plates, &self.rock_index, &self.props, &self.forest);
             self.tool.advance_behind(&mut self.bed, eye, dt, |a, b| crate::nature::solid(housing, plates, index, props, forest, a, b));
         }
-        if self.terrain.is_some() { WaterSystem::advance(self, dt); }
+        if self.terrain.is_some() { WaterSystem::advance(self, eye, dt); }
         self.moving.v.clear();
         Storage::update(self);
         Survival::update_world(self);

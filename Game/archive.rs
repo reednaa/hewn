@@ -1188,6 +1188,16 @@ impl<'a> Archive<'a> {
                 }
             }
             for m in &mut moved { fields!(self; *m); }
+            for (z, row) in f.awake.iter_mut().enumerate() {
+                let (mut low, mut high) = (*row as u64, (*row >> 64) as u64);
+                fields!(self; low, high);
+                *row = low as u128 | (high as u128) << 64;
+                check(side == 128 || *row >> side == 0)?;
+                for x in 0..side {
+                    let calm = &mut f.calm[z * side + x];
+                    if *row >> x & 1 != 0 { fields!(self; *calm); } else { *calm = 0; }
+                }
+            }
         }
         for (i, c) in f.cells.iter_mut().enumerate() {
             let t = i / n / TILE * side + i % n / TILE;

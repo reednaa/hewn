@@ -172,7 +172,7 @@ impl WorldGenerator {
         let ragged = s.bank + 1.1 * (self.field(p * 0.21, 17) - 0.5);
         if ragged < 0. {
             // Pools and riffles follow each other down the river.
-            let deep = 0.62 + 0.75 * self.field(p * 0.055, 18);
+            let deep = s.deep * (0.65 + 0.7 * self.field(p * 0.055, 18));
             return min(h, s.level - min(-0.42 * ragged, deep) - 0.04 + fine * 0.5);
         }
         // A bank stands a little above the water before the land takes over.

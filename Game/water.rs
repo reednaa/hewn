@@ -178,6 +178,30 @@ impl Flow {
             for x in r.start.max(1)..r.end.min(self.n + 1) { visit((z - 1) * self.n + x - 1, z * (self.n + 2) + x, self); }
         }
     }
+    /// `exchange` for the cells of some tiles.
+    fn exchange_tiles(&mut self, tiles: &[u128], mut visit: impl FnMut(usize, usize, &mut Flow)) {
+        for z in 1..=self.n {
+            let mut mask = tiles[(z - 1) / Self::TILE];
+            if mask == 0 { continue; }
+            let r = self.reach(z);
+            while mask != 0 {
+                let bit = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                for x in r.start.max(bit * Self::TILE + 1)..r.end.min((bit + 1) * Self::TILE + 1).min(self.n + 1) {
+                    visit((z - 1) * self.n + x - 1, z * (self.n + 2) + x, self);
+                }
+            }
+        }
+    }
+    /// Tiles together with those around them.
+    fn widened(&self, tiles: &[u128]) -> Vec<u128> {
+        let side = self.side();
+        let within = if side == 128 { u128::MAX } else { (1u128 << side) - 1 };
+        (0..side).map(|i| {
+            let row = tiles[i.saturating_sub(1)..(i + 2).min(side)].iter().fold(0, |a, &b| a | b);
+            (row | (row >> 1) | (row << 1)) & within
+        }).collect()
+    }
     /// Local inertial flux across one side of a row of cells. A side carries
     /// nothing while the higher surface is below the higher bed.
     #[inline] fn flux(q: &mut [f32], head: [&[f32]; 2], bed: [&[f32]; 2], dt: f32) {
@@ -229,7 +253,12 @@ impl Flow {
             row | (row >> 1) | (row << 1)
         }).collect()
     }
-    fn step(&mut self, barriers: &Barriers, dt: f32, active: Range<usize>, tiles: &[u128]) {
+    fn step(&mut self, barriers: &Barriers, dt: f32, active: Range<usize>, tiles: &[u128]) { self.step_awake(barriers, dt, active, tiles, None); }
+    /// `step` where only the tiles in `awake` change their depth. The largest
+    /// change of each is noted. Returns the depth that they gained in total,
+    /// all of which crossed the border to water that sleeps.
+    fn step_awake(&mut self, barriers: &Barriers, dt: f32, active: Range<usize>, tiles: &[u128], mut awake: Option<(&[u128], &mut [f32])>) -> f64 {
+        let mut gained = 0.;
         let wide = self.n + 2;
         let side = self.side();
         let mut spans = std::mem::take(&mut self.spans);
@@ -306,7 +335,26 @@ impl Flow {
             let (e, w) = (&qx[k.clone()], &qx[k.start - 1..][..n]);
             let (s, u) = (&qz[k.clone()], &qz[k.start - wide..][..n]);
             let depth = &mut depth[k];
-            for i in 0..n { depth[i] += (w[i] as f64 - e[i] as f64 + (u[i] as f64 - s[i] as f64)) * scale; }
+            let Some((mask, change)) = &mut awake else {
+                for i in 0..n { depth[i] += (w[i] as f64 - e[i] as f64 + (u[i] as f64 - s[i] as f64)) * scale; }
+                continue;
+            };
+            let (row, first) = ((base / wide - 1) / Self::TILE, r.start.max(1) - 1);
+            let mut i = 0;
+            while i < n {
+                let tile = (first + i) / Self::TILE;
+                let end = ((tile + 1) * Self::TILE - first).min(n);
+                if mask[row] >> tile & 1 != 0 {
+                    let most = &mut change[row * side + tile];
+                    for i in i..end {
+                        let d = (w[i] as f64 - e[i] as f64 + (u[i] as f64 - s[i] as f64)) * scale;
+                        depth[i] += d;
+                        gained += d;
+                        *most = most.max(d.abs() as f32);
+                    }
+                }
+                i = end;
+            }
         }
         for (base, r) in rows.iter().filter(|r| r.0 > 0) {
             let row = &mut self.rows[base / wide];
@@ -314,6 +362,7 @@ impl Flow {
             for x in r.clone().rev() { if depth[base + x] > 0. { *row = (row.0.min(x), row.1.max(x + 1)); break; } }
         }
         self.spans = spans;
+        gained
     }
 }
 
@@ -343,6 +392,14 @@ pub struct WaterSystem {
     pub heads: Vec<(i32, f32)>,
     /// Depth of each cell of a wide land before anything flowed.
     pub(crate) still: Vec<f32>,
+    /// Wet cells on the outer edge of a wide land and the level that the land
+    /// beyond keeps there. Rivers come in and leave through them.
+    edge: Vec<(i32, f32)>,
+    /// Tiles of a wide land where the water is worked out. The rest sleeps:
+    /// it keeps its depth, and what crosses to it counts as gone or gained.
+    pub(crate) awake: Vec<u128>,
+    /// Ticks since each tile last changed much.
+    pub(crate) calm: Vec<u16>,
     /// Level and depth of each cell for the renderer.
     pub surface: Vec<V2>,
 }
@@ -350,7 +407,7 @@ impl Default for WaterSystem {
     fn default() -> Self {
         WaterSystem { extent: Extent::default(), cells: Vec::new(), flow: Flow::default(), route: Vec::new(), boundary: Vec::new(), wet: Vec::new(),
             rock: Barriers::default(), all: Barriers::default(), inspected: Vec::new(), projected: Vec::new(), mapped: 0,
-            structure: None, stone: None, remainder: 0., initial: 0., incoming: 0., outgoing: 0., supply: 0., spring: -1, revision: 0, heads: Vec::new(), still: Vec::new(),
+            structure: None, stone: None, remainder: 0., initial: 0., incoming: 0., outgoing: 0., supply: 0., spring: -1, revision: 0, heads: Vec::new(), still: Vec::new(), edge: Vec::new(), awake: Vec::new(), calm: Vec::new(),
             surface: Vec::new() }
     }
 }
@@ -419,6 +476,12 @@ impl WaterSystem {
             // Every river rises at its head and gains what seeps in on its way.
             self.spring = -1;
             self.still = self.cells.iter().map(|c| c.depth as f32).collect();
+            let n = self.n();
+            self.edge = (0..n * n).filter(|&i| (i % n == 0 || i % n == n - 1 || i / n == 0 || i / n == n - 1) && self.cells[i as usize].depth > 0.)
+                .map(|i| (i, self.head(i))).collect();
+            let side = (self.n() as usize).div_ceil(Flow::TILE);
+            self.awake = vec![0; side];
+            self.calm = vec![0; side * side];
             for (p, flow) in shed.sources() {
                 let i = self.id(p);
                 if i < 0 { continue; }
@@ -561,6 +624,7 @@ impl WaterSystem {
     fn run(&mut self, dt: f32, steps: i32) {
         let n = self.n() as usize;
         let _water = crate::profile::Phase::Water.begin();
+        if !self.awake.is_empty() { return self.run_awake(dt, steps); }
         let rows = if self.spring < 0 && self.heads.is_empty() { self.flow.moving_rows(&self.cells, steps as usize) } else { 0..n + 1 };
         if rows.is_empty() { return; }
         let tiles = self.flow.tiles(&self.cells, rows.clone(), (self.spring >= 0).then_some(self.spring).into_iter().chain(self.heads.iter().map(|h| h.0)), steps);
@@ -599,6 +663,83 @@ impl WaterSystem {
         });
         self.revision += 1;
     }
+    /// Pour water on a cell, in metres of depth.
+    pub fn pour(&mut self, i: i32, depth: f64) {
+        self.cells[i as usize].depth += depth;
+        self.incoming += depth * Self::AREA as f64;
+        self.activate(i);
+        self.show(i);
+        if !self.awake.is_empty() { self.rouse(self.position(i), 1.); }
+    }
+    /// How many tiles are awake. None in a small world, where all water is.
+    pub fn waking(&self) -> Option<u32> { (!self.awake.is_empty()).then(|| self.awake.iter().map(|m| m.count_ones()).sum()) }
+    /// Wake the water within `reach` metres of a place.
+    fn rouse(&mut self, p: V2, reach: f32) {
+        let side = self.awake.len() as i32;
+        let at = |v: f32| ((v + self.extent.half()) / (Flow::TILE as f32 * Self::PITCH)).floor() as i32;
+        for z in at(p.y - reach).max(0)..=at(p.y + reach).min(side - 1) { for x in at(p.x - reach).max(0)..=at(p.x + reach).min(side - 1) {
+            self.awake[z as usize] |= 1 << x;
+            self.calm[(z * side + x) as usize] = 0;
+        } }
+    }
+    fn run_awake(&mut self, dt: f32, steps: i32) {
+        let n = self.n() as usize;
+        let side = self.awake.len();
+        if self.awake.iter().all(|&m| m == 0) { return; }
+        let area = Self::AREA as f64;
+        let around = self.flow.widened(&self.awake);
+        let up = |i: usize, mask: &[u128]| mask[i / n / Flow::TILE] >> (i % n / Flow::TILE) & 1 != 0;
+        let first = around.iter().position(|&m| m != 0).unwrap_or(0) * Flow::TILE;
+        let last = (around.iter().rposition(|&m| m != 0).unwrap_or(0) + 1) * Flow::TILE + 1;
+        let mut change = vec![0f32; side * side];
+        let WaterSystem { cells, flow, route, wet, all, surface, awake, .. } = self;
+        flow.exchange_tiles(&around, |i, k, f| {
+            let c = &cells[i];
+            (f.bed[k], f.depth[k], f.qx[k], f.qz[k]) = (c.bed, c.depth, c.qx, c.qz);
+        });
+        for _ in 0..steps {
+            for &(i, supply) in self.heads.iter().filter(|h| up(h.0 as usize, awake)) {
+                let add = supply as f64 * dt as f64;
+                self.incoming += add;
+                flow.depth[Flow::place(n, i as usize)] += add / area;
+            }
+            for &(i, level) in self.edge.iter().filter(|e| up(e.0 as usize, awake)) {
+                let k = Flow::place(n, i as usize);
+                let change = max(0., level - flow.bed[k]) as f64 - flow.depth[k];
+                if change > 0. { self.incoming += change * area; } else { self.outgoing -= change * area; }
+                flow.depth[k] += change;
+            }
+            let gained = flow.step_awake(all, dt, first..(last + 1).min(n + 1), &around, Some((awake, &mut change))) * area;
+            if gained > 0. { self.incoming += gained; } else { self.outgoing -= gained; }
+        }
+        flow.exchange_tiles(&around, |i, k, f| {
+            let c = &mut cells[i];
+            (c.depth, c.qx, c.qz) = (f.depth[k], f.qx[k], f.qz[k]);
+            surface[i] = v2(c.bed + c.depth as f32, c.depth as f32);
+            if c.depth > 0. && !wet[i] { wet[i] = true; route.push(i as i32); }
+        });
+        // Millimetres a second at which water counts as calm, and at which it
+        // wakes what lies beside it.
+        const CALM: f32 = 0.0005;
+        const STIR: f32 = 0.004;
+        const REST: u16 = 300;
+        let mut next = self.awake.clone();
+        let mut stirred = vec![0u128; side];
+        for z in 0..side { for x in 0..side {
+            if self.awake[z] >> x & 1 == 0 { continue; }
+            let (t, rate) = (z * side + x, change[z * side + x] / dt);
+            if rate > STIR { stirred[z] |= 1 << x; }
+            self.calm[t] = if rate > CALM { 0 } else { self.calm[t].saturating_add(1) };
+            if self.calm[t] >= REST { next[z] &= !(1 << x); }
+        } }
+        for (z, m) in self.flow.widened(&stirred).into_iter().enumerate() {
+            let fresh = m & !next[z];
+            for x in 0..side { if fresh >> x & 1 != 0 { self.calm[z * side + x] = 0; } }
+            next[z] |= m;
+        }
+        self.awake = next;
+        self.revision += 1;
+    }
     /// Bed height changes consume space, never water. Recompute from
     /// original columns so a second edit and a reload agree exactly.
     pub fn banks(&mut self, bed: &mut Bed) {
@@ -618,6 +759,7 @@ impl WaterSystem {
             self.cells[i as usize].bed = ground + (volume / Self::AREA as f64) as f32;
             self.show(i);
             self.activate(i);
+            if !self.awake.is_empty() { self.rouse(self.position(i), 1.); }
         }
     }
     /// Buoyancy and drag along every submerged limb.
@@ -649,8 +791,13 @@ impl WaterSystem {
         }
         if woke { forest.rebuild(false); }
     }
-    pub fn advance(w: &mut World, dt: f64) {
+    pub fn advance(w: &mut World, eye: Eye, dt: f64) {
         w.water.banks(&mut w.bed);
+        if !w.water.awake.is_empty() {
+            const NEAR: f32 = 48.;
+            w.water.rouse(eye.p.xz(), NEAR);
+            for p in &w.party.players { w.water.rouse(p.eye.p.xz(), NEAR); }
+        }
         if dt <= 0. { return; }
         w.water.remainder += dt;
         while w.water.remainder >= Self::TICK - 1.0e-9 {
@@ -686,7 +833,7 @@ mod tile_tests {
         let rows = 0..N+1;
         let gates = Barriers::default();
         for _ in 0..4 {
-            let active = tiled.tiles(&cells, rows.clone(), -1, 2);
+            let active = tiled.tiles(&cells, rows.clone(), std::iter::empty(), 2);
             if !crate::scheduler::config().reference { assert_eq!(active[tiled.side()/2], 0); }
             for _ in 0..2 {
                 full.step(&gates, 1./60., rows.clone(), &[u128::MAX; 30]);
