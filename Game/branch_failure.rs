@@ -82,9 +82,9 @@ pub mod wood {
             if l.grams < 2 || b.length < 2. * MARGIN || length_squared(b.peak) < 1.0e-17 { return; }
             let applied = Load::new(b);
             let estimate = nominal(b, &l, &applied);
-            *peak_strain = peak_strain.max(estimate / BranchStrain::MODULUS);
+            *peak_strain = peak_strain.max(estimate / b.modulus);
             let damaged = l.net_volume > 0. || b.capacity < 1.;
-            if (!damaged && estimate < COMPRESSION * 0.5) || applied.energy < 1.0e-9 { return; }
+            if (!damaged && estimate < COMPRESSION * 0.5 * b.strength) || applied.energy < 1.0e-9 { return; }
             with_grid(m, b.limb, |m, grid| {
                 let grid = &*grid;
                 let low = grid.local(l.a).y;
@@ -141,16 +141,8 @@ pub mod wood {
             pub fn rollback(&self, m: &mut Mesh) { activate(m, self.cut.limb).bonds = self.previous.clone(); }
         }
 
-        /// The elastic energy stored in the fork pays for the same fibre ends
-        /// and longitudinal splits that a direct strike can open.
-        pub fn solve(m: &mut Mesh, modes: &mut BranchStrain, peak_strain: &mut f32, peak_bend: &mut f32) -> Fracture {
-            let mut result = Fracture::default();
-            let mut worst = Site::default();
-            for b in &mut modes.bends {
-                *peak_bend = peak_bend.max(length(b.peak));
-                inspect(m, b, &mut worst, peak_strain);
-            }
-            if worst.limb < 0 { return result; }
+        /// Open the most overloaded section as far as its energy lasts. Returns what is left.
+        fn part(m: &mut Mesh, worst: &Site, result: &mut Fracture) -> f32 {
             let limb = worst.limb;
             let mut budget = worst.applied.energy;
             result.previous = activate(m, limb).bonds.clone();
@@ -163,6 +155,68 @@ pub mod wood {
                 tear(m, limb, g, cut, start, FRACTURE_WORK, &mut budget, true, |s, f, slice, center| demand(s, f, slice, center, pitch))
             });
             cut.energy = worst.applied.energy - budget;
+            budget
+        }
+
+        /// Two hands on one limb. The first holds it at `hold`, the other pushes
+        /// at `push`, both in metres from the limb's lower end. A root, a fork or
+        /// a trunk can stand in for the first hand.
+        #[derive(Clone, Copy, Debug)]
+        pub struct Grip { pub limb: i32, pub hold: f32, pub push: f32, pub moment: V3, pub energy: f32 }
+        /// Where the wood between the hands is closest to breaking. The demand is
+        /// one at failure and grows with the square of the moment.
+        pub fn strain(m: &mut Mesh, grip: &Grip) -> Option<Site> {
+            let l = *m.limbs.get(grip.limb as usize).filter(|l| l.role != TreeRole::Foliage && l.grams > 1)?;
+            let length = distance(l.a, l.b);
+            let (hold, span) = (grip.hold.max(0.), grip.push.min(length) - grip.hold.max(0.));
+            if span < 2. * MARGIN { return None; }
+            let axis = (l.b - l.a) / length;
+            let applied = Load { moment: grip.moment, force: cross(grip.moment, axis) / span, span, energy: grip.energy };
+            let mut worst = Site { limb: grip.limb, demand: 0., applied, ..Default::default() };
+            with_grid(m, grip.limb, |m, grid| {
+                let grid = &*grid;
+                let low = grid.local(l.a).y + hold;
+                let (begin, end) = grid.shaft();
+                let first = (begin + 1).max((low / grid.pitch).ceil() as i32);
+                let last = (end - 1).min(((low + span) / grid.pitch).floor() as i32);
+                let beam = Beam::new(m, grip.limb, grid);
+                let (mut scratch, mut slice) = (Scratch::default(), Slice::default());
+                for row in first..=last {
+                    let x = row as f32 * grid.pitch - low;
+                    let at = hold + x;
+                    if at < MARGIN || at > length - MARGIN { continue; }
+                    applied.section(&beam, row, x, &mut scratch, &mut slice);
+                    if slice.fibres.is_empty() { continue; }
+                    let state = stress_from_moments(&slice, grid, slice.second_moments(grid));
+                    let center = grid.local(state.centroid).xz() / grid.pitch;
+                    for fibre in &slice.fibres {
+                        let demand = demand(&state, fibre, &slice, center, grid.pitch);
+                        if demand > worst.demand { (worst.row, worst.x, worst.demand) = (row, x, demand); }
+                    }
+                }
+            });
+            (worst.demand > 0.).then_some(worst)
+        }
+        /// Bend a limb by hand. The fibres part, crack or hold as in a fall.
+        pub fn wrench(m: &mut Mesh, grip: &Grip) -> Fracture {
+            let mut result = Fracture::default();
+            if let Some(worst) = strain(m, grip).filter(|w| w.demand > 1.) { part(m, &worst, &mut result); }
+            result
+        }
+
+        /// The elastic energy stored in the fork pays for the same fibre ends
+        /// and longitudinal splits that a direct strike can open.
+        pub fn solve(m: &mut Mesh, modes: &mut BranchStrain, peak_strain: &mut f32, peak_bend: &mut f32) -> Fracture {
+            let mut result = Fracture::default();
+            let mut worst = Site::default();
+            for b in &mut modes.bends {
+                *peak_bend = peak_bend.max(length(b.peak));
+                inspect(m, b, &mut worst, peak_strain);
+            }
+            if worst.limb < 0 { return result; }
+            let limb = worst.limb;
+            let budget = part(m, &worst, &mut result);
+            let cut = &mut result.cut;
             if cut.failed != 0 && !cut.separated {
                 let i = modes.index(limb) as usize;
                 let b = &mut modes.bends[i];

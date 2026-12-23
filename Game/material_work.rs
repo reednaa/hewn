@@ -23,7 +23,10 @@ pub mod work {
             Substance::Ore => make(3900., 7.0e7, 1480., 0.61, 80.0e9),
             Substance::Slag => make(2800., 4.0e7, 860., 0.59, 48.0e9),
             Substance::Charcoal => make(290., 1.2e6, 125., 0.52, 1.0e9),
-            Substance::Wood => make(420., 4.0e6, 460., 0.48, 9.0e9),
+            Substance::Wood => {
+                let (wood, pine) = (crate::world::treeparts::timber(&a.shape), crate::world::treeparts::Species::Pine.wood());
+                make(420. * wood.density / pine.density, 4.0e6 * wood.strength, 460. * wood.strength, 0.48, 9.0e9 * wood.modulus / pine.modulus)
+            }
             Substance::Plant => make(220., 2.0e5, 280., 0.72, 1.0e9),
             Substance::Cord => make(360., 3.0e5, 560., 0.72, 1.4e9),
             Substance::Mixed => make(0., 0., 0., 0.5, 0.),

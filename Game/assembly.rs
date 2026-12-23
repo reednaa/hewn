@@ -95,7 +95,8 @@ pub mod workshop {
         // grows with radius to the fourth power. Length enters cubically.
         let ratio = clamp(limb.diameter / 0.035, 0.37, 2.3);
         let span = clamp(0.675 / max(0.01, limb.length), 0.35, 2.25);
-        clamp((1.65 - limb.flex * 1.25) * sq(sq(ratio)) * span * span * span, 0.13, 5.2)
+        let wood = crate::world::treeparts::timber(&limb.shape).modulus / crate::world::treeparts::Species::Pine.wood().modulus;
+        clamp(wood * (1.65 - limb.flex * 1.25) * sq(sq(ratio)) * span * span * span, 0.13, 5.2)
     }
     #[derive(Clone, Copy, Debug, Default)]
     pub struct BowProfile { pub span: f32, pub stiffness: f32, pub capacity: f32, pub efficiency: f32, pub drift: f32 }

@@ -31,6 +31,9 @@ impl Walker {
         self.right_foot = !self.right_foot;
     }
     pub fn advance(&mut self, w: &mut World, e: &mut Eye, mut axes: V2, sprint: bool, mut duck: bool, dt: f32) {
+        if w.breaking.is_some() && (self.swimming || self.airborne || axes != V2::ZERO) {
+            crate::breaking::Breaking::cancel(w);
+        }
         if w.limbing.is_some() {
             if self.swimming || self.airborne || axes != V2::ZERO {
                 crate::limbing::Limbing::cancel(w);

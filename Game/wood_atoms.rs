@@ -53,13 +53,14 @@ pub mod wood {
     }
 
     /// The strength of an atom relative to typical timber. Trees differ by
-    /// their grain and atoms by their address.
+    /// species, rot and grain, and atoms by their address.
     #[derive(Clone, Copy)]
     struct Quality { grain: f32, seed: u32 }
     impl Quality {
-        fn new(tree: u64, limb: u32) -> Quality {
-            let seed = treeparts::fold(tree);
-            Quality { grain: 0.83 + 0.34 * (hash32(seed) & 1023) as f32 / 1023., seed: hash32(limb ^ seed) }
+        fn new(m: &Mesh, l: &TreeLimb) -> Quality {
+            let seed = treeparts::fold(m.tree_id);
+            let grain = 0.83 + 0.34 * (hash32(seed) & 1023) as f32 / 1023.;
+            Quality { grain: grain * treeparts::wood(m, l).strength, seed: hash32(l.uid ^ seed) }
         }
         #[inline(always)] fn at(&self, atom: i32) -> f32 { self.grain * (0.76 + 0.48 / 1023. * (hash32(self.seed ^ atom as u32) & 1023) as f32) }
     }
@@ -90,7 +91,7 @@ pub mod wood {
             }
         }
     }
-    pub fn quality(tree: u64, limb: u32, atom: i32) -> f32 { Quality::new(tree, limb).at(atom) }
+    pub fn quality(m: &Mesh, l: &TreeLimb, atom: i32) -> f32 { Quality::new(m, l).at(atom) }
     /// The wooden limb that owns a vertex, or -1.
     pub fn selected_limb(m: &Mesh, face: i32) -> i32 {
         let i = m.limbs.partition_point(|l| (l.first + l.count) as i32 <= face);
@@ -172,7 +173,7 @@ pub mod wood {
         let tilt = clamp(axial / across.max(0.1), -1., 1.);
         let pitch = grid.pitch;
         let unit_volume = pitch * pitch * pitch;
-        let quality = Quality::new(m.tree_id, branch.uid);
+        let quality = Quality::new(m, branch);
         // Forward travel and offset along the edge are constant in a grain
         // column. The bevel then bounds the rows the edge can reach in it.
         let mut wave: Vec<u64> = Vec::with_capacity((0.35 * reach * reach * reach / unit_volume) as usize);
@@ -271,7 +272,7 @@ pub mod wood {
             }
         }
         if seed < 0 { return vec![]; }
-        let quality = Quality::new(m.tree_id, l.uid);
+        let quality = Quality::new(m, l);
         let mut fringe = BinaryHeap::new();
         let mut visited = FastSet::default();
         let mut offer = |fringe: &mut BinaryHeap<Reverse<u64>>, id: i32| {
@@ -389,7 +390,7 @@ pub mod wood {
     impl<'a> Beam<'a> {
         pub fn new(m: &'a Mesh, limb: i32, g: &'a WoodGrid) -> Beam<'a> {
             let l = &m.limbs[limb as usize];
-            Beam { l, g, profile: kerf::Section::new(l, g), quality: Quality::new(m.tree_id, l.uid) }
+            Beam { l, g, profile: kerf::Section::new(l, g), quality: Quality::new(m, l) }
         }
         /// The reference point of a cross section and its place along the limb.
         fn place(&self, row: i32) -> (V3, f32) {
@@ -663,7 +664,7 @@ pub mod wood {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn tear(m: &Mesh, limb: i32, g: &mut WoodGrid, result: &mut Result, start: Slice, work: f32, budget: &mut f32, clipped: bool,
         demand: impl Fn(&Stress, &Fibre, &Slice, V2) -> f32) -> bool {
-        let mut front = trace_crack(Quality::new(m.tree_id, g.uid), g, &start, &demand);
+        let mut front = trace_crack(Quality::new(m, &m.limbs[limb as usize]), g, &start, &demand);
         let moment = start.moment + cross(start.center - start.p, start.load);
         let (mut slice, mut scratch) = (Slice::default(), Scratch::default());
         Beam::new(m, limb, g).section_on(front.split.row, start.load, moment, clipped, Some(&mut front), &mut scratch, &mut slice);

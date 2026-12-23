@@ -236,9 +236,17 @@ fn live_estimates() {
         let mut largest = draw(w, eye);
         let now = Instant::now();
         let mut batches = 0;
-        while w.aim.refining() {
+        // The worker has a budget of wall-clock time. On a busy computer it can
+        // run out before any work is done. Aim again, as a player would.
+        let mut idle = 0;
+        while w.aim.refining() || largest == 0 {
             assert!(now.elapsed() < Duration::from_secs(5));
             let n = draw(w, eye);
+            idle = if w.aim.refining() { 0 } else { idle + 1 };
+            if idle > 12 && n == 0 {
+                w.aim = AimCache::default();
+                idle = 0;
+            }
             if n > largest {
                 largest = n;
                 batches += 1;

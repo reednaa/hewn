@@ -1,74 +1,6 @@
 pub use crate::mesh::*;
 use crate::world::World;
 
-/// A small articulated mesh. The inner wing carries the load through the
-/// downstroke. The wrist trails it on recovery and straightens out in a glide.
-pub fn gull(g: &mut Mesh, p: V3, forward: V3, bank: f32, beat: f32, effort: f32, scale: f32) {
-    let out = unit(cross(forward, Y));
-    let lift = cross(out, forward);
-    let right = out * bank.cos() + lift * bank.sin();
-    let up = lift * bank.cos() - out * bank.sin();
-    let at = |x: f32, y: f32, z: f32| p + scale * (x * right + y * up + z * forward);
-    const WHITE: C = 0xf9f8eb;
-    const MANTLE: C = 0xa0b6c6;
-    const SLATE: C = 0x536281;
-    const TIP: C = 0x252f46;
-    const FEATHER: Material = LOOSE;
-    let panel = |g: &mut Mesh, a: V3, b: V3, c: V3, d: V3, color: C, n: V3| {
-        g.tri_n(a, b, c, color, FEATHER, n);
-        g.tri_n(a, c, d, color, FEATHER, n);
-    };
-    let (neck, breast) = (at(0., 0.048, 0.183), at(0., -0.072, 0.063));
-    let (back, tail) = (at(0., 0.059, 0.008), at(0., 0.007, -0.226));
-    let (crown, beak) = (at(0., 0.092, 0.229), at(0., 0.045, 0.339));
-    for s in [-1f32, 1.] {
-        let side = right * s;
-        let (root, cheek) = (at(s * 0.068, 0.009, 0.014), at(s * 0.044, 0.048, 0.215));
-        g.tri_n(tail, back, root, MANTLE, FEATHER, up);
-        g.tri_n(tail, root, breast, WHITE, FEATHER, side);
-        panel(g, back, root, cheek, neck, WHITE, unit(up + side));
-        g.tri_n(breast, cheek, root, WHITE, FEATHER, side);
-        g.tri_n(neck, crown, cheek, WHITE, FEATHER, up);
-        g.tri_n(crown, cheek, beak, 0xe29b39, FEATHER, up);
-        g.tri_n(cheek, breast, beak, WHITE, FEATHER, side);
-        g.tri_n(root, at(s * 0.103, 0.016, -0.331), at(0., 0.016, -0.303), WHITE, FEATHER, up);
-        let upper = 0.225 + 0.68 * effort * beat.sin();
-        let outer = -0.182 + effort * (0.91 * (beat - 0.69).sin() - 0.15);
-        let joint = root + 0.315 * scale * (side * upper.cos() + up * upper.sin() + forward * 0.094);
-        let wrist = joint + 0.169 * scale * (side * outer.cos() + up * outer.sin() + forward * 0.09);
-        let end = wrist + 0.28 * scale * (side * (outer - 0.176).cos() + up * (outer - 0.176).sin() - forward * 0.68);
-        let trailing = joint - forward * (0.194 * scale);
-        let covert = wrist - forward * (0.158 * scale);
-        let n = up * upper.cos() - side * upper.sin();
-        panel(g, root + forward * (0.072 * scale), joint, trailing, root - forward * (0.155 * scale), MANTLE, n);
-        let n = up * outer.cos() - side * outer.sin();
-        panel(g, joint, wrist, covert, trailing, WHITE, n);
-        let (finger, brace) = (blend(wrist, end, 0.51), blend(covert, end, 0.49));
-        panel(g, wrist, finger, brace, covert, SLATE, n);
-        g.tri_n(finger, end, brace, TIP, FEATHER, n);
-        g.tri_n(blend(finger, brace, 0.5), end - forward * (0.048 * scale), covert, TIP, FEATHER, n);
-    }
-}
-
-/// Keep the flock out over the sea, bank into each turn, then stretch the
-/// intervals between wingbeats while riding the rising air above the cove.
-pub fn seabirds(moving: &mut Mesh, time: f32) {
-    const RATE: f32 = 0.431;
-    for i in 0..3 {
-        let i = i as f32;
-        let phase = RATE * time + 0.262 + i * 0.183;
-        let (x, z) = (10.23 - 0.86 * i, 4.87 + 0.37 * i);
-        let bob = phase * 2. + i * 0.42;
-        let p = v3(-5.23 + x * phase.cos(), 6.04 + 0.55 * i + 1.27 * bob.sin(), -13.9 + z * phase.sin());
-        let v = unit(v3(-x * phase.sin(), 2.54 * bob.cos(), z * phase.cos()));
-        let acceleration = v3(-x * phase.cos(), -5.08 * bob.sin(), -z * phase.sin()) * sq(RATE);
-        let bank = -dot(acceleration, unit(cross(v, Y))).atan2(9.81 + acceleration.y);
-        let beat = time * (16.8 - 0.19 * i) + 4.57 * i;
-        let effort = smooth(0.24, 0.86, (time * 1.31 + i * 2.3).sin());
-        gull(moving, p, v, bank, beat, effort, 0.976 - 0.05 * i);
-    }
-}
-
 pub fn butterfly(g: &mut Mesh, p: V3, forward: V3, angle: f32, span: f32, tint: C) {
     let right = cross(forward, Y);
     let body = forward * (span * 0.45);
@@ -262,7 +194,6 @@ impl Wildlife {
         w.wildlife = me;
     }
     fn draw(&self, w: &World, g: &mut Mesh, eye: Eye) {
-        if w.scene == 0 { seabirds(g, self.time as f32); }
         for (i, b) in self.bugs.iter().enumerate() {
             if b.fade == 0. || !Self::clear(w, b.p.xz(), 0.51) { continue; }
             let d = distance(b.p, eye.p);

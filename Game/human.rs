@@ -45,7 +45,11 @@ pub struct Human {
     pub view: Eye, pub pose: Pose, pub previous: Pose,
     pub stride: f32, pub moving: f32, pub crouch: f32, pub reach: f32, pub breath: f32,
     /// Share of ordinary air pressure that is missing around the head.
-    pub thin: f32, pub blood: f32, pub internal: f32, pub effort: f32,
+    pub thin: f32,
+    /// Velocity of the whole body, so that a blow depends on how fast the two
+    /// close on each other and not on who does the moving. Not saved.
+    pub drift: V3,
+    pub blood: f32, pub internal: f32, pub effort: f32,
     /// Tissue damage is local and persistent. The same fibre can only
     /// lose its remaining strength once, even across multiple sections.
     pub wounds: BTreeMap<i32, f32>, pub fibres: BTreeMap<i32, f32>, pub lost: [[f64; TISSUES]; PARTS],
@@ -57,7 +61,7 @@ impl Default for Human {
             care:Default::default(), active: false, practice: false, inspect: false, inside: false, target: 0, orbit: 0.22, zoom: 1., vascular: false,
             fluid: Default::default(), circuit: Default::default(), physics: Default::default(),
             view: Default::default(), pose: Default::default(), previous: Default::default(),
-            stride: 0., moving: 0., crouch: 0., reach: 0., breath: 1., thin: 0., blood: 1., internal: 0., effort: 0.,
+            stride: 0., moving: 0., crouch: 0., reach: 0., breath: 1., thin: 0., drift: V3::ZERO, blood: 1., internal: 0., effort: 0.,
             wounds: BTreeMap::new(), fibres: BTreeMap::new(), lost: [[0.; TISSUES]; PARTS],
             last_part: -1, last_tissue: AIR as i32, priority: -1,
         }
@@ -257,6 +261,14 @@ impl Human {
             pose[L_HAND + i] = shaping::along_ref(wrist - fingers * 0.046, fingers, if lift > 0.5 { Y } else { x });
         }
     }
+    /// Follow the hips over about 50 ms. A frame rarely holds a whole number
+    /// of ticks, so the motion within one tick alone can be twice too fast.
+    pub fn follow(&mut self, dt: f32) {
+        let v = (self.pose[HIPS].origin - self.previous[HIPS].origin) / dt;
+        // Nobody runs or falls this fast. The body was put somewhere else.
+        if length_squared(v) > sq(30.) { self.drift = V3::ZERO; return; }
+        self.drift += (v - self.drift) * (1. - (-20. * dt).exp());
+    }
     pub fn start(&mut self, eye: Eye, trial: bool) {
         self.active = true;
         self.practice = trial;
@@ -265,6 +277,7 @@ impl Human {
         self.circuit.init(&self.fluid);
         self.place(eye, V3::ZERO, V3::ZERO, 0.);
         self.previous = self.pose;
+        self.drift = V3::ZERO;
     }
     pub fn transfer(&mut self, path: &Passage, velocity: V3, kg: f32) {
         if path.initial <= 0. || kg <= 0. { return; }

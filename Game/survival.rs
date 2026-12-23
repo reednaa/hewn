@@ -10,6 +10,8 @@ use std::sync::{Arc, Weak};
 pub struct Survival {
     pub inv: Inventory,
     pub nodes: Vec<Resource>,
+    /// How many finds a new world has before the stones in its soil.
+    pub(crate) finds: usize,
     /// Unaltered specimens already have a lossless description in the world
     /// seed. A replacement with the same ID (e.g. a chip taken) must be saved.
     original: Vec<Vec<Weak<Artifact>>>,
@@ -196,6 +198,14 @@ impl Survival {
         }
         SourceContact::default()
     }
+    /// Where the object found by `contact` lies now, if it is still there.
+    pub(crate) fn current(&self, hit: &SourceContact) -> Option<SourceContact> {
+        let node = self.node(hit.id)?;
+        let object = hit.object.as_ref()?;
+        let part = node.objects.iter().position(|a| Arc::ptr_eq(a, object))?;
+        let first = self.geometry.first(hit.id) + node.objects[..part].iter().map(|a| a.shape.v.len() as i32).sum::<i32>();
+        Some(SourceContact { part: part as i32, first, pose: forage::resting_frame(node, object, self.ground[hit.id as usize]), ..hit.clone() })
+    }
     /// Remove the object found by `contact`, or put what is left of it back.
     pub fn replace(&mut self, hit: &SourceContact, remnant: Option<ArtifactRef>) -> bool {
         let Some(object) = &hit.object else { return false };
@@ -294,7 +304,7 @@ impl Survival {
                 if !world.bed.changed_near(n.p.xz(), reach, since) { continue; }
             }
             let base = world.ground(x, z);
-            let mut h = if valid_item(n.tool) { base } else { forage::floor(world, n.p.xz(), base) };
+            let mut h = if valid_item(n.tool) || n.sunk() { base } else { forage::floor(world, n.p.xz(), base) };
             let mut grad = V2::ZERO;
             if h <= base {
                 grad = v2(world.ground(x + d, z) - world.ground(x - d, z), world.ground(x, z + d) - world.ground(x, z - d));

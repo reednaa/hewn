@@ -255,8 +255,49 @@ fn blows() {
     assert!(trunk > 0, "a falling trunk must still injure");
     println!("  A twig at 6 m/s leaves {twig} wounds and never holds more than {:.0}% of its energy. A trunk at 14 m/s leaves {trunk}.", share * 100.);
 }
+/// Someone runs at `pace` towards a heavy trunk that comes at `speed`.
+/// `gap` lies between the chest and the middle of the trunk at first.
+/// Returns the wounds and whether the two met.
+fn meeting_at(gap: f32, pace: f32, speed: f32) -> (usize, bool) {
+    let mut w = Box::new(World::new());
+    w.build(None).unwrap();
+    let mut eye = w.camera(0.);
+    let ahead = unit(v3(eye.forward().x, 0., eye.forward().z));
+    eye.p -= ahead * (pace * 0.35);
+    w.body.start(eye, false);
+    let mut stride = |w: &mut World| { eye.p += ahead * (pace / 120.); w.step(eye, 1. / 120.); };
+    for _ in 0..42 { stride(&mut w); }
+    assert!(distance(w.body.drift, ahead * pace) < 0.1, "{:?}", w.body.drift);
+    let mut shape = Mesh::default();
+    treeparts::record(&mut shape, 0x75a31);
+    treeparts::rod(&mut shape, -1, TreeRole::Trunk, -X * 1.5, X * 1.5, 0.12, 0.12, 10, 0x713220, treeparts::Species::Pine);
+    let x = cross(ahead, Y);
+    let mut body = Downwood { id: 0x75a31, shape, ..Default::default() };
+    body.pose = Frame { origin: w.body.pose[anatomy::CHEST].origin + ahead * gap, x, y: Y, z: cross(x, Y) };
+    assert!(body.wake());
+    body.motion.velocity = -ahead * speed;
+    w.forest.wood.push(body);
+    w.forest.rebuild(false);
+    for _ in 0..24 { stride(&mut w); }
+    (w.body.wounds.len(), !w.body.physics.segments.is_empty())
+}
+fn meeting(pace: f32, speed: f32) -> (usize, bool) { meeting_at(0.4, pace, speed) }
+/// Only the closing speed counts, whoever does the moving.
+fn closing() {
+    // The same trunk, met standing and by someone running with it.
+    let (standing, fleeing) = (meeting(0., 10.), meeting(-4., 10.));
+    assert!(standing.0 > 0 && fleeing == (0, true), "{standing:?} standing, {fleeing:?} running away");
+    // A slower one, met standing and by someone running into it.
+    let (standing, charging) = (meeting(0., 6.), meeting(4., 6.));
+    assert!(standing == (0, true) && charging.0 > 0, "{standing:?} standing, {charging:?} running into it");
+    // Already touching, so that only the matching speeds prevent a blow.
+    assert!(meeting_at(0.2, 0., 4.).1 && !meeting_at(0.2, -4., 4.).1, "wood that keeps pace with a runner strikes no blow");
+    assert_eq!(meeting(4., 0.2), (0, true), "slow wood pushes back at a runner without a wound");
+    println!("  A trunk at 6 m/s bruises someone standing and leaves {} wounds on someone running into it.", charging.0);
+}
 fn main() {
     blows();
+    closing();
     felled_pine();
     branch_and_stem();
     loose_wood(true);

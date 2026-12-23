@@ -229,7 +229,7 @@ pub mod work {
             if low < -0.38 { fail!("Too far below ground"); }
             if !tie_only && !j.hinge && low < 0.16 {
                 j.pose.origin.y -= low;
-                j.capacity = max(80., 1.4e6 * sq(a.diameter));
+                j.capacity = max(80., 1.4e6 * sq(a.diameter) * crate::world::treeparts::timber(&a.shape).strength);
                 j.pin = foot - Y * low;
                 return Ok(());
             }

@@ -101,14 +101,15 @@ impl Archery {
                     let point=blend(start,stop,t);
                     w.shaft_plants(s,brushed,point);brushed=point;
                     let body=w.person_mut(id).unwrap();
-                    let pass=body.sweep(start,end,fraction,edge,|_|s.energy());
-                    body.transfer(&pass,s.velocity,s.kilograms());
+                    let (drift,closing)=(body.drift,s.velocity-body.drift);
+                    let pass=body.sweep(start,end,fraction,edge,|_|0.5*s.kilograms()*length_squared(closing));
+                    body.transfer(&pass,closing,s.kilograms());
                     if pass.part>=0{
                         s.part=pass.part;s.patient=id;
                         s.lodge(&body.pose[s.part as usize],pass.anchor,Impact::Person);
                         return
                     }
-                    if pass.initial>0.{s.velocity*=(pass.energy/pass.initial).sqrt();}
+                    if pass.initial>0.{s.velocity=drift+closing*(pass.energy/pass.initial).sqrt();}
                 }
                 (initial,energy,lodged)=(0.,0.,None);
             }
@@ -294,6 +295,7 @@ impl Archery {
             body.place(eye, hold.frame.origin, hold.nock + eye.right() * 0.030, lift);
         } else { body.place(eye, V3::ZERO, V3::ZERO, 0.); }
         body.physics.step(w, &mut body.pose, dt, limp);
+        body.follow(dt);
         if !body.fluid.drops.is_empty() {
             let mut fluid = std::mem::take(&mut body.fluid);
             fluid.step(w, dt, |i, old| if old { body.previous[i as usize] } else { body.pose[i as usize] }, |p, d| body.contact(p, d, dt));

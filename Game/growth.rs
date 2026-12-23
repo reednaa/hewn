@@ -49,7 +49,7 @@ pub fn plant(g: &mut Mesh, revision: i32, species: Species, r: &mut RNG, base: V
 
 /// A stem follows `points`, each with its radius. Returns the limb of every piece.
 #[allow(clippy::too_many_arguments)]
-fn stem(g: &mut Mesh, mut parent: i32, role: TreeRole, points: &[(V3, f32)], sides: i32, bark: impl Fn(f32) -> C, species: Species) -> Vec<i32> {
+pub(crate) fn stem(g: &mut Mesh, mut parent: i32, role: TreeRole, points: &[(V3, f32)], sides: i32, bark: impl Fn(f32) -> C, species: Species) -> Vec<i32> {
     let n = points.len() - 1;
     let start = g.v.len();
     let limbs: Vec<i32> = (0..n).map(|i| {
@@ -92,22 +92,22 @@ fn mitre(g: &mut Mesh, start: usize, points: &[(V3, f32)], sides: i32) {
         }
     }
 }
-fn along(points: &[(V3, f32)], t: f32) -> (usize, V3, f32) {
+pub(crate) fn along(points: &[(V3, f32)], t: f32) -> (usize, V3, f32) {
     let x = saturate(t) * (points.len() - 1) as f32;
     let i = (x as usize).min(points.len() - 2);
     let f = x - i as f32;
     (i, blend(points[i].0, points[i + 1].0, f), blend(points[i].1, points[i + 1].1, f))
 }
 /// A point on the trunk at a fraction of the tree's height.
-fn at_height(points: &[(V3, f32)], y: f32) -> (usize, V3, f32) {
+pub(crate) fn at_height(points: &[(V3, f32)], y: f32) -> (usize, V3, f32) {
     let i = (1..points.len() - 1).find(|&i| points[i].0.y > y).unwrap_or(points.len() - 1) - 1;
     let f = saturate((y - points[i].0.y) / (points[i + 1].0.y - points[i].0.y));
     (i, blend(points[i].0, points[i + 1].0, f), blend(points[i].1, points[i + 1].1, f))
 }
-struct Shoot { species: Species, length: f32, width: f32, tint: C }
+pub(crate) struct Shoot { pub species: Species, pub length: f32, pub width: f32, pub tint: C }
 /// One plate of needles or leaves, lit as a part of the crown around `heart`.
 #[allow(clippy::too_many_arguments)]
-fn plate(g: &mut Mesh, r: &mut RNG, parent: i32, joint: V3, dir: V3, face: V3, s: &Shoot, light: f32, heart: V3) {
+pub(crate) fn plate(g: &mut Mesh, r: &mut RNG, parent: i32, joint: V3, dir: V3, face: V3, s: &Shoot, light: f32, heart: V3) {
     let first = g.v.len();
     let length = s.length * r.range(0.84, 1.16);
     let across = unit(cross(dir, face)) * (s.width * r.range(0.88, 1.14));
@@ -121,7 +121,7 @@ fn plate(g: &mut Mesh, r: &mut RNG, parent: i32, joint: V3, dir: V3, face: V3, s
 }
 /// Plates splayed about the end of a twig.
 #[allow(clippy::too_many_arguments)]
-fn tuft(g: &mut Mesh, r: &mut RNG, parent: i32, joint: V3, dir: V3, count: i32, spread: f32, s: &Shoot, light: f32, heart: V3) {
+pub(crate) fn tuft(g: &mut Mesh, r: &mut RNG, parent: i32, joint: V3, dir: V3, count: i32, spread: f32, s: &Shoot, light: f32, heart: V3) {
     let dir = unit(dir);
     let u = unit(cross(dir, if dir.y.abs() < 0.9 { Y } else { X }));
     let v = cross(u, dir);
@@ -134,7 +134,7 @@ fn tuft(g: &mut Mesh, r: &mut RNG, parent: i32, joint: V3, dir: V3, count: i32, 
         plate(g, r, parent, joint, d, unit(cross(cross(d, side), d) + Y * 0.5), s, light, heart);
     }
 }
-fn roots(g: &mut Mesh, r: &mut RNG, trunk: i32, base: V3, width: f32, count: i32, bark: C, species: Species) {
+pub(crate) fn roots(g: &mut Mesh, r: &mut RNG, trunk: i32, base: V3, width: f32, count: i32, bark: C, species: Species) {
     // Even the lowest felling cut must leave all roots on the stump.
     let collar = base + Y * min(0.30, width * 1.15);
     for i in 0..count {

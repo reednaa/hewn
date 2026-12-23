@@ -118,7 +118,11 @@ impl Scar {
     }
 }
 #[derive(Clone, Default, Debug)]
-pub struct Mesh { pub v: Vec<Vertex>, pub tree_id: u64, pub limbs: Vec<TreeLimb>, pub grids: Vec<WoodGrid>, pub scars: Vec<Scar> }
+pub struct Mesh {
+    pub v: Vec<Vertex>, pub tree_id: u64, pub limbs: Vec<TreeLimb>, pub grids: Vec<WoodGrid>, pub scars: Vec<Scar>,
+    /// How far rot has gone in this piece of wood, from 0 for sound to 255.
+    pub decay: u8,
+}
 impl Mesh {
     /// `tri` with an explicit normal.
     #[inline] pub fn tri_n(&mut self, a: V3, b: V3, c: V3, tint: C, m: u32, n: V3) {

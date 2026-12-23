@@ -6,9 +6,11 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
-pub const VERSION: i32 = 24;
+pub const VERSION: i32 = 25;
 /// The last version without a generator revision. Its worlds are all faceted.
 const UNREVISED: i32 = 23;
+/// The last version with two bits for the species of wood.
+const FOUR_SPECIES: i32 = 24;
 pub type Bytes = Vec<u8>;
 pub const MAX_SIZE: usize = 192 * 1024 * 1024;
 /// Implicit wood columns and layers in one file, at 8 bytes each.
@@ -308,6 +310,7 @@ impl<'a> Archive<'a> {
                 let word = |k: usize| u32::from_le_bytes(row[4 * k..4 * k + 4].try_into().unwrap());
                 Vertex { x: f32::from_bits(word(0)), y: f32::from_bits(word(1)), z: f32::from_bits(word(2)), albedo: word(3), normal: word(4), attrs: word(5) }
             }));
+            if self.import.is_some_and(|v| v <= FOUR_SPECIES) { m.v.iter_mut().for_each(Vertex::repack); }
             // A NaN fails the comparison as well.
             check(m.v.iter().all(|v| length_squared(v.pos()) < 4.0e6 && v.attrs & 255 <= LOOSE))?;
         } else {
@@ -330,7 +333,9 @@ impl<'a> Archive<'a> {
             ar.grid(g)?;
             check(uids.insert(g.uid) && limbs.iter().any(|l| l.uid == g.uid && l.role != TreeRole::Foliage))
         })?;
-        if self.unrevised() { Ok(()) } else { crate::scars::archive(self, m) }
+        if !self.unrevised() { crate::scars::archive(self, m)?; }
+        if self.import.is_none_or(|v| v > FOUR_SPECIES) { fields!(self; m.decay); }
+        Ok(())
     }
     /// Preserve the source taper and original addresses after a split.
     /// Recreate the implicit columns before restoring the excised atoms and
@@ -942,7 +947,9 @@ impl<'a> Archive<'a> {
         let mut nodes = std::mem::take(&mut s.nodes);
         let mut k = 0;
         let reach = if self.generated { 500. } else { 200. };
-        let result = self.list(&mut nodes, 12000, |ar, r| {
+        const MOST: usize = 32768;
+        let stones = if self.reading && self.generated && s.finds > 0 { nodes[s.finds..].to_vec() } else { Vec::new() };
+        let result = self.list(&mut nodes, MOST, |ar, r| {
             fields!(ar; r.p, r.tool, r.seed, r.dropped, r.axis);
             let mut implicit = false;
             if ar.generated {
@@ -962,8 +969,19 @@ impl<'a> Archive<'a> {
             check(r.objects.iter().all(|obj| obj.item == r.item()) && matches!(r.tool, Item::Count | Item::Pick))?;
             check(length(r.p) < reach && length(r.axis) < 1.01)
         });
+        // Entries are never removed, so a stone in the soil or its empty place
+        // comes first after the finds. A save without one is from before they
+        // existed. It gets them where a new world has them.
+        let mut added = Ok(());
+        if result.is_ok() && !stones.is_empty() && nodes.get(s.finds).is_none_or(|n| n.dropped) && nodes.len() >= s.finds {
+            let room = MOST - nodes.len();
+            let stones: Vec<_> = stones.into_iter().take(room).collect();
+            added = stones.iter().try_for_each(|n| check(self.held.insert(n.objects[0].id)));
+            nodes.splice(s.finds..s.finds, stones);
+        }
+        // The live world keeps its objects even when a save is refused.
         s.nodes = nodes;
-        result
+        result.and(added)
     }
     fn step(&mut self, s: &mut work::Step) -> Res {
         let op = s.op as u8;
@@ -1140,6 +1158,7 @@ impl<'a> Archive<'a> {
         fields!(self; version);
         if version != self.import.unwrap_or(VERSION) { return Err(Error(format!("World save version {version} is unsupported. Expected version {VERSION}."))); }
         // The caller grows the world first, with the generators named by `vintage`.
+        if !(WorldSpec::FACETED..=WorldSpec::REVISION).contains(&w.revision) { return Err(Error(format!("This world was grown by a newer version of the game (generator {}).", w.revision))); }
         if self.unrevised() { check(w.revision == WorldSpec::FACETED)?; } else { self.expect(w.revision)?; }
         for reference in [(WOOD_PITCH * 1.0e6).round() as i32, (mineral::PITCH * 1.0e6).round() as i32, w.scene, w.island, w.style as i32, w.study as i32] {
             self.expect(reference)?;
@@ -1196,14 +1215,14 @@ pub fn resume(fresh: &mut World, eye: &mut Eye, time: &mut f32, bytes: &[u8]) ->
     let (body, sum) = bytes.split_last_chunk().unwrap();
     check(u32::from_le_bytes(*sum) == checksum(body))?;
     let mut reader = Archive::reader(body);
-    reader.import = vintage(bytes).map(|v| v.0).filter(|v| matches!(v, 22 | 23));
+    reader.import = vintage(bytes).map(|v| v.0).filter(|v| matches!(v, 22..=24));
     reader.scene(fresh, eye, time)
 }
 /// One-way import into a fresh staged world. Never change an older file
 /// in place or infer missing mineral geometry from arbitrary cell addresses.
 pub fn import_survival(w:&mut World, eye:&mut Eye,time:&mut f32,bytes:&[u8])->Res {
     let Some((v,_))=vintage(bytes) else{return check(false)};
-    if matches!(v,VERSION|22|23){return resume(w,eye,time,bytes)}
+    if matches!(v,VERSION|22..=24){return resume(w,eye,time,bytes)}
     if !matches!(v,18|19){return Err(Error::new(format!("No survival importer for version {v}")))}
     check(bytes.len()<=MAX_SIZE)?;
     let (body,sum)=bytes.split_last_chunk().unwrap();

@@ -848,6 +848,20 @@ impl TimberDynamics {
         if !self.fitted() { return 0.; }
         1. / self.response(&self.spin(pose), pose, limb, point - self.center(pose), local(pose, point - pose.origin), n)
     }
+    /// Give way to something that itself moves at `other`, until the two
+    /// travel together along the push.
+    pub fn yield_to(&mut self, pose: &Frame, limb: i32, point: V3, requested: V3, other: V3) {
+        let size = length(requested);
+        if !self.fitted() || !(size > 0.) { return; }
+        let n = requested / size;
+        let (arm, body_point) = (point - self.center(pose), local(pose, point - pose.origin));
+        let spin = self.spin(pose);
+        let closing = dot(n, other - self.speed_at(pose, limb, arm, body_point));
+        let j = size.min(closing / self.response(&spin, pose, limb, arm, body_point, n));
+        if !(j > 0.) { return; }
+        self.push(&spin, pose, limb, arm, body_point, n * j);
+        self.wake();
+    }
     pub fn resist_branch(&mut self, pose: &Frame, limb: i32, point: V3, requested: V3) {
         if self.branches.index(limb) < 0 { self.bounded_impulse(pose, point, requested, 0.); return; }
         let size = length(requested);

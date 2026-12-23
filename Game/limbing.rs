@@ -290,7 +290,11 @@ impl Limbing {
             Actions::interact(w, job.start);
         }
     }
+    /// Stop any lengthy work on wood.
     pub fn cancel(w: &mut World) -> bool {
+        if crate::breaking::Breaking::cancel(w) {
+            return true;
+        }
         let Some(job) = w.limbing.take() else {
             return false;
         };

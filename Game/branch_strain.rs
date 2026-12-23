@@ -37,6 +37,8 @@ pub struct Bend {
     pub base: V3, pub axis: V3, pub pivot: V3,
     pub length: f32, pub inertia: f32, pub stiffness: f32, pub damping: f32, pub inverse: f32,
     pub section: f32, pub capacity: f32,
+    /// Of the wood itself, relative to pine, and its modulus in Pa.
+    pub strength: f32, pub modulus: f32,
     /// One bound per grain row. A zero `bending` still needs an exact solve.
     pub limits: Vec<BendLimit>,
     pub layout: Option<Arc<SectionLayout>>,
@@ -46,10 +48,14 @@ pub struct Bend {
     pub incident_weight: f32, pub incident_span: f32,
     pub deformation: Frame,
 }
+impl Bend {
+    /// Effective longitudinal modulus of green, compliant pine in Pa.
+    pub const PINE: f32 = 3.5e9;
+}
 impl Default for Bend {
     fn default() -> Bend {
         Bend { angle: V3::ZERO, rate: V3::ZERO, uid: 0, limb: -1, parent: -1, base: V3::ZERO, axis: V3::ZERO, pivot: V3::ZERO,
-            length: 0., inertia: 0., stiffness: 0., damping: 0., inverse: 0., section: 0., capacity: 1., limits: vec![], layout: None,
+            length: 0., inertia: 0., stiffness: 0., damping: 0., inverse: 0., section: 0., capacity: 1., strength: 1., modulus: Self::PINE, limits: vec![], layout: None,
             subtree_mass: 0., subtree_center: V3::ZERO, peak: V3::ZERO, incident: V3::ZERO, prior: V3::ZERO,
             incident_weight: 0., incident_span: 0., deformation: Frame::default() }
     }
@@ -61,8 +67,6 @@ impl Default for Bend {
 #[derive(Clone, Default, Debug)]
 pub struct BranchStrain { pub bends: Vec<Bend>, pub owner: Vec<i32>, pub source: u64 }
 impl BranchStrain {
-    /// Effective longitudinal modulus of this green, compliant wood in Pa.
-    pub const MODULUS: f32 = 3.5e9;
     #[inline(always)] pub fn index(&self, limb: i32) -> i32 { self.owner.get(limb as isize as usize).copied().unwrap_or(-1) }
     #[inline(always)] pub fn local(f: &Frame, p: V3) -> V3 { v3(dot(f.x, p), dot(f.y, p), dot(f.z, p)) }
     #[inline] pub fn compose(parent: &Frame, child: &Frame) -> Frame {
@@ -186,7 +190,9 @@ impl BranchStrain {
                 // tip displacement divided by length as its coordinate.
                 let u = l.r1 / l.r0;
                 let taper = (15. + u * (10. + u * (6. + u * (3. + u)))) / 105.;
-                b.stiffness = 9. * Self::MODULUS * b.section * taper / b.length;
+                let wood = treeparts::wood(m, l);
+                (b.strength, b.modulus) = (wood.strength, wood.modulus);
+                b.stiffness = 9. * b.modulus * b.section * taper / b.length;
                 while previous < old.len() && old[previous].uid < b.uid { previous += 1; }
                 if self.source == m.tree_id && previous < old.len() && old[previous].uid == b.uid {
                     let before = &mut old[previous];

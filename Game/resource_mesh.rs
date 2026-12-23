@@ -23,6 +23,10 @@ impl Resource {
     #[inline] pub fn count(&self) -> i32 { self.objects.len() as i32 }
     #[inline] pub fn item(&self) -> Item { self.objects.first().map_or(Item::Count, |a| a.item) }
     #[inline] pub fn solid(&self) -> bool { self.tool == Item::Pick || self.item() == Item::Log }
+    /// A natural stone sits in the soil until someone takes it.
+    pub fn sunk(&self) -> bool { !self.dropped && !self.posed && self.tool == Item::Count && self.item() == Item::Stone }
+    /// Set so low that things can be built or put down over it.
+    pub fn flush(&self) -> bool { self.sunk() && self.objects.iter().all(|a| a.length < 0.12) }
     pub fn radius(&self) -> f32 {
         if self.item() == Item::Log { return 0.5 * self.objects[0].length + 0.082; }
         if self.tool == Item::Pick { return 0.324; }
@@ -75,7 +79,9 @@ pub fn resting_frame(r: &Resource, a: &Artifact, slope: V2) -> shaping::Frame {
     let side = unit(cross(tangent, n));
     let mut frame = shaping::Frame { origin, x: side, y: tangent, z: n };
     if a.item == Item::Stone {
-        let axis = unit(n * random.range(0.27, 1.36) + tangent);
+        // In the ground a stone lies on its side. Thrown down it may lean.
+        let lean = random.range(0.27, 1.36);
+        let axis = unit(n * if r.sunk() { 0.2 * lean } else { lean } + tangent);
         frame = shaping::along_ref(origin, axis, side);
     }
     // Seat the lowest actual vertex on the support plane. A buried nodule
@@ -85,7 +91,8 @@ pub fn resting_frame(r: &Resource, a: &Artifact, slope: V2) -> shaping::Frame {
         let q = frame.direction(v.pos());
         low = min(low, q.y - dot(q.xz(), slope));
     }
-    frame.origin.y -= low * if r.tool == Item::Pick { 0.31 } else { 1. };
+    let bare = if r.tool == Item::Pick { 0.31 } else if r.sunk() { 0.05 + 0.75 * random2(a.seed as i32, 3, 7) } else { 1. };
+    frame.origin.y -= low * bare;
     if a.item == Item::Stick && !r.dropped { frame.origin.y += (rank % 4) as f32 * 0.009; }
     frame
 }

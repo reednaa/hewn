@@ -44,7 +44,7 @@ fn main() {
     std::thread::scope(|s| for path in files.chunks(files.len().div_ceil(3)) { s.spawn(move || for path in path {
         let old = std::fs::read(path).unwrap();
         let (mut w, eye, time) = restore(&old);
-        assert_eq!(w.revision, WorldSpec::FACETED);
+        assert_eq!(w.revision, archive::vintage(&old).unwrap().1);
         let cut = w.forest.trees.iter().filter(|t| t.cut.changed).count();
         let bytes = archive::capture(&mut w, eye, time).unwrap();
         let (mut copy, e, t) = restore(&bytes);

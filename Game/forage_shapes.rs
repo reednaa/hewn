@@ -144,7 +144,22 @@ pub fn chert(a: &mut Artifact, r: &mut RNG, embedded: bool) {
 
 /// Start from the saved stone's own seed. Valley sites and cluster ranks
 /// stay stable even when a particular cobble is much larger than its neighbours.
-pub fn loose_stone(id: u64, slot: i32, water: bool) -> ArtifactRef {
+pub fn loose_stone(id: u64, slot: i32, water: bool) -> ArtifactRef { cobble(id, slot, water, None) }
+/// A field stone set in the soil, `size` metres long. The river or the frost
+/// has rounded it, so it shows its rock rather than a broken face.
+pub fn field_stone(id: u64, size: f32, rock: u32) -> ArtifactRef {
+    let mut stone = cobble(id, 0, true, Some(size));
+    let a = std::sync::Arc::make_mut(&mut stone);
+    let old: Vec<(V3, V3)> = a.shape.v.iter().map(|v| (v.pos(), v.normal_vector())).collect();
+    for v in &mut a.shape.v {
+        let p = v.pos();
+        let n = old.iter().filter(|o| distance_squared(o.0, p) < 1.0e-9).fold(V3::ZERO, |n, o| n + o.1);
+        v.normal = Vertex::encode(unit(n));
+        v.albedo = v.albedo & 0xffffff | (rock + 1) << 24;
+    }
+    stone
+}
+fn cobble(id: u64, slot: i32, water: bool, size: Option<f32>) -> ArtifactRef {
     let mut stone = grow(Item::Stone, id, slot, false, false);
     let a = std::sync::Arc::make_mut(&mut stone);
     let mut r = RNG::new(hash32(a.seed ^ 0x16b59ac3));
@@ -155,7 +170,7 @@ pub fn loose_stone(id: u64, slot: i32, water: bool) -> ArtifactRef {
         87..=97 => r.range(0.152, 0.204),
         _ => r.range(0.204, 0.32),
     };
-    let scale = length / a.length;
+    let scale = size.unwrap_or(length) / a.length;
     let wide = r.range(0.74, 1.24);
     let flat = if water { r.range(0.54, 0.92) } else { r.range(0.69, 1.14) };
     let shear = r.range(-0.15, 0.15);
