@@ -745,7 +745,8 @@ impl Actions {
             }
             if w.limbing.is_some() { crate::limbing::Limbing::tick(w, eye, TICK); }
             if w.party.active!=crate::party::HOST {
-                Archery::animate_player(w,TICK,eye);
+                let view = if w.arm.active || w.body.active { Self::interpolate(arm_start, eye, fraction) } else { eye };
+                Archery::animate_player(w, TICK, view);
                 continue;
             }
             w.age += 1;

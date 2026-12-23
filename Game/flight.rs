@@ -224,20 +224,23 @@ impl Thrown {
         } else {
             self.pose = hit.tool_pose;
             let n = hit.normal;
-            let approach = max(0., -dot(self.velocity, n));
+            // A person carries the surface along with them.
+            let drift = if hit.surface == Impact::Person { w.person(hit.patient).map_or(V3::ZERO, |b| b.drift) } else { V3::ZERO };
+            let closing = self.velocity - drift;
+            let approach = max(0., -dot(closing, n));
             let sample = self.skin.samples.iter().position(|&p| p == hit.tool_point);
             let stone = sample.is_some_and(|i| matches!(self.materials[i], STONE | STEEL));
             let normal_energy = 0.5 * kg * sq(approach);
-            hit.energy = 0.5 * kg * length_squared(self.velocity);
+            hit.energy = 0.5 * kg * length_squared(closing);
             hit.momentum = kg * approach;
             let area = if stone { 0.000045 } else { clamp(sq(self.object.diameter) * 0.26, 0.00008, 0.0019) };
             let spent = FreeImpact::transfer(w, hit.clone(), area, stone);
             let left = max(0., normal_energy - spent);
             if stone && hit.material == STONE { self.chip(w, &hit, 0.095 * left); }
             // Rebound is limited by the remaining normal energy.
-            let tangent = self.velocity - n * dot(n, self.velocity);
+            let tangent = closing - n * dot(n, closing);
             let rebound = min(approach * 0.31, (2. * left / self.skin.kg).sqrt());
-            self.velocity = tangent * 0.63 + n * rebound;
+            self.velocity = drift + tangent * 0.63 + n * rebound;
             self.omega *= 0.57;
             self.pose.origin += n * 0.0025;
             self.rebounds += 1;
