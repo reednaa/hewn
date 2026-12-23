@@ -410,6 +410,10 @@ name = "frame_rate"
 path = "Trials/Performance/frame_rate.rs"
 
 [[example]]
+name = "traverse"
+path = "Trials/Landscape/traverse.rs"
+
+[[example]]
 name = "dense_grove"
 path = "Trials/Performance/dense_grove.rs"
 

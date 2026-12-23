@@ -194,7 +194,10 @@ impl Trees {
 
 /// One water tick can be projected by several frames in flight.
 #[derive(Default)]
-struct RiverUpload { data: Option<Buffer>, readers: Vec<Commands> }
+struct RiverUpload { data: Option<Buffer>, readers: Vec<Commands>, revision: i32 }
+/// Wet cells of one tile of a wide land, singly and in squares of four.
+#[derive(Clone, Default)]
+struct RiverTile { range: V2, cells: Vec<i32>, squares: Vec<i32> }
 
 /// The matching renderer owns the prepared geometry, upload slots, HUD
 /// and targets exclusively until encode returns. No reference to World.
@@ -211,6 +214,9 @@ pub struct Renderer {
     marker_count: usize,
     pub valley_draw: ValleyDraw,
     river_uploads: [RiverUpload; 2],
+    river_parts: Vec<RiverTile>,
+    river_seen: i32,
+    river_eye: V2,
     river_indices: Buffer,
     wet_cells: Vec<i32>,
     river_targets: Vec<V2>,
@@ -443,7 +449,7 @@ impl Renderer {
         let less = device.newDepthStencilStateWithDescriptor(&ds).ok_or_else(|| Error::new("Depth state unavailable"))?;
         Ok(Renderer {
             humans, valley_draw: ValleyDraw::default(),
-            river_uploads: Default::default(), river_indices, wet_cells: Vec::new(), river_targets: Vec::new(),
+            river_uploads: Default::default(), river_parts: Vec::new(), river_seen: -1, river_eye: V2::ZERO, river_indices, wet_cells: Vec::new(), river_targets: Vec::new(),
             level_revision: -1, river_camera: Camera::default(),
             river_offset: V2::ZERO, river_level: 0., river_tiles: Vec::new(),
             hud,
@@ -467,6 +473,59 @@ impl Renderer {
         })
     }
 
+    /// `bound_river` for a wide land. Only tiles that changed are looked at,
+    /// and only water that can be seen from the eye is drawn.
+    fn gather_river(&mut self, water: &WaterSystem, eye: V2) {
+        const TILE: usize = WaterSystem::TILE;
+        const SQUARE: usize = 4;
+        // Every cell up to here, and squares of cells to the end of sight.
+        const FINE: f32 = 80.;
+        const FAR: f32 = 460.;
+        let n = water.n() as usize;
+        let side = n.div_ceil(TILE);
+        let seen = self.river_seen;
+        self.river_parts.resize(side * side, RiverTile::default());
+        let mut rows: Vec<&mut [RiverTile]> = self.river_parts.chunks_mut(side).collect();
+        crate::work_ranges::work_each(&mut rows, |row, parts| for (k, part) in parts.iter_mut().enumerate() {
+            let t = row * side + k;
+            if water.stamps[t] <= seen { continue; }
+            let (x0, z0) = (t % side * TILE, t / side * TILE);
+            part.cells.clear();
+            part.squares.clear();
+            part.range = V2::splat(f32::INFINITY);
+            for z in z0..(z0 + TILE).min(n) { for x in x0..(x0 + TILE).min(n) {
+                let h = water.surface[z * n + x];
+                if h.y <= 0.001 { continue; }
+                part.cells.push((z * n + x) as i32);
+                part.range = vmin(part.range, v2(h.x, -h.x));
+                let square = (z / SQUARE * SQUARE * n + x / SQUARE * SQUARE) as i32 | 2 << 24;
+                if !part.squares.contains(&square) { part.squares.push(square); }
+            } }
+        });
+        self.river_seen = water.revision;
+        self.river_eye = eye;
+        self.wet_cells.clear();
+        self.river_targets.clear();
+        self.river_tiles.clear();
+        let width = TILE as f32 * WaterSystem::PITCH;
+        for (t, part) in self.river_parts.iter().enumerate() {
+            if part.cells.is_empty() { continue; }
+            let (i, j) = (t % side, t / side);
+            let lo = v2(i as f32, j as f32) * width - water.extent.half();
+            let d = distance(eye, vclamp(eye, lo, lo + width));
+            if d > FAR { continue; }
+            if d < FINE {
+                self.wet_cells.extend_from_slice(&part.cells);
+                self.river_targets.extend(part.cells.iter().filter(|&&id| water.surface[id as usize].y >= 0.01).map(|&id| water.position(id)));
+            } else { self.wet_cells.extend_from_slice(&part.squares); }
+            let mut h = part.range;
+            for y in j.saturating_sub(1)..=(j + 1).min(side - 1) { for x in i.saturating_sub(1)..=(i + 1).min(side - 1) {
+                let next = &self.river_parts[y * side + x];
+                if !next.cells.is_empty() { h = vmin(h, next.range); }
+            } }
+            self.river_tiles.push(Bounds { lo: up(lo, h.x) - 0.01, hi: up(lo + width, -h.y) + 0.01 });
+        }
+    }
     fn bound_river(&mut self, surface: &WaterSystem) {
         // Every corner in waterLevel() averages up to four wet neighbours.
         // The vertical range of a tile and its eight neighbours encloses
@@ -530,8 +589,9 @@ impl Renderer {
         let b = vmin(size, (hi + 1.) * 0.5 * size + 2.);
         self.water.constrain(size, [a.x as u32, a.y as u32, b.x as u32, b.y as u32]);
     }
-    fn upload_river(&mut self, water: &WaterSystem, offset: usize) -> Res {
-        self.bound_river(water);
+    fn upload_river(&mut self, water: &WaterSystem, offset: usize, eye: V2) -> Res {
+        let wide = !water.stamps.is_empty();
+        if wide { self.gather_river(water, eye); } else { self.bound_river(water); }
         if self.wet_cells.is_empty() { return Ok(()); }
         // Try the previous tick's buffer when the current projection is
         // still pending. If both are busy, Metal retains the replaced one.
@@ -539,14 +599,26 @@ impl Renderer {
         let slot = &mut self.river_uploads[0];
         let bytes = offset + size_of_val(&self.wet_cells[..]);
         if !slot.readers.is_empty() || slot.data.as_ref().is_none_or(|b| b.size() < bytes) {
-            slot.data = Some(FrameUpload::buffer(&self.device, bytes + 4096)?);
+            // The number of cells in sight changes while somebody walks.
+            let spare = if wide { 4 * self.wet_cells.len() } else { 0 };
+            slot.data = Some(FrameUpload::buffer(&self.device, bytes + spare + 4096)?);
             slot.readers.clear();
+            slot.revision = -1;
         }
         // One upload holds the grid followed by the active cell IDs.
         let data = slot.data.as_ref().unwrap();
         // SAFETY: the buffer is new or all its readers have completed.
         unsafe {
-            data.write(0, &water.surface);
+            if wide && slot.revision >= 0 {
+                const TILE: usize = WaterSystem::TILE;
+                let n = water.n() as usize;
+                let side = n.div_ceil(TILE);
+                for (t, _) in water.stamps.iter().enumerate().filter(|(_, s)| **s > slot.revision) {
+                    let (x, z) = (t % side * TILE, t / side * TILE);
+                    for z in z..(z + TILE).min(n) { data.write(z * n + x, &water.surface[z * n + x..z * n + (x + TILE).min(n)]); }
+                }
+            } else { data.write(0, &water.surface); }
+            slot.revision = water.revision;
             data.write(offset / size_of::<i32>(), &self.wet_cells);
         }
         Ok(())
@@ -561,16 +633,17 @@ impl Renderer {
         // either changes, while shading waves and reflections every frame.
         let camera = Camera { eye: u.eye.xyz(), right: u.right, top: u.top, axis: u.axis, revision: w.bed.revision };
         for slot in &mut self.river_uploads { slot.readers.retain(|r| !done(r)); }
-        if self.level_revision == water.revision && camera == self.river_camera && u.screen.zw() == self.river_offset { return Ok(()); }
+        let eye = v2(u.eye.x, u.eye.z);
+        let moved = !water.stamps.is_empty() && distance_squared(eye, self.river_eye) > sq(6.);
+        if !moved && self.level_revision == water.revision && camera == self.river_camera && u.screen.zw() == self.river_offset { return Ok(()); }
         let offset = size_of_val(&water.surface[..]);
-        if self.level_revision != water.revision {
-            self.upload_river(water, offset)?;
+        if moved || self.level_revision != water.revision {
+            self.upload_river(water, offset, eye)?;
             self.level_revision = water.revision;
         }
         self.water.ready = false;
         self.river_camera = camera;
         self.river_offset = u.screen.zw();
-        let eye = v2(u.eye.x, u.eye.z);
         let mut level = water.height(eye);
         if level < -900. {
             let mut nearest = f32::INFINITY;
@@ -1068,6 +1141,8 @@ impl Renderer {
         self.flowers=crate::flower_compute::Flowers::new(&self.device,w);
         self.level_revision = -1;
         self.river_uploads = Default::default();
+        self.river_parts.clear();
+        self.river_seen = -1;
         self.wet_cells.clear();
         self.river_targets.clear();
         self.horizon = Geometry::default();

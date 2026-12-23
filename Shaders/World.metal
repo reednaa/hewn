@@ -54,12 +54,19 @@ float4 project(float3 p,constant U& u){
 }
 vertex float4 waterLevel(uint v [[vertex_id]],uint k [[instance_id]],
         device const float2* heads [[buffer(0)]],constant U& u [[buffer(1)]],device const int* ids [[buffer(2)]]){
-    int n=int(u.hydro.z),id=ids[k];
-    int x=id%n+int(v==2||v==4||v==5),z=id/n+int(v==1||v==2||v==4);
+    // Far water is drawn in squares of several cells. The top byte is the
+    // binary logarithm of their side.
+    int n=int(u.hydro.z),side=1<<(ids[k]>>24),id=ids[k]&0xffffff;
+    int x=id%n+side*int(v==2||v==4||v==5),z=id/n+side*int(v==1||v==2||v==4);
     float sum=0,count=0;
     for(int i=-1;i<1;i++)for(int j=-1;j<1;j++){
         int addr=clamp(z+j,0,n-1)*n+clamp(x+i,0,n-1);
         float2 h=heads[addr];
+        if(h.y>.001){sum+=h.x;count++;}
+    }
+    // The corner of a large square may be dry. Take the water inside it.
+    if(count==0)for(int i=0;i<side;i++)for(int j=0;j<side;j++){
+        float2 h=heads[min(id/n+j,n-1)*n+min(id%n+i,n-1)];
         if(h.y>.001){sum+=h.x;count++;}
     }
     float2 p=(float2(x,z)-n*.5)*u.hydro.w;

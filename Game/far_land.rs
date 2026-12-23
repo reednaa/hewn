@@ -69,27 +69,27 @@ pub(crate) fn tree(m: &mut Mesh, t: &Stem, y: f32, tint: C) {
     let bark = match t.species { Species::Birch => 0xd8d2c4, Species::Pine => 0x8d6a4c, Species::Fir => 0x5b4636, _ => 0x5f5140 };
     if t.dead { stem(m, foot, h * 0.85, wide, 0x857a6b); return; }
     match t.species {
-        Species::Fir => {
-            stem(m, foot, h * 0.3, wide, bark);
-            // Skirts of boughs, each narrower than the one below.
+        Species::Fir | Species::Pine => {
+            // Skirts of boughs, each narrower than the one below. A pine
+            // starts higher up and is looser.
+            let pine = t.species == Species::Pine;
+            let (open, taper, reach) = match (pine, h > 4.) { (true, true) => (0.34, 0.5, 1.15), (true, false) => (0.16, 0.6, 1.05), _ => (0.1, 0.72, 0.95) };
+            stem(m, foot, h * (open + 0.3), wide, bark);
+            let span = 1. - open;
             for k in 0..3 {
                 let s = k as f32 / 3.;
-                let (low, tip) = (h * (0.1 + 0.8 * s), h * min(1., 0.52 + 0.8 * s));
-                let spread = max(0.12 * h, t.crown * 0.92) * (1. - 0.72 * s);
+                let low = h * (open + span * 0.88 * s);
+                let tip = h * min(1., open + span * (0.52 + 0.8 * s));
+                let spread = max(0.13 * h, t.crown * reach) * (1. - taper * s);
                 let turn = r.f() * TAU;
-                let rim: Vec<V3> = (0..6).map(|i| foot + radial(turn + i as f32 * TAU / 6.) * (spread * r.range(0.78, 1.15)) + Y * (low + r.range(-0.03, 0.03) * h)).collect();
-                for i in 0..6 { leaf(m, rim[(i + 1) % 6], rim[i], foot + Y * tip, foot + Y * low, tint, foot.y, foot.y + h); }
+                let rim: Vec<V3> = (0..7).map(|i| foot + radial(turn + i as f32 * TAU / 7.) * (spread * r.range(0.62, 1.2)) + Y * (low + r.range(-0.045, 0.045) * h)).collect();
+                for i in 0..7 { leaf(m, rim[(i + 1) % 7], rim[i], foot + Y * tip, foot + Y * low, tint, foot.y + h * open * 0.6, foot.y + h); }
             }
-        }
-        Species::Pine => {
-            let open = if h > 4. { 0.46 } else { 0.18 };
-            stem(m, foot, h * (open + 0.25), wide, bark);
-            lump(m, &mut r, foot, h * open, h, max(0.1 * h, t.crown * 0.85), 5, tint);
         }
         _ => {
             let open = if h > 3. { 0.24 } else { 0.08 };
             stem(m, foot, h * (open + 0.25), wide, bark);
-            lump(m, &mut r, foot, h * open, h, max(0.12 * h, t.crown * 0.95), 6, tint);
+            lump(m, &mut r, foot, h * open, h, max(0.17 * h, t.crown * 1.2), 6, tint);
         }
     }
 }

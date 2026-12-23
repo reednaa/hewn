@@ -2,6 +2,7 @@ pub use crate::bed::*;
 use crate::contact::ContactIndex;
 use crate::mesh::TreeRole;
 use crate::world::World;
+use crate::work_ranges::{Shared, work_ranges};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -258,7 +259,6 @@ impl Flow {
     /// change of each is noted. Returns the depth that they gained in total,
     /// all of which crossed the border to water that sleeps.
     fn step_awake(&mut self, barriers: &Barriers, dt: f32, active: Range<usize>, tiles: &[u128], mut awake: Option<(&[u128], &mut [f32])>) -> f64 {
-        let mut gained = 0.;
         let wide = self.n + 2;
         let side = self.side();
         let mut spans = std::mem::take(&mut self.spans);
@@ -293,11 +293,29 @@ impl Flow {
                 for ((h, b), d) in head[cells.clone()].iter_mut().zip(&bed[cells.clone()]).zip(&depth[cells]) { *h = b + *d as f32; }
             }
         }
-        for (base, r) in rows {
-            let k = span(*base, r);
-            let (e, s) = (k.start + 1..k.end + 1, k.start + wide..k.end + wide);
-            Self::flux(&mut qx[k.clone()], [&head[k.clone()], &head[e.clone()]], [&bed[k.clone()], &bed[e]], dt);
-            Self::flux(&mut qz[k.clone()], [&head[k.clone()], &head[s.clone()]], [&bed[k], &bed[s]], dt);
+        // Bands of whole tile rows run side by side. How they are cut depends
+        // on the water alone, so every machine adds up the same numbers.
+        let mut bands: Vec<Range<usize>> = Vec::new();
+        const JOBS: usize = 6;
+        let aim = if awake.is_some() && rows.len() > 96 { rows.len().div_ceil(JOBS) } else { rows.len().max(1) };
+        for (i, w) in rows.iter().enumerate() {
+            let tile = |base: usize| (base / wide).saturating_sub(1) / Self::TILE;
+            match bands.last_mut() {
+                Some(b) if b.len() < aim || tile(rows[i - 1].0) == tile(w.0) => b.end = i + 1,
+                _ => bands.push(i..i + 1),
+            }
+        }
+        let bands = &bands[..];
+        {
+            let (x, z, head, bed) = (Shared::new(qx), Shared::new(qz), &head[..], &bed[..]);
+            work_ranges(bands.len(), |j| for (base, r) in &rows[bands[j].clone()] {
+                let k = span(*base, r);
+                let (e, s) = (k.start + 1..k.end + 1, k.start + wide..k.end + wide);
+                // SAFETY: spans never overlap, and each belongs to one band.
+                let (qx, qz) = unsafe { (x.range(k.start, k.end), z.range(k.start, k.end)) };
+                Self::flux(qx, [&head[k.clone()], &head[e.clone()]], [&bed[k.clone()], &bed[e]], dt);
+                Self::flux(qz, [&head[k.clone()], &head[s.clone()]], [&bed[k], &bed[s]], dt);
+            });
         }
         for b in &barriers.faces {
             let i = Self::place(wide - 2, b.face / 2);
@@ -306,56 +324,72 @@ impl Flow {
         }
         // The share of its outflow that each cell can supply.
         let scale = dt / WaterSystem::PITCH;
-        for (base, r) in rows.iter().filter(|r| r.0 > 0) {
-            let k = base + r.start.max(1)..base + r.end.min(wide - 1);
-            let n = k.len();
-            let (out, depth) = (&mut share[k.clone()], &depth[k.clone()]);
-            let (e, w) = (&qx[k.clone()], &qx[k.start - 1..][..n]);
-            let (s, u) = (&qz[k.clone()], &qz[k.start - wide..][..n]);
-            for i in 0..n {
-                let o = (e[i].max(0.) - w[i].min(0.) + s[i].max(0.) - u[i].min(0.)) * scale;
-                // The margin covers rounding, so a depth never turns negative.
-                out[i] = (depth[i] as f32 * 0.999999 / o.max(1.0e-30)).min(1.);
-            }
+        {
+            let (share, qx, qz, depth) = (Shared::new(share), &qx[..], &qz[..], &depth[..]);
+            work_ranges(bands.len(), |j| for (base, r) in rows[bands[j].clone()].iter().filter(|r| r.0 > 0) {
+                let k = base + r.start.max(1)..base + r.end.min(wide - 1);
+                let n = k.len();
+                // SAFETY: as above.
+                let (out, depth) = (unsafe { share.range(k.start, k.end) }, &depth[k.clone()]);
+                let (e, w) = (&qx[k.clone()], &qx[k.start - 1..][..n]);
+                let (s, u) = (&qz[k.clone()], &qz[k.start - wide..][..n]);
+                for i in 0..n {
+                    let o = (e[i].max(0.) - w[i].min(0.) + s[i].max(0.) - u[i].min(0.)) * scale;
+                    // The margin covers rounding, so a depth never turns negative.
+                    out[i] = (depth[i] as f32 * 0.999999 / o.max(1.0e-30)).min(1.);
+                }
+            });
         }
-        for (base, r) in rows {
-            let k = span(*base, r);
-            let n = k.len();
-            let (own, e, s) = (&share[k.clone()], &share[k.start + 1..][..n], &share[k.start + wide..][..n]);
-            let (qx, qz) = (&mut qx[k.clone()], &mut qz[k]);
-            for i in 0..n {
-                qx[i] *= if qx[i] > 0. { own[i] } else { e[i] };
-                qz[i] *= if qz[i] > 0. { own[i] } else { s[i] };
-            }
+        {
+            let (share, x, z) = (&share[..], Shared::new(qx), Shared::new(qz));
+            work_ranges(bands.len(), |j| for (base, r) in &rows[bands[j].clone()] {
+                let k = span(*base, r);
+                let n = k.len();
+                let (own, e, s) = (&share[k.clone()], &share[k.start + 1..][..n], &share[k.start + wide..][..n]);
+                // SAFETY: as above.
+                let (qx, qz) = unsafe { (x.range(k.start, k.end), z.range(k.start, k.end)) };
+                for i in 0..n {
+                    qx[i] *= if qx[i] > 0. { own[i] } else { e[i] };
+                    qz[i] *= if qz[i] > 0. { own[i] } else { s[i] };
+                }
+            });
         }
         let scale = dt as f64 / WaterSystem::PITCH as f64;
-        for (base, r) in rows.iter().filter(|r| r.0 > 0) {
-            let k = base + r.start.max(1)..base + r.end.min(wide - 1);
-            let n = k.len();
-            let (e, w) = (&qx[k.clone()], &qx[k.start - 1..][..n]);
-            let (s, u) = (&qz[k.clone()], &qz[k.start - wide..][..n]);
-            let depth = &mut depth[k];
-            let Some((mask, change)) = &mut awake else {
-                for i in 0..n { depth[i] += (w[i] as f64 - e[i] as f64 + (u[i] as f64 - s[i] as f64)) * scale; }
-                continue;
-            };
-            let (row, first) = ((base / wide - 1) / Self::TILE, r.start.max(1) - 1);
-            let mut i = 0;
-            while i < n {
-                let tile = (first + i) / Self::TILE;
-                let end = ((tile + 1) * Self::TILE - first).min(n);
-                if mask[row] >> tile & 1 != 0 {
-                    let most = &mut change[row * side + tile];
-                    for i in i..end {
-                        let d = (w[i] as f64 - e[i] as f64 + (u[i] as f64 - s[i] as f64)) * scale;
-                        depth[i] += d;
-                        gained += d;
-                        *most = most.max(d.abs() as f32);
+        let mut gains = vec![0f64; bands.len()];
+        {
+            let (qx, qz, depth, gains) = (&qx[..], &qz[..], Shared::new(depth), Shared::new(&mut gains));
+            let awake = awake.as_mut().map(|(mask, change)| (*mask, Shared::new(change)));
+            work_ranges(bands.len(), |j| for (base, r) in rows[bands[j].clone()].iter().filter(|r| r.0 > 0) {
+                let k = base + r.start.max(1)..base + r.end.min(wide - 1);
+                let n = k.len();
+                let (e, w) = (&qx[k.clone()], &qx[k.start - 1..][..n]);
+                let (s, u) = (&qz[k.clone()], &qz[k.start - wide..][..n]);
+                // SAFETY: as above, with one total for each band.
+                let (depth, gained) = unsafe { (depth.range(k.start, k.end), gains.at(j)) };
+                let Some((mask, change)) = &awake else {
+                    for i in 0..n { depth[i] += (w[i] as f64 - e[i] as f64 + (u[i] as f64 - s[i] as f64)) * scale; }
+                    continue;
+                };
+                let (row, first) = ((base / wide - 1) / Self::TILE, r.start.max(1) - 1);
+                let mut i = 0;
+                while i < n {
+                    let tile = (first + i) / Self::TILE;
+                    let end = ((tile + 1) * Self::TILE - first).min(n);
+                    if mask[row] >> tile & 1 != 0 {
+                        // SAFETY: a band holds whole rows of tiles.
+                        let most = unsafe { change.at(row * side + tile) };
+                        for i in i..end {
+                            let d = (w[i] as f64 - e[i] as f64 + (u[i] as f64 - s[i] as f64)) * scale;
+                            depth[i] += d;
+                            *gained += d;
+                            *most = most.max(d.abs() as f32);
+                        }
                     }
+                    i = end;
                 }
-                i = end;
-            }
+            });
         }
+        let gained = gains.iter().sum();
         for (base, r) in rows.iter().filter(|r| r.0 > 0) {
             let row = &mut self.rows[base / wide];
             for x in r.clone() { if depth[base + x] > 0. { *row = (row.0.min(x), row.1.max(x + 1)); break; } }
@@ -400,6 +434,8 @@ pub struct WaterSystem {
     pub(crate) awake: Vec<u128>,
     /// Ticks since each tile last changed much.
     pub(crate) calm: Vec<u16>,
+    /// The revision at which each tile of a wide land last changed.
+    pub(crate) stamps: Vec<i32>,
     /// Level and depth of each cell for the renderer.
     pub surface: Vec<V2>,
 }
@@ -407,7 +443,7 @@ impl Default for WaterSystem {
     fn default() -> Self {
         WaterSystem { extent: Extent::default(), cells: Vec::new(), flow: Flow::default(), route: Vec::new(), boundary: Vec::new(), wet: Vec::new(),
             rock: Barriers::default(), all: Barriers::default(), inspected: Vec::new(), projected: Vec::new(), mapped: 0,
-            structure: None, stone: None, remainder: 0., initial: 0., incoming: 0., outgoing: 0., supply: 0., spring: -1, revision: 0, heads: Vec::new(), still: Vec::new(), edge: Vec::new(), awake: Vec::new(), calm: Vec::new(),
+            structure: None, stone: None, remainder: 0., initial: 0., incoming: 0., outgoing: 0., supply: 0., spring: -1, revision: 0, heads: Vec::new(), still: Vec::new(), edge: Vec::new(), awake: Vec::new(), calm: Vec::new(), stamps: Vec::new(),
             surface: Vec::new() }
     }
 }
@@ -482,6 +518,7 @@ impl WaterSystem {
             let side = (self.n() as usize).div_ceil(Flow::TILE);
             self.awake = vec![0; side];
             self.calm = vec![0; side * side];
+            self.stamps = vec![0; side * side];
             for (p, flow) in shed.sources() {
                 let i = self.id(p);
                 if i < 0 { continue; }
@@ -510,6 +547,7 @@ impl WaterSystem {
             self.show(i);
         }
         for k in 0..self.heads.len() { self.activate(self.heads[k].0); }
+        self.stamps.fill(self.revision + 1);
         self.revision += 1;
     }
     pub fn barriers(w: &mut World) {
@@ -671,6 +709,8 @@ impl WaterSystem {
         self.show(i);
         if !self.awake.is_empty() { self.rouse(self.position(i), 1.); }
     }
+    /// Cells along one side of a tile.
+    pub(crate) const TILE: usize = Flow::TILE;
     /// How many tiles are awake. None in a small world, where all water is.
     pub fn waking(&self) -> Option<u32> { (!self.awake.is_empty()).then(|| self.awake.iter().map(|m| m.count_ones()).sum()) }
     /// Wake the water within `reach` metres of a place.
@@ -739,6 +779,7 @@ impl WaterSystem {
         }
         self.awake = next;
         self.revision += 1;
+        for (z, m) in around.iter().enumerate() { for x in 0..side { if m >> x & 1 != 0 { self.stamps[z * side + x] = self.revision; } } }
     }
     /// Bed height changes consume space, never water. Recompute from
     /// original columns so a second edit and a reload agree exactly.
