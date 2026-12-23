@@ -284,7 +284,10 @@ Skin groundface(float3 p,float3 n,uint cover,float3 color,float pixel,float dry,
     Skin s;
     s.gloss=0.;
     // Bare soil: crumbs, small stones and paler sand near the water.
-    float sand=cover==1u?1.:smoothstep(.62,.82,luma);
+    // A gravel bed is packed stones, with sand between them by the water and
+    // the soil of the place farther up.
+    bool bed=cover==4u;
+    float sand=cover==1u?1.:max(smoothstep(.62,.82,luma),bed?1.-smoothstep(.45,.85,dry):0.);
     float3 loam=mix(float3(.315,.235,.165),float3(.47,.365,.255),broad)*(.82+.36*medium);
     float3 beach=mix(float3(.66,.565,.43),float3(.80,.72,.585),broad)*(.93+.14*medium);
     float3 soil=mix(loam,beach,sand);
@@ -298,24 +301,38 @@ Skin groundface(float3 p,float3 n,uint cover,float3 color,float pixel,float dry,
         float size=k?27.:9.5;
         float seen=resolve(.8/size,pixel);
         if(seen<=0.)continue;
-        float2 stone=pebbles(q*size+13.*k,(.09+.45*gravel)*(cover==1u?1.:.55)*(1.-.75*grown));
+        float2 stone=pebbles(q*size+13.*k,(bed?.42+.30*gravel:(.09+.45*gravel)*(cover==1u?1.:.55))*(1.-.75*grown));
         float on=smoothstep(.0,.10+pixel*size,stone.x)*seen;
         float3 tone=mix(float3(.37,.355,.34),float3(.69,.64,.57),stone.y);
         soil=mix(soil*(1.-.35*seen*smoothstep(-.35,.0,stone.x)*(1.-on)),tone*(.86+.25*saturate(stone.x)),on);
         s.height+=on*sqrt(saturate(stone.x))*.30/size;
     }
     // Turf: short tangled blades with old straw and soil between them.
-    float2 wind=q+.03*float2(noise(q*19.),noise(q*19.+5.));
-    float a=6.28*noise(q*2.7);
-    float2 lay=float2(wind.x*cos(a)+wind.y*sin(a),wind.y*cos(a)-wind.x*sin(a));
-    float blade=noise(lay*float2(310.,34.)),tuft=noise(q*17.);
+    // Blades cross in fixed directions and the tallest hides the others. A
+    // direction that varied from place to place would shear them into swirls,
+    // more so the farther a point is from the origin.
+    float tuft=noise(q*17.);
+    float2 bent=q+.010*float2(medium,broad)+.004*float2(tuft,crumb);
+    float blade=.5,straw=0.;
+    if(resolve(.0115,pixel)>0.&&grown>0.){
+    float2 seed=0.;blade=0.;
+    for(int k=0;k<4;k++){
+        float a=.35+.83*k,c=cos(a),d=sin(a);
+        float2 lay=float2(bent.x*c+bent.y*d,bent.y*c-bent.x*d);
+        float strand=noise(lay*float2(285.+31.*k,21.+3.*k)+17.*k);
+        float rise=strand*(.62+.5*noise(q*float2(23.,29.)+41.*k));
+        if(rise>blade){blade=rise;seed=lay*float2(90.,9.)+60.+7.*k;}
+    }
+    straw=noise(seed);
+    blade=saturate(1.45*blade-.32);
+    }
     float3 live=autumn?color*float3(.86,.80,.62):mix(color,float3(luma),.30)*float3(.80,.86,.66);
     live*=.70+.42*broad+.26*(tuft-.5)*small;
-    live*=1.+.55*(blade-.5)*resolve(.012,pixel);
-    live=mix(live,float3(.60,.52,.32)*(.7+.5*luma),.42*smoothstep(.56,.80,noise(lay*float2(170.,16.)+30.))*resolve(.014,pixel)+.12*smoothstep(.5,.7,medium));
-    float edge=smoothstep(.28,.72,grown+.26*(blade-.5)*resolve(.012,pixel)+.45*(tuft-.5)*small);
+    live*=1.+.55*(blade-.5)*resolve(.0085,pixel);
+    live=mix(live,float3(.60,.52,.32)*(.7+.5*luma),.42*smoothstep(.60,.82,straw)*resolve(.0115,pixel)+.12*smoothstep(.5,.7,medium));
+    float edge=smoothstep(.28,.72,grown+.26*(blade-.5)*resolve(.0085,pixel)+.45*(tuft-.5)*small);
     s.albedo=mix(soil,live,edge);
-    s.height=mix(s.height,.012*tuft*small+.0016*blade*resolve(.012,pixel)+.02*(medium-.5)*mid,edge);
+    s.height=mix(s.height,.012*tuft*small+.0016*blade*resolve(.0085,pixel)+.02*(medium-.5)*mid,edge);
     // Wet ground darkens and turns glossy where waves reach it.
     float damp=1.-smoothstep(.02,.34,dry+.16*(medium-.5));
     s.albedo*=mix(float3(1.),float3(.56,.55,.53),damp);

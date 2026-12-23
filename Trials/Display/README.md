@@ -1,6 +1,6 @@
 # Native display and workshop controls
 
-[Download Hewn](https://github.com/reednaa/hewn/releases/latest) · [Compare the old and new picture](../../Output/Display/Prompt.png) · [Record the workshop](#regression-checks)
+[Download Hewn](https://github.com/reednaa/hewn/releases/latest) · [Compare the old and new picture](../../Docs/Images/Display/Prompt.png) · [Record the workshop](#regression-checks)
 
 ## What the player sees
 
@@ -8,9 +8,9 @@ The old 1280 × 720 window always received a 1280 × 720 image. On this Mac it c
 
 The default now presents 2560 × 1440 pixels in the same window, with four coverage samples per pixel for the world. The display size follows the window, including changes in backing scale. The interface uses 110% of its original layout size. **View** shows the actual presentation resolution. Use **⌘+**, **⌘−** and **⌘0** to adjust or reset the interface. Use **⌃⌘F** for full screen.
 
-In the [grass comparison](../../Output/Display/BeforeAfter.png) and [interaction prompt comparison](../../Output/Display/Prompt.png), the left crop is a 720p capture from the previous app enlarged 2× with bilinear filtering. The right crop is from the same scene in the new build at native size. Both pictures have the same camera. The interface layout has also changed.
+In the [grass comparison](../../Docs/Images/Display/BeforeAfter.png) and [interaction prompt comparison](../../Docs/Images/Display/Prompt.png), the left crop is a 720p capture from the previous app enlarged 2× with bilinear filtering. The right crop is from the same scene in the new build at native size. Both pictures have the same camera. The interface layout has also changed.
 
-[First view](../../Output/Display/Arrival.png) · [Practice](../../Output/Display/Practice.png) · [Inventory](../../Output/Display/Inventory.png) · [Recipes](../../Output/Display/Recipes.png) · [Workbench](../../Output/Display/Workshop.png) · [Basket](../../Output/Display/Storage.png)
+[First view](../../Docs/Images/Display/Arrival.png) · [Practice](../../Docs/Images/Display/Practice.png) · [Inventory](../../Docs/Images/Display/Inventory.png) · [Recipes](../../Docs/Images/Display/Recipes.png) · [Workbench](../../Docs/Images/Display/Workshop.png) · [Basket](../../Docs/Images/Display/Storage.png)
 
 ## Timing
 

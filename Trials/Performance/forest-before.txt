@@ -1,3 +1,0 @@
-Scene 0   76 trees   193980 vertices   90 removals/replacements   mean 300.20 us   max 641.00 us
-Scene 1   53 trees   217254 vertices   90 removals/replacements   mean 379.27 us   max 639.17 us
-Scene 2   59 trees   368247 vertices   90 removals/replacements   mean 829.59 us   max 1234.83 us

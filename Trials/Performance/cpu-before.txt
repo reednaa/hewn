@@ -1,9 +1,0 @@
-60 Hz input, 120 Hz physics. CPU milliseconds including mesh generation.
-case                   mean   median  p95     p99     max
-Trace 41171 blades, 5885 cuts, 5771 clippings on ground, 153.3014 g harvested
-idle walk              0.001   0.000   0.000   0.001   0.101
-shovel                 0.204   0.204   0.275   0.292   0.307
-pour and settle        0.186   0.153   0.372   0.440   0.459
-mower total            1.223   1.230   1.396   1.459   1.518
-  cutter + flight      1.111   1.116   1.277   1.343   1.383
-  geometry             0.112   0.108   0.173   0.197   0.236

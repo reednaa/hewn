@@ -277,6 +277,27 @@ impl Human {
             self.physics.impact(i, &self.pose[i], path.center[i] / spent, unit(velocity) * (momentum * share), spent, speed);
         }
     }
+    /// Energy that skin and the flesh behind it take from something blunt and
+    /// round without tearing. The load spreads over the patch where the two
+    /// curves meet, and no fibre opens until all of the patch gives way.
+    pub fn resilience(radius: f32) -> f32 {
+        const LIMB: f32 = 0.05;
+        let patch = radius * LIMB / (radius + LIMB);
+        PI * sq(patch / Self::PITCH) * MATERIALS[SKIN].work
+    }
+    /// A blow from a round of wood `radius` thick. All of it pushes the body.
+    /// Only the energy beyond the resilience of the skin opens a wound.
+    pub fn blow(&mut self, start: V3, end: V3, radius: f32, energy: f32) -> Passage {
+        const EDGE: f32 = 0.015;
+        let touch = self.sweep(start, end, 1., EDGE, |_| 0.);
+        if touch.part < 0 { return touch; }
+        let borne = min(energy, Self::resilience(radius));
+        let mut pass = if energy > borne { self.sweep(start, end, 1., EDGE, |_| energy - borne) } else { touch };
+        pass.initial = energy;
+        pass.spent[touch.part as usize] += borne;
+        pass.center[touch.part as usize] += borne * touch.anchor;
+        pass
+    }
     /// Viscous runoff follows the moving section until the liquid reaches
     /// an edge or pulls far enough away to detach. Preserve tangential motion.
     fn runoff(&self, next: &mut V3, drop: &mut BloodDrop, dt: f32) -> bool {
@@ -362,7 +383,7 @@ impl Human {
                     if pass.initial == 0. {
                         pass.initial = enter(t);
                         pass.energy = pass.initial;
-                        if pass.energy <= 0. { return pass; }
+                        if pass.energy <= 0. { return Passage { part: span.part as i32, anchor: at, ..pass }; }
                     }
                     let rank = match tissue { VEIN | NERVE | TENDON | VESSEL => 4, SPINAL.. => 5, BONE => 3, MUSCLE => 2, _ => 1 };
                     if rank > self.priority {

@@ -79,6 +79,11 @@ path = "Tests/scars.rs"
 harness = false
 
 [[test]]
+name = "footing"
+path = "Tests/footing.rs"
+harness = false
+
+[[test]]
 name = "archive"
 path = "Tests/archive.rs"
 harness = false

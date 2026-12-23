@@ -12,7 +12,7 @@ b{font-size:clamp(18px,3vw,29px);font-weight:500;color:#f4f4e6;display:block;fon
 footer{margin:22px 0;border-top:1px solid #395157;padding-top:16px;color:#a8bcbe}
 @media(max-width:680px){body{font-size:14px}footer div{width:44%}canvas{height:265px}}
 </style>
-<header><small>HEWN &nbsp; / &nbsp; SEA ARCH</small><a href="Contact.mp4">Watch the fall ↗</a></header>
+<header><small>HEWN &nbsp; / &nbsp; SEA ARCH</small><a id="film" hidden>Watch the fall ↗</a></header>
 <h1>Under the crown</h1>
 <p>Scrub through the fall to see where the wood presses soil down and where that same material piles up. The view looks straight down from the stump to the rock that caught the crown.</p>
 <section><span style="color:#ff9766">● Indentation</span><span style="color:#62d4e2">● Raised rim</span>
@@ -76,4 +76,14 @@ for(const [id,test] of [['rock',f=>f.peak>0],['leaf',f=>f.near.length],['soil',f
  $(id).onclick=()=>{slider.value=index;slider.oninput()}
 }
 $('leaves').oninput=$('branches').oninput=window.onresize=draw;draw()
+</script>
+<script>
+const recording = document.createElement('video')
+recording.preload = 'metadata'
+recording.onloadedmetadata = () => {
+  const link = document.getElementById('film')
+  link.href = recording.src
+  link.hidden = false
+}
+recording.src = 'Contact.mp4'
 </script></html>

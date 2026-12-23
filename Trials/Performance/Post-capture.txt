@@ -1,7 +1,0 @@
---shot post --aa ultra --fps 120 --frames 86 --size 1280x720
-Apple M1 Pro | scene 0 | 1280x720 | 1843133 triangles | world 0.48 s | Metal 216.4 MiB
-Wood atoms | 1674 edge, 70 impact | 203 fragments, 0 leaf sprays | 0.00 J peak stone at 0.000 0.000 0.000 | 0.43 J peak earth, 0.0000 L displaced | 14 moving timber
-Branch breaks 3 | failed bonds 38 | 22.477 MPa peak bending | 0 mineral cells, 0.000 g | edge loss 0.000 g
-CPU            median   1.35  p95   4.57  p99  47.52  max   47.52  mean   2.99 ms
-GPU            median   8.16  p95  11.58  p99  25.04  max   25.04  mean   8.63 ms
-Wall           median  11.36  p95  13.92  p99  76.32  max   76.32  mean  12.22 ms

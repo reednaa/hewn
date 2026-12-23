@@ -1,3 +1,4 @@
+use hewn::shaping::shaping::Frame;
 use hewn::{field_run::FieldRun, limbing::Limbing, walker::*};
 
 fn setup(w: &mut World) -> (usize, Eye) {
@@ -199,12 +200,63 @@ fn felled_pine() {
             .count()
     };
     let before = limbs(&b.shape);
+    w.body.start(eye, false);
     assert!(before >= 3 && Limbing::press(&mut w, eye));
     assert!(run(&mut w, &mut Walker::default(), &mut eye, false) >= before);
     assert_eq!(limbs(&w.forest.wood[index].shape), 0);
+    // The boughs brush the shins on their way down. That is no injury.
+    assert!(w.body.wounds.is_empty() && w.body.blood == 1., "{} wounds from limbing", w.body.wounds.len());
     assert_eq!(w.actions.message, "Limbing complete");
 }
+/// Throw a round of pine sideways at the chest. Returns the wounds, and the
+/// most energy the wood ever had as a share of what it started with.
+fn thrown(length: f32, radius: f32, speed: f32, forked: bool) -> (usize, f32) {
+    let mut w = Box::new(World::new());
+    w.build(None).unwrap();
+    let eye = w.camera(0.);
+    w.body.start(eye, false);
+    let mut shape = Mesh::default();
+    treeparts::record(&mut shape, 0x75a30);
+    // Meet the body near one end, where a light piece spins up most easily.
+    treeparts::rod(&mut shape, -1, TreeRole::Trunk, -X * (length * 0.1), X * (length * 0.9), radius, radius, 10, 0x713220, treeparts::Species::Pine);
+    // A shoot at the near end reaches the chest before the stem does.
+    if forked { treeparts::rod(&mut shape, 0, TreeRole::Branch, V3::ZERO, Z * 0.2, 0.005, 0.004, 6, 0x713220, treeparts::Species::Pine); }
+    let ahead = unit(v3(eye.forward().x, 0., eye.forward().z));
+    let mut body = Downwood { id: 0x75a30, shape, ..Default::default() };
+    body.pose = Frame { origin: w.body.pose[anatomy::CHEST].origin + ahead * (0.25 + radius + if forked { 0.2 } else { 0. }), x: eye.right(), y: Y, z: cross(eye.right(), Y) };
+    assert!(body.wake());
+    body.motion.velocity = -ahead * speed;
+    // Kinetic and potential, so that falling is not a gain.
+    let energy = |b: &Downwood| {
+        let m = &b.motion;
+        0.5 * (m.mass * length_squared(m.velocity) + dot(m.omega, m.inertia(&b.pose, m.omega)) + m.branches.kinetic_twice()) + m.mass * 9.81 * m.center(&b.pose).y
+    };
+    let (first, thrown) = (energy(&body), 0.5 * body.motion.mass * speed * speed);
+    w.forest.wood.push(body);
+    w.forest.rebuild(false);
+    let mut most = 0f32;
+    for _ in 0..24 {
+        w.step(eye, 1. / 120.);
+        let b = w.forest.wood.iter().find(|b| b.id == 0x75a30).unwrap();
+        most = most.max(1. + (energy(b) - first) / thrown);
+    }
+    // A section only gains a body of its own once something pushes it.
+    assert!(!w.body.physics.segments.is_empty(), "the wood never met the body");
+    (w.body.wounds.len(), most)
+}
+/// Bark is blunt. A twig bounces off without gaining energy, while a heavy
+/// trunk still breaks whoever stands under it.
+fn blows() {
+    let (twig, share) = thrown(0.5, 0.008, 6., false);
+    assert!(twig == 0 && share < 1.02, "{twig} wounds, twig kept {share} of its energy");
+    let (fork, share) = thrown(0.5, 0.008, 6., true);
+    assert!(fork == 0 && share < 1.02, "{fork} wounds, forked twig kept {share} of its energy");
+    let (trunk, _) = thrown(3., 0.12, 14., false);
+    assert!(trunk > 0, "a falling trunk must still injure");
+    println!("  A twig at 6 m/s leaves {twig} wounds and never holds more than {:.0}% of its energy. A trunk at 14 m/s leaves {trunk}.", share * 100.);
+}
 fn main() {
+    blows();
     felled_pine();
     branch_and_stem();
     loose_wood(true);

@@ -842,6 +842,12 @@ impl TimberDynamics {
     #[inline] pub fn branch_velocity(&self, pose: &Frame, limb: i32, point: V3) -> V3 {
         self.speed_at(pose, limb, point - self.center(pose), local(pose, point - pose.origin))
     }
+    /// Mass that a contact at this point of a limb feels along unit `n`.
+    /// The tip of a twig turns and bends away long before its trunk moves.
+    pub fn felt_mass(&self, pose: &Frame, limb: i32, point: V3, n: V3) -> f32 {
+        if !self.fitted() { return 0.; }
+        1. / self.response(&self.spin(pose), pose, limb, point - self.center(pose), local(pose, point - pose.origin), n)
+    }
     pub fn resist_branch(&mut self, pose: &Frame, limb: i32, point: V3, requested: V3) {
         if self.branches.index(limb) < 0 { self.bounded_impulse(pose, point, requested, 0.); return; }
         let size = length(requested);
