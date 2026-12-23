@@ -95,7 +95,7 @@ impl Storage {
         if !w.housing.fits_basket(p, R) { return Err("Keep doorways, steps and walls clear"); }
         if self.baskets.iter().any(|b| near(b.p.xz(), 2. * R + 0.04)) { return Err("Move away from the other basket"); }
         if w.trunks.iter().any(|t| near(t.p, t.radius + R)) { return Err("Move away from the trunk"); }
-        if w.survival.nodes.iter().any(|n| n.count() > 0 && near(n.p.xz(), n.radius() + R)) { return Err("Gather or move the material here first"); }
+        if w.survival.nodes.iter().any(|n| n.count() > 0 && !n.flush() && near(n.p.xz(), n.radius() + R)) { return Err("Gather or move the material here first"); }
         let h = surface(w, p);
         let (mut lo, mut hi) = (h, h);
         for j in 0..8 {

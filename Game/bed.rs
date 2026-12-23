@@ -254,8 +254,7 @@ impl Bed {
         c.source = source as u32;
         let level = terrain.level(c.site);
         c.moisture = terrain.moisture_at(c.site, c.base, c.base - level);
-        c.skin = if c.base < level + 0.55 { SAND } else { LOAM };
-        if terrain.stratum(c.site, c.base) > 0.8 { c.skin = GRAVEL; }
+        c.skin = terrain.skin(c.site, c.base, level);
         c.color = terrain.tint_at(c.site, c.base, c.base - level);
         c.top = c.units(0.052 + 0.137 * terrain.field(c.site * 0.52, 65));
         c.subsoil = c.units(0.95);

@@ -133,7 +133,7 @@ impl Home {
         let wet = || if w.terrain.is_some() { w.water_depth(q) > 0.015 } else { w.ground(q.x, q.y) < 0.08 };
         if self.marked() { "You already have a spindle" }
         else if distance(q, e.p.xz()) < 0.58 || wet() { "Leave dry space by the entrance" }
-        else if w.survival.nodes.iter().any(|n| n.count() != 0 && distance(n.p.xz(), q) < 0.23 + n.radius()) { "Gather the material by the spindle" }
+        else if w.survival.nodes.iter().any(|n| n.count() != 0 && !n.flush() && distance(n.p.xz(), q) < 0.23 + n.radius()) { "Gather the material by the spindle" }
         else { "" }.into()
     }
     pub fn shortage(inv: &Inventory) -> String {

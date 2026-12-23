@@ -283,11 +283,50 @@ pub fn valley(w: &mut World) -> Res {
         Ok(())
     })?;
     Blossoms::grow(w);
+    if revision > WorldSpec::FACETED { bury_stones(w, g); }
     w.update_cover();
     w.water.create(g);
     WaterSystem::barriers(w);
     w.spawn = SpawnResolver::find(w)?;
     Ok(())
+}
+/// Stones set in the soil: many in a gravel bed by the water, fewer in the
+/// gravel of the hills and a stray one in earth. They come after every other
+/// find, so the finds of an earlier save keep their places in the list.
+fn bury_stones(w: &mut World, g: &WorldGenerator) {
+    let surroundings = Surroundings::new(w);
+    let origin = specimen_id(g.seed ^ 0x51ab5c0e7f21, 91);
+    let mut nodes = gather(g, 300, 91, |Site { mut r, p, h, dry, key }, row| {
+        if dry < -0.35 || h > 26. { return; }
+        let shore = 1. - smooth(0.4, 1.6, dry);
+        let bed = g.skin(p, h, h - dry) == crate::matter::GRAVEL;
+        let share = if bed { blend(0.11, 0.85, shore) } else { blend(0.006, 0.05, shore) };
+        if !r.chance(share) { return; }
+        // The river leaves its stones in drifts.
+        let count = if bed && shore > 0.5 { 1 + r.pick(4) } else { 1 };
+        for i in 0..count {
+            let q = if i == 0 { p } else { p + r.disk() * 0.36 };
+            let h = g.height(q);
+            let size = 0.04 + 0.11 * sq(r.f()) * if bed { 1. } else { 0.7 };
+            let (seed, rock) = (hash32(r.seed ^ i as u32), r.pick(2) as u32);
+            if !WorldSpec::inside(q, 0.5) || !clear(&w.trunks, q, 0.12) || w.stone_contact.height(&surroundings, q, h) > h + 0.01 { continue; }
+            let id = specimen_id(specimen_id(origin, key as u32), i as u32);
+            row.push(Resource { p: up(q, h), seed, objects: vec![forage::field_stone(id, size, rock)], ..Default::default() });
+        }
+    });
+    // A valley of gravel keeps an even share of them, so that a save has room
+    // for everything a player may add.
+    const MOST: usize = 4500;
+    if nodes.len() > MOST {
+        let rank = |n: &Resource| n.objects[0].id;
+        let mut ranks: Vec<u64> = nodes.iter().map(rank).collect();
+        let last = *ranks.select_nth_unstable(MOST - 1).1;
+        nodes.retain(|n| rank(n) <= last);
+    }
+    w.survival.finds = w.survival.nodes.len();
+    w.survival.nodes.extend(nodes);
+    w.survival.remember();
+    Survival::restore_world(w);
 }
 /// The space under the bark of each half of a stem, and how far along it is.
 fn under(w: &World, shape: &Mesh, pose: &shaping::Frame) -> [(f32, f32); 2] {
