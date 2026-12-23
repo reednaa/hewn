@@ -30,7 +30,7 @@ impl Exhibit {
         ImpactStudy::has(shot) || matches!(shot, "drop" | "practice" | "grasscut" | "bough" | "pinewind" | "fern" | "leafwalk" | "meadowwalk"
             | "stone" | "landing" | "canopy" | "notch" | "cutaway" | "specimen" | "select" | "inspectbow" | "frame" | "roof" | "timber"
             | "buck" | "haul" | "start" | "axe" | "pick" | "bow" | "spade" | "archery" | "fell" | "mine" | "build" | "home" | "inside"
-            | "pack" | "materials" | "craft" | "fallen" | "entry" | "basket" | "store" | "notes" | "wound")
+            | "pack" | "materials" | "craft" | "fallen" | "entry" | "basket" | "store" | "notes" | "wound" | "limb")
     }
     /// The pine beside the outcrop in the landing regression. This selects
     /// a specimen. Its broken bonds, direction of fall and contacts are solved.
@@ -58,6 +58,15 @@ impl Exhibit {
                 if shot == "materials" { self.operator_eye.look_at(w.survival.focus(0)); }
             }
             "wound" => self.wounded(w)?,
+            "limb" => {
+                let eye = w.camera(0.);
+                let at = eye.p.xz() + eye.forward().xz() * 1.9;
+                w.sitter = Some(Box::new(crate::limb::Sitter::new("Assets/Body/male-arm.body", up(at, w.floor(at)), {
+                    // Turn the arm's outer side, which the film looks at, to the sun.
+                    w.sun.z.atan2(w.sun.x) + 0.35
+                })?));
+                self.operator_eye = eye;
+            }
             _ => self.prepare(&mut FieldRun::new(w), shot)?,
         }
         w.actions.notice = 0.;
@@ -349,6 +358,13 @@ impl Exhibit {
                 };
                 if shot == "landing" && cove { return Ok(watching(center + radial(1.39 + 0.18 * t) * 0.821 + Y * 0.126, 52., center)); }
                 return Ok(watching(center + radial(t * TAU) * radius + Y * lift, 54., center));
+            }
+            "limb" => {
+                let s = w.sitter.as_mut().unwrap();
+                s.stage(t);
+                let (view, wide) = s.view(t);
+                w.step(self.operator_eye, tick);
+                return Ok(watching(view, wide, w.sitter.as_ref().unwrap().focus()));
             }
             "notch" | "fell" | "cutaway" => return Ok(self.film_cut(w, shot, t, dt)),
             "buck" => if !self.using_tool && t > 0.16 { self.using_tool = swing(w, e); },

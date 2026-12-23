@@ -811,6 +811,7 @@ impl Actions {
             }
         }
         if w.arm.active && !striking { gear::forearm(mesh, &w.arm); }
+        if let Some(s) = &w.sitter { s.draw(mesh); }
         if w.body.active { anatomy::Figure::new(mesh, &w.body).moving(); w.body.draw_care(mesh); }
         if w.party.active==0 {own.airborne.draw(mesh);}
         own.haul.draw(mesh, inv);
