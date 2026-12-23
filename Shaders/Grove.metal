@@ -54,12 +54,12 @@ uint veil(uint attrs,uint2 at,uint samples){
 // Never end a pixel early here. Its neighbours need it to size their texture.
 struct Veiled { float4 color [[color(0)]]; uint mask [[sample_mask]]; };
 fragment Veiled veiledSurface(Hit i [[stage_in]],constant U& u [[buffer(1)]],depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
-                              depth2d<float> fine [[texture(6)]]){
+                              depth2d<float> fine [[texture(6)]],texture2d<float> grid [[texture(8)]]){
     uint mask=veil(i.attrs,uint2(i.position.xy),get_num_samples());
-    return {shadeSurface<false>(i,u,shadow,local,fine),mask};
+    return {shadeSurface<Solids>(i,u,shadow,local,fine,grid),mask};
 }
 fragment Veiled veiledLeaves(Hit i [[stage_in]],constant U& u [[buffer(1)]],depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
                              depth2d<float> fine [[texture(6)]],texture2d_array<float> leaves [[texture(7)]]){
     uint mask=veil(i.attrs,uint2(i.position.xy),get_num_samples());
-    return {shadeSurface<true>(i,u,shadow,local,fine,leaves),mask};
+    return {shadeSurface<Cutouts>(i,u,shadow,local,fine,{},leaves),mask};
 }
