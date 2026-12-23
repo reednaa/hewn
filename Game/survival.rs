@@ -10,6 +10,8 @@ use std::sync::{Arc, Weak};
 pub struct Survival {
     pub inv: Inventory,
     pub nodes: Vec<Resource>,
+    /// How many finds a new world has before the stones in its soil.
+    pub(crate) finds: usize,
     /// Unaltered specimens already have a lossless description in the world
     /// seed. A replacement with the same ID (e.g. a chip taken) must be saved.
     original: Vec<Vec<Weak<Artifact>>>,
@@ -302,7 +304,7 @@ impl Survival {
                 if !world.bed.changed_near(n.p.xz(), reach, since) { continue; }
             }
             let base = world.ground(x, z);
-            let mut h = if valid_item(n.tool) { base } else { forage::floor(world, n.p.xz(), base) };
+            let mut h = if valid_item(n.tool) || n.sunk() { base } else { forage::floor(world, n.p.xz(), base) };
             let mut grad = V2::ZERO;
             if h <= base {
                 grad = v2(world.ground(x + d, z) - world.ground(x - d, z), world.ground(x, z + d) - world.ground(x, z - d));

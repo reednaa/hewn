@@ -89,7 +89,7 @@ fn access(p: &HousePlan, side: i32) -> HouseRect {
 /// The first loose item accepted by `find`. Its own pickup point must stay
 /// reachable once the posts are driven in.
 fn loose(w: &World, find: impl Fn(&Resource, V2) -> bool) -> Option<Item> {
-    w.survival.nodes.iter().find(|n| n.count() != 0 && !valid_item(n.tool) && find(n, n.p.xz())).map(|n| n.item())
+    w.survival.nodes.iter().find(|n| n.count() != 0 && !n.flush() && !valid_item(n.tool) && find(n, n.p.xz())).map(|n| n.item())
 }
 /// Loose material under the open floor remains accessible.
 fn loose_at_wall(w: &World, p: &HousePlan, side: i32) -> Option<Item> {

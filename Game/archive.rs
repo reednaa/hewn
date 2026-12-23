@@ -947,7 +947,9 @@ impl<'a> Archive<'a> {
         let mut nodes = std::mem::take(&mut s.nodes);
         let mut k = 0;
         let reach = if self.generated { 500. } else { 200. };
-        let result = self.list(&mut nodes, 12000, |ar, r| {
+        const MOST: usize = 32768;
+        let stones = if self.reading && self.generated && s.finds > 0 { nodes[s.finds..].to_vec() } else { Vec::new() };
+        let result = self.list(&mut nodes, MOST, |ar, r| {
             fields!(ar; r.p, r.tool, r.seed, r.dropped, r.axis);
             let mut implicit = false;
             if ar.generated {
@@ -967,8 +969,19 @@ impl<'a> Archive<'a> {
             check(r.objects.iter().all(|obj| obj.item == r.item()) && matches!(r.tool, Item::Count | Item::Pick))?;
             check(length(r.p) < reach && length(r.axis) < 1.01)
         });
+        // Entries are never removed, so a stone in the soil or its empty place
+        // comes first after the finds. A save without one is from before they
+        // existed. It gets them where a new world has them.
+        let mut added = Ok(());
+        if result.is_ok() && !stones.is_empty() && nodes.get(s.finds).is_none_or(|n| n.dropped) && nodes.len() >= s.finds {
+            let room = MOST - nodes.len();
+            let stones: Vec<_> = stones.into_iter().take(room).collect();
+            added = stones.iter().try_for_each(|n| check(self.held.insert(n.objects[0].id)));
+            nodes.splice(s.finds..s.finds, stones);
+        }
+        // The live world keeps its objects even when a save is refused.
         s.nodes = nodes;
-        result
+        result.and(added)
     }
     fn step(&mut self, s: &mut work::Step) -> Res {
         let op = s.op as u8;

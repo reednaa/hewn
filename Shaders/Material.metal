@@ -347,11 +347,12 @@ Skin groundface(float3 p,float3 n,uint cover,float3 color,float pixel,float dry,
     float ripple=sin(q.x*21.+q.y*34.+7.*noise(q*1.9))*.5+.5;
     s.height+=.0022*ripple*sand*resolve(.15,pixel);
     float gravel=smoothstep(.46,.66,fbm(q*.9+40.));
-    for(int k=0;k<2;k++){
-        float size=k?27.:9.5;
-        float seen=resolve(.8/size,pixel);
-        if(seen<=0.)continue;
-        float2 stone=pebbles(q*size+13.*k,(bed?.42+.30*gravel:(.09+.45*gravel)*(cover==1u?1.:.55))*(1.-.75*grown));
+    // Larger stones are objects of their own. Only the grit of a gravel bed
+    // is too small to pick up.
+    float seen=bed?resolve(.8/27.,pixel):0.;
+    if(seen>0.){
+        float size=27.;
+        float2 stone=pebbles(q*size+13.,(.42+.30*gravel)*(1.-.75*grown));
         float on=smoothstep(.0,.10+pixel*size,stone.x)*seen;
         float3 tone=mix(float3(.37,.355,.34),float3(.69,.64,.57),stone.y);
         soil=mix(soil*(1.-.35*seen*smoothstep(-.35,.0,stone.x)*(1.-on)),tone*(.86+.25*saturate(stone.x)),on);
