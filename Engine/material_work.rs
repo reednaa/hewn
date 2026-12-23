@@ -109,6 +109,8 @@ pub mod work {
         let first = (mass as f64 * (a / (a + b))).round() as i64;
         if first <= 0 || first >= mass { return Stock::new(); }
         let mut left = src.matter;
+        if src.source_sites.len() != src.source_cells.len() { return Stock::new(); }
+        let side = |point| (dot(point, cut.axis) > cut.offset) as usize;
         [cut.left, cut.right].into_iter().enumerate().map(|(k, mesh)| {
             let mut p = fragment(src, mesh, k as i32, src.item, 1);
             p.set_mass(if k != 0 { mass - first } else { first });
@@ -116,6 +118,15 @@ pub mod work {
             descend(&mut p, src);
             let size = bounds(&p.shape).size();
             p.diameter = max(size.x, size.z);
+            let shift = p.cell_origin - src.cell_origin;
+            p.fracture.bonds = src.fracture.bonds.iter().copied().filter(|b| side(b.point) == k).collect();
+            p.fracture.remap(shift);
+            for (&id, &point) in src.source_cells.iter().zip(&src.source_sites) {
+                if side(point) == k {
+                    p.source_cells.push(id);
+                    p.source_sites.push(point - shift);
+                }
+            }
             p.wear = src.wear * 0.4;
             Arc::new(p)
         }).collect()

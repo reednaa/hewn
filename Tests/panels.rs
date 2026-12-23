@@ -1,4 +1,4 @@
-use hewn::archive::{self, Archive};
+use hewn::archive;
 use hewn::exhibit::*;
 use hewn::interface::*;
 use hewn::workbench::work;
@@ -234,22 +234,10 @@ fn basket() {
     assert!(cargo.pockets.slots == inv.pockets.slots && cargo.shortcuts == inv.shortcuts);
     assert!(restored.storage.baskets[0].pockets.slots == w.storage.baskets[0].pockets.slots);
     assert!(archive::capture(&mut restored, eye, clock).unwrap() == bytes);
-    // Earlier v12 archives ended directly with the end marker and checksum.
-    let mut legacy = Archive::writer();
-    legacy.version = 13;
-    legacy.scene(w, &mut eye, &mut clock).unwrap();
-    let mut bytes = std::mem::take(&mut legacy.out);
-    let extra = 4 + 4 + 8 * w.survival.inv.pockets.slots.len() + 4 * 8 + 4 + 8 * w.storage.baskets[0].pockets.slots.len();
-    let end = bytes.len() - 4;
-    bytes.drain(end - extra..end);
-    let sum = archive::checksum(&bytes);
-    bytes.extend_from_slice(&sum.to_le_bytes());
-    let mut restored = start();
-    archive::resume(&mut restored, &mut eye, &mut clock, &bytes).unwrap();
     p.ui.show(&mut restored, -1);
     assert!(restored.survival.inv == w.survival.inv && restored.survival.inv.pockets.locate(stone.id) >= 0);
 }
 fn main() {
     pack(); workbench(); group(); basket();
-    println!("Pack, belt, workshop, guided work, storage, placement and v12 layouts passed.");
+    println!("Pack, belt, workshop, guided work, storage, placement and saved layouts passed.");
 }

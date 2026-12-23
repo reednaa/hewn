@@ -1,13 +1,15 @@
 //! The window, its menus and input. `main` is the application entry.
 pub use crate::session::*;
 use crate::artifact::*;
+use crate::control::Command;
+use crate::limbing::Limbing;
 use crate::error::{Error, Res, fail};
 use crate::metal::{Commands, MTLCommandBuffer, MTLTexture, finish};
 use crate::panel_layout::PanelLayout;
 use crate::workbench::work;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{ClassType, Message, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGAssociateMouseAndMouseCursorPosition;
@@ -23,6 +25,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Hardware key codes, independent of the keyboard layout.
+#[path="guest.rs"]
+mod guest;
 mod key {
     macro_rules! keys { ($($name:ident $code:literal)*) => { $(pub const $name: u16 = $code;)* } }
     keys! { A 0 S 1 D 2 F 3 H 4 G 5 Z 6 X 7 C 8 V 9 B 11 Q 12 W 13 E 14 R 15 Y 16 T 17
@@ -36,7 +40,10 @@ enum After { Nothing, Manage(u16), Edit(usize), Restart, Panel(PanelAction) }
 
 /// The game as the window drives it.
 pub struct Play {
+    remote_view:Viewport,
     pub session: Session,
+    lobby: crate::multiplayer::Lobby,
+    inspector: Option<crate::observe::Inspector>,
     keys: [bool; 256],
     pub locked: bool,
     tour: bool,
@@ -57,16 +64,24 @@ fn capture_pointer(on: bool) {
     if on { NSCursor::hide(); } else { NSCursor::unhide(); }
 }
 
+fn pointer_position(view: &IslandView, location: CGPoint, viewport: Viewport) -> V2 {
+    let p = view.convertPoint_fromView(location, None);
+    let s = view.bounds().size;
+    if s.width <= 0. || s.height <= 0. { return v2(-1., -1.); }
+    let y = if view.isFlipped() { p.y } else { s.height - p.y };
+    viewport.from_view(v2(p.x as f32, y as f32), v2(s.width as f32, s.height as f32))
+}
+
 impl Play {
     pub fn new(session: Session) -> Play {
         Play {
-            keys: [false; 256], locked: false, tour: session.options.looping || session.options.live_test != 0, resume_lock: false,
+            remote_view:Viewport::default(), lobby: Default::default(), inspector:None, keys: [false; 256], locked: false, tour: session.options.looping || session.options.live_test != 0, resume_lock: false,
             last: 0., debt: 0., elapsed: 0., before_tour: session.player, frames: 0, tooltip: String::new(), previous: None, session,
         }
     }
     fn live(&self) -> bool { self.session.options.live_test != 0 }
     fn flash_error(&mut self, r: Res) { if let Err(e) = r { self.session.world.actions.flash(e.to_string()); } }
-    fn release_keys(&mut self) { self.keys = [false; 256]; }
+    fn release_keys(&mut self) { self.keys = [false; 256]; Limbing::cancel(&mut self.session.world); }
     fn title(&self) -> String {
         let s = &self.session;
         if s.options.tools { return "Hewn   ·   Tools sandbox   /   G mower   /   F shovel".into(); }
@@ -80,7 +95,7 @@ impl Play {
         self.session.ui.locked = state;
         if self.locked == state { return; }
         self.locked = state;
-        capture_pointer(state);
+        if self.session.world.party.active==0 {capture_pointer(state);}
         if !state {
             self.release_keys();
             let w = &mut self.session.world;
@@ -101,7 +116,7 @@ impl Play {
         self.release_keys();
         self.set_locked(self.resume_lock || self.session.world.housing.active);
     }
-    pub fn open_panel(&mut self, view: &IslandView, basket: i32, notes: bool) {
+    pub fn open_panel<'a>(&mut self, view: impl Into<Option<&'a IslandView>>, basket: i32, notes: bool) {
         self.stop_tour();
         crate::handcraft::Carving::stop(&mut self.session.world);
         self.resume_lock = self.locked;
@@ -112,7 +127,7 @@ impl Play {
         ui.show(&mut self.session.world, basket);
         ui.open = !notes;
         ui.notes = notes;
-        self.refresh_pointer(view);
+        if let Some(view)=view.into(){self.refresh_pointer(view);}
     }
     fn refresh_pointer(&mut self, view: &IslandView) {
         // A drag started under the old layout could now be over a different
@@ -124,11 +139,7 @@ impl Play {
     }
     /// Interface coordinates of a location in the window.
     fn point(&self, view: &IslandView, location: CGPoint) -> V2 {
-        let p = view.convertPoint_fromView(location, None);
-        let s = view.bounds().size;
-        if s.width <= 0. || s.height <= 0. { return v2(-1., -1.); }
-        let y = if view.isFlipped() { p.y } else { s.height - p.y };
-        self.session.renderer.hud.viewport.from_view(v2(p.x as f32, y as f32), v2(s.width as f32, s.height as f32))
+        pointer_position(view, location, self.input_view())
     }
     /// Menu actions apply to a game at rest with its panels closed.
     fn prepare_menu_action(&mut self) {
@@ -139,11 +150,11 @@ impl Play {
         self.session.ui.close();
         self.session.ui.hidden = false;
     }
-    fn open_inventory(&mut self, view: &IslandView) {
+    fn open_inventory(&mut self, view: Option<&IslandView>) {
         if !self.session.ui.open { self.open_panel(view, -1, false); }
         self.session.ui.inventory(&mut self.session.world);
     }
-    fn open_workshop(&mut self, view: &IslandView) {
+    fn open_workshop(&mut self, view: Option<&IslandView>) {
         if !self.session.ui.open { self.open_panel(view, -1, false); }
         let Session { ui, world: w, player, .. } = &mut self.session;
         if ui.survival {
@@ -181,8 +192,10 @@ impl Play {
         if !ui.open { self.close_panel(); }
         After::Panel(action)
     }
-    fn mouse_down(&mut self, view: &IslandView, p: V2, twice: bool, shift: bool) -> After {
+    fn mouse_down(&mut self, view: Option<&IslandView>, p: V2, twice: bool, shift: bool) -> After {
         if self.live() { return After::Nothing; }
+        if self.remote_pointer("down",p,V2::ZERO,twice,shift){return After::Nothing}
+        if !self.locked && Limbing::cancel(&mut self.session.world) { return After::Nothing; }
         if self.session.world.carving.active() { return After::Nothing; }
         if self.session.ui.open || self.session.ui.notes { return self.press_panel(p, twice, false, shift); }
         let Session { ui, world: w, player, renderer, .. } = &mut self.session;
@@ -219,14 +232,17 @@ impl Play {
         After::Nothing
     }
     fn mouse_up(&mut self, p: V2, twice: bool, shift: bool) {
+        if self.remote_pointer("up",p,V2::ZERO,twice,shift){return}
         let Session { ui, world, player, .. } = &mut self.session;
         if ui.open {
             ui.release(world, *player, p, twice, shift);
             if !ui.open { self.close_panel(); }
         } else if self.locked && !ui.notes { Actions::release_use(world, *player); }
     }
-    fn right_mouse_down(&mut self, view: &IslandView, p: V2, twice: bool, shift: bool) -> After {
+    fn right_mouse_down(&mut self, view: Option<&IslandView>, p: V2, twice: bool, shift: bool) -> After {
         if self.live() { return After::Nothing; }
+        if self.remote_pointer("right_down",p,V2::ZERO,twice,shift){return After::Nothing}
+        if Limbing::cancel(&mut self.session.world) { return After::Nothing; }
         if self.session.ui.open || self.session.ui.notes { return self.press_panel(p, twice, true, shift); }
         if !self.locked { return After::Nothing; }
         let w = &mut *self.session.world;
@@ -237,8 +253,10 @@ impl Play {
         After::Nothing
     }
     fn mouse_moved(&mut self, p: V2, delta: V2) {
+        if self.remote_pointer("move",p,delta,false,false){return}
         let Session { ui, world: w, player, .. } = &mut self.session;
         if !self.locked { ui.pointer = p; }
+        else if w.limbing.is_some() { return; }
         else if w.body.inspect {
             let orbit = w.body.orbit + delta.x * 0.006;
             w.body.orbit = orbit - TAU * (orbit / TAU).round();
@@ -248,13 +266,16 @@ impl Play {
         }
     }
     fn mouse_dragged(&mut self, p: V2, delta: V2, shift: bool) {
+        if self.remote_pointer("drag",p,delta,false,shift){return}
         if !self.session.ui.open { return self.mouse_moved(p, delta); }
         let Session { ui, world, .. } = &mut self.session;
         ui.shift(world, p, p - ui.pointer, self.keys[key::G as usize] || shift);
     }
     /// `notch` is set once per turn of a wheel or swipe on a trackpad.
     fn scroll(&mut self, p: V2, delta: f32, notch: bool, shift: bool) {
+        if self.remote(Command::Scroll{x:p.x,y:p.y,delta,shift}){return}
         let Session { ui, world: w, .. } = &mut self.session;
+        if w.limbing.is_some() { return; }
         if ui.hands.reading { if notch { ui.turn_leaf(w, if delta > 0. { -1 } else { 1 }); } }
         else if ui.open { ui.scroll(w, p, delta); }
         else if w.body.inspect { w.body.zoom = clamp(w.body.zoom - delta * 0.008, 0.30, 1.4); }
@@ -416,8 +437,14 @@ impl Play {
         else { w.actions.flash(if w.actions.bow.drawing || w.arm.reach > 0. { "Lower the bow first" } else { "Need a bow and an arrow" }); }
         Some(After::Nothing)
     }
-    fn key_down(&mut self, view: &IslandView, code: u16, shift: bool, repeat: bool) -> After {
+    fn key_down(&mut self, view: Option<&IslandView>, code: u16, shift: bool, repeat: bool) -> After {
         if self.live() { return After::Nothing; }
+        if self.remote(Command::Key{code,down:true,shift}){return After::Nothing}
+        if self.session.world.limbing.is_some() && code != key::F5 {
+            if repeat { return After::Nothing; }
+            Limbing::cancel(&mut self.session.world);
+            if matches!(code, key::E | key::ESCAPE) { return After::Nothing; }
+        }
         if self.session.world.carving.active() && code != key::F5 {
             if matches!(code, key::ESCAPE | key::SPACE | key::W | key::A | key::S | key::D | key::TAB | key::I) {
                 crate::handcraft::Carving::stop(&mut self.session.world);
@@ -431,7 +458,7 @@ impl Play {
             return self.work_key(code, shift);
         }
         if repeat && !self.session.ui.open { return After::Nothing; }
-        if code == key::J && self.session.ui.survival && !self.session.ui.open && !self.session.world.meadow.mower.equipped {
+        if code == key::J && !self.session.world.body.inspect && self.session.ui.survival && !self.session.ui.open && !self.session.world.meadow.mower.equipped {
             self.open_panel(view,-1,false);
             let s = &mut self.session;
             s.ui.read_book(&mut s.world);
@@ -441,6 +468,8 @@ impl Play {
         if !self.session.ui.open && self.session.world.housing.free_build && self.free_build_key(code, shift) { return After::Nothing; }
         if self.session.ui.open || self.session.ui.notes { self.panel_key(code, shift, repeat); return After::Nothing; }
         let s = &mut self.session;
+        if s.world.party.hosting && matches!(code,key::N7|key::N8|key::N9|key::F9|key::T) {return After::Nothing;}
+        if view.is_none() && matches!(code,key::F5|key::L|key::V|key::O|key::T|key::N7|key::N8|key::N9|key::F9){return After::Nothing;}
         let housing = &mut s.world.housing;
         match code {
             key::ESCAPE => { if housing.active { housing.toggle(); } else { self.set_locked(false); } return After::Nothing; }
@@ -459,7 +488,7 @@ impl Play {
             key::V => { s.renderer.inspect = (s.renderer.inspect + 1) % 4; return After::Nothing; }
             key::O => {
                 let (display, aa) = (s.options.display, (s.options.aa + 1) % AA_NAMES.len() as i32);
-                self.apply_view(view, display, aa);
+                if let Some(view)=view {self.apply_view(view, display, aa);}
                 return After::Nothing;
             }
             _ => {}
@@ -479,7 +508,7 @@ impl Play {
         self.world_key(view, code, shift);
         After::Nothing
     }
-    fn world_key(&mut self, view: &IslandView, code: u16, shift: bool) {
+    fn world_key(&mut self, view: Option<&IslandView>, code: u16, shift: bool) {
         let Session { ui, world: w, player, walker, options, slots, .. } = &mut self.session;
         let (w, eye) = (&mut **w, *player);
         match code {
@@ -488,7 +517,9 @@ impl Play {
                 if shift { Actions::recover_chip(w, eye, false); return; }
                 if ui.survival && crate::joinery::station(w,eye) { self.open_workshop(view); return; }
                 let id = Storage::target(w, eye);
-                if id >= 0 { self.open_panel(view, id, false); } else { Actions::interact(w, eye); }
+                if id >= 0 { self.open_panel(view, id, false); return; }
+                let moving = [key::W, key::A, key::S, key::D].iter().any(|&k| self.keys[k as usize]);
+                if moving || walker.swimming || walker.airborne || !Limbing::press(w, eye) { Actions::interact(w, eye); }
             }
             key::B => {
                 w.body.inspect = false;
@@ -594,7 +625,7 @@ impl Play {
                 game.player = game.world.camera(0.5 - 0.5 * (self.elapsed * 0.32).cos() as f32);
                 game.world.display_tick(game.player, step,publish);
             }
-        } else if game.world.carving.active() {
+        } else if game.world.carving.active() || (game.world.party.hosting && (game.ui.open || game.ui.notes)) {
             game.time += dt;
             game.world.display_tick(game.player, step,publish);
         } else if !game.ui.open && !game.ui.notes {
@@ -612,6 +643,7 @@ impl Play {
     }
     fn simulate(&mut self, drawable: Drawable, now: f64, flags: NSEventModifierFlags, stamp: Stamp) -> Res<bool> {
         let begin = seconds();
+        self.service();
         let interval = self.advance(now,flags)?;
         let texture = drawable.0.texture();
         let (width,height) = (texture.width() as i32, texture.height() as i32);
@@ -627,7 +659,15 @@ impl Play {
         snapshot.oldest=stamp.oldest;
         let hint = if overlay.is_none_or(|ui| ui.hidden) { "" } else { game.renderer.hud.full_label.as_str() };
         if self.tooltip != hint { self.tooltip = hint.into(); }
-        game.renderer.publish(cmd.clone(),snapshot,texture,Some(drawable))?;
+        if let Some(i) = &mut self.inspector {
+            // Capture has to append its blit after this exact scene.
+            game.renderer.encode(&cmd,&texture,&snapshot)?;
+            i.poll(game,&cmd,&texture,self.frames,interval);
+            cmd.presentDrawable(ProtocolObject::from_ref(&*drawable.0));
+            cmd.commit();
+        } else {
+            game.renderer.publish(cmd.clone(),snapshot,texture,Some(drawable))?;
+        }
         let cpu = (seconds() - begin) * 1000.;
         self.frames += 1;
         if live == 0 { return Ok(false); }
@@ -666,7 +706,9 @@ impl Input {
             Self::Motion(p,d,None) => game.mouse_moved(p,d),
             Self::Motion(p,d,Some(shift)) => game.mouse_dragged(p,d,shift),
             Self::Release(code) => {
+                if game.remote(Command::Key{code,down:false,shift:false}){return}
                 if let Some(k) = game.keys.get_mut(code as usize) { *k = false; }
+                if code == key::E { Limbing::release(&mut game.session.world); }
             }
             Self::Scroll(p,d,notch,shift) => game.scroll(p,d,notch,shift),
         }
@@ -682,6 +724,7 @@ struct Response { game: Box<Play>, result: Res<bool>, inputs: Vec<Input> }
 /// Exactly one owner. Rare synchronous AppKit actions (menus and dialogs)
 /// take the owner at a tick boundary after draining older input in order.
 pub struct WindowState {
+    screen:Option<Retained<NSImageView>>,
     game: Option<Box<Play>>, send: Option<SyncSender<Request>>, receive: Receiver<Response>,
     worker: Option<std::thread::JoinHandle<()>>, inputs: Vec<Input>, spare: Vec<Input>,
     oldest: Option<Instant>, transaction: Option<Receiver<Response>>, refresh_title: bool,
@@ -700,7 +743,7 @@ impl WindowState {
                 if tx.send(Response {game,result,inputs}).is_err() { break; }
             }
         }).expect("start simulation coordinator");
-        Self { oldest:None,transaction:None,refresh_title:false,game:Some(Box::new(game)),send:Some(send),receive,worker:Some(worker),inputs:Vec::with_capacity(128),
+        Self { screen:None,oldest:None,transaction:None,refresh_title:false,game:Some(Box::new(game)),send:Some(send),receive,worker:Some(worker),inputs:Vec::with_capacity(128),
             spare:Vec::with_capacity(128),tooltip:String::new(),viewport:Viewport::default(),size:(0,0),result:Ok(false) }
     }
     fn manage(&mut self, run:impl FnOnce(&mut Play) -> Res + Send + 'static) {
@@ -750,6 +793,7 @@ impl WindowState {
             }
         }
         if self.result.clone()? { return Ok(true); }
+        if self.remote_frame(view){return Ok(false)}
         let game = self.game.as_ref().unwrap();
         if self.refresh_title {
             view.set_title(&game.title());
@@ -759,7 +803,12 @@ impl WindowState {
             self.tooltip.clone_from(&game.tooltip);
             view.setToolTip((!self.tooltip.is_empty()).then(|| NSString::from_str(&self.tooltip)).as_deref());
         }
-        let Some(drawable) = app.drawable(|| view.currentDrawable()) else { return Ok(false) };
+        let Some(drawable) = app.drawable(|| view.currentDrawable()) else {
+            if game.session.world.party.hosting{
+                let game=self.acquire();game.service();game.advance(seconds(),NSEventModifierFlags::empty())?;
+            }
+            return Ok(false)
+        };
         let texture = drawable.texture();
         let size = (texture.width() as i32,texture.height() as i32);
         if self.size != size {
@@ -822,6 +871,7 @@ define_class!(
         #[unsafe(method(windowDidResignKey:))]
         fn resigned(&self, _n: &NSNotification) {
             let mut play = self.play();
+            play.remote(Command::Cancel);
             play.session.ui.cancel();
             play.resume_lock = false;
             play.set_locked(false);
@@ -829,6 +879,7 @@ define_class!(
         }
         #[unsafe(method(windowWillClose:))]
         fn closing(&self, _n: &NSNotification) {
+            self.play().end_party();
             self.play().set_locked(false);
             let _ = self.play().session.renderer.drain();
             NSApplication::sharedApplication(self.mtm()).terminate(None);
@@ -864,10 +915,17 @@ define_class!(
                 true
             } else { unsafe { msg_send![super(self), performKeyEquivalent: e] } }
         }
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self,p:CGPoint)->Option<Retained<NSView>>{
+            let hit:Option<Retained<NSView>>=unsafe{msg_send![super(self),hitTest:p]};
+            if hit.is_some() && self.ivars().try_borrow().is_ok_and(|s|s.screen.is_some()) {
+                Some(self.as_super().as_super().retain())
+            }else{hit}
+        }
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
             self.ivars().borrow_mut().stamp();
-            let after = { let mut g = self.play(); let p = g.point(self, e.locationInWindow()); g.mouse_down(self, p, e.clickCount() == 2, shift(e)) };
+            let after = { let mut g = self.play(); let p = g.point(self, e.locationInWindow()); g.mouse_down(Some(self), p, e.clickCount() == 2, shift(e)) };
             self.follow_up(after, e);
         }
         #[unsafe(method(mouseUp:))]
@@ -878,12 +936,13 @@ define_class!(
         }
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, e: &NSEvent) {
-            let after = { let mut g = self.play(); let p = g.point(self, e.locationInWindow()); g.right_mouse_down(self, p, e.clickCount() == 2, shift(e)) };
+            let after = { let mut g = self.play(); let p = g.point(self, e.locationInWindow()); g.right_mouse_down(Some(self), p, e.clickCount() == 2, shift(e)) };
             self.follow_up(after, e);
         }
         #[unsafe(method(rightMouseUp:))]
         fn right_mouse_up(&self, _e: &NSEvent) {
             let mut g = self.play();
+            if g.remote_pointer("right_up",V2::ZERO,V2::ZERO,false,false){return}
             g.session.ui.cancel();
             g.session.world.tool.tipping = false;
         }
@@ -906,7 +965,7 @@ define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, e: &NSEvent) {
             self.ivars().borrow_mut().stamp();
-            let after = self.play().key_down(self, e.keyCode(), shift(e), e.isARepeat());
+            let after = self.play().key_down(Some(self), e.keyCode(), shift(e), e.isARepeat());
             self.follow_up(after, e);
         }
         #[unsafe(method(keyUp:))]
@@ -928,6 +987,19 @@ define_class!(
         }
         #[unsafe(method(resetDisplay:))]
         fn reset_display(&self, _sender: Option<&AnyObject>) { self.play().apply_view(self, DisplaySettings::default(), AA_MSAA); }
+        #[unsafe(method(multiplayer:))]
+        fn multiplayer(&self,item:&NSMenuItem){if let Err(e)=self.party_menu(item.tag()){self.play().session.world.actions.flash(e.0);}}
+        #[unsafe(method(toggleInspection:))]
+        fn toggle_inspection(&self,_sender: Option<&AnyObject>){
+            let mut g=self.play();
+            if g.inspector.take().is_none(){
+                match crate::observe::Inspector::start() {
+                    Ok(i)=>g.inspector=Some(i),
+                    Err(e)=>g.session.world.actions.flash(e.0),
+                }
+            }
+            self.setFramebufferOnly(g.inspector.is_none());
+        }
         #[unsafe(method(toggleEstimate:))]
         fn toggle_estimate(&self, _sender: Option<&AnyObject>) {
             let mut g = self.play();
@@ -938,9 +1010,9 @@ define_class!(
         #[unsafe(method(fullScreen:))]
         fn full_screen(&self, sender: Option<&AnyObject>) { if let Some(w) = self.window() { w.toggleFullScreen(sender); } }
         #[unsafe(method(openInventory:))]
-        fn menu_inventory(&self, _sender: Option<&AnyObject>) { self.play().open_inventory(self); }
+        fn menu_inventory(&self, _sender: Option<&AnyObject>) { self.play().open_inventory(Some(self)); }
         #[unsafe(method(openWorkshop:))]
-        fn menu_workshop(&self, _sender: Option<&AnyObject>) { self.play().open_workshop(self); }
+        fn menu_workshop(&self, _sender: Option<&AnyObject>) { self.play().open_workshop(Some(self)); }
         #[unsafe(method(shareDesign:))]
         fn menu_share(&self, item: &NSMenuItem) { self.share_design(item.tag()); }
         #[unsafe(method(selectLandscape:))]
@@ -1018,13 +1090,8 @@ impl IslandView {
     pub fn play(&self) -> std::cell::RefMut<'_, Box<Play>> { std::cell::RefMut::map(self.ivars().borrow_mut(),WindowState::acquire) }
     fn queue_pointer(&self, e:&NSEvent, make:impl FnOnce(V2)->Input) {
         let mut state = self.ivars().borrow_mut();
-        if let Some(g) = &state.game { state.viewport = g.session.renderer.hud.viewport; }
-        let s = self.bounds().size;
-        let p = self.convertPoint_fromView(e.locationInWindow(),None);
-        let y = if self.isFlipped() { p.y } else { s.height-p.y };
-        let point = if s.width<=0. || s.height<=0. { v2(-1.,-1.) } else {
-            state.viewport.from_view(v2(p.x as f32,y as f32),v2(s.width as f32,s.height as f32))
-        };
+        if let Some(g) = &state.game { state.viewport = g.input_view(); }
+        let point = pointer_position(self, e.locationInWindow(), state.viewport);
         state.input(make(point));
     }
     pub fn panel_point(&self, e: &NSEvent) -> V2 { self.play().point(self, e.locationInWindow()) }
@@ -1074,12 +1141,21 @@ impl IslandView {
         }
         let aa = submenu(&view, "Anti-Aliasing");
         for (i, name) in AA_NAMES.iter().enumerate() { command(&aa, name, sel!(setAA:), "", i as isize); }
+        command(&view, "Allow Local Inspection",sel!(toggleInspection:),"",0);
         command(&view, "White Contact Estimates", sel!(toggleEstimate:), "", 0);
         command(&view, "Reset Display Settings", sel!(resetDisplay:), "", 0);
         separate(&view);
         command(&view, "Enter Full Screen", sel!(fullScreen:), "f", 0)
             .setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Control);
 
+        if !o.study && !o.tools{
+            let party=submenu(bar,"Multiplayer");
+            for (tag,title) in guest::MENU.iter().enumerate(){
+                if title.is_empty(){separate(&party);}else{command(&party,title,sel!(multiplayer:),"",tag as isize);}
+            }
+            let aid=submenu(bar,"First Aid");
+            for (tag,title) in guest::AID.iter().enumerate(){command(&aid,title,sel!(multiplayer:),"",20+tag as isize);}
+        }
         let library = submenu(bar, "Recipes");
         command(&library, "Inventory", sel!(openInventory:), "i", 0);
         command(&library, "Recipes and Workshop", sel!(openWorkshop:), "p", 0);
@@ -1117,9 +1193,13 @@ impl IslandView {
         let (action, tag) = (item.action(), item.tag() as i32);
         let is = |other: Sel| action == Some(other);
         let check = |on: bool| item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+        if is(sel!(multiplayer:)){return play.valid_party(item,tag);}
+        if play.lobby.client.is_some(){return is(sel!(fullScreen:))}
+        if s.world.party.hosting && [sel!(newValley:),sel!(continueValley:),sel!(openValley:),sel!(selectLandscape:),sel!(switchPractice:),sel!(restartPractice:),sel!(loadLandscape:)].contains(&action.unwrap_or(sel!(multiplayer:))){return false}
         let zoom = s.options.display.zoom;
         if is(sel!(renderScale:)) { check(tag == s.options.display.render_scale); }
         else if is(sel!(setAA:)) { check(tag == s.options.aa); }
+        else if is(sel!(toggleInspection:)) { check(play.inspector.is_some()); }
         else if is(sel!(toggleEstimate:)) { check(s.world.actions.estimates); }
         else if is(sel!(zoomInterface:)) {
             return match tag { 0 => zoom != DisplaySettings::DEFAULT_ZOOM, 1.. => zoom < DisplaySettings::MAX_ZOOM, _ => zoom > DisplaySettings::MIN_ZOOM };
@@ -1224,7 +1304,7 @@ impl IslandView {
         w.survival.inv.update_tool(&object, &ArtifactRef::new(changed));
     }
     fn share_design(&self, tag: isize) {
-        { let mut g = self.play(); if !g.session.ui.bench.open { g.open_workshop(self); } }
+        { let mut g = self.play(); if !g.session.ui.bench.open { g.open_workshop(Some(self)); } }
         let result = if tag == 0 { self.import_designs() } else { self.export_designs(tag) };
         let mut g = self.play();
         match result {
@@ -1258,7 +1338,7 @@ impl IslandView {
             if tag != 3 && selected.is_none() { fail!("Choose a design first"); }
             let keys: BTreeSet<String> = book.entries.iter()
                 .filter(|(k, d)| tag == 3 || *k == key || (tag == 2 && d.collection == selected.unwrap().collection)).map(|(k, _)| k.clone()).collect();
-            (book.subset(&keys)?, g.session.options.for_reading(&g.session.library_path()))
+            (book.subset(&keys)?, crate::migration::recipe_path(&g.session.options, &g.session.library_path()))
         };
         let panel = NSSavePanel::savePanel(self.mtm());
         panel.setTitle(Some(ns_string!("Export designs with dependencies")));
@@ -1393,11 +1473,11 @@ fn use_library_folder(o: &mut Options) {
     if let Some(base) = support.firstObject().and_then(|u| u.path()) {
         let base = PathBuf::from(base.to_string());
         if o.save_root == Path::new("Saves") { o.save_root = base.join("Hewn/Saves"); }
-        if o.save_root.parent() == Some(&base.join("Hewn")) { o.previous_save_root = base.join("Subw").join(o.save_root.file_name().unwrap_or_default()); }
+        crate::migration::previous_root(o, &base);
     }
     if !o.native_window() || o.live_test != 0 { return; }
     let defaults = NSUserDefaults::standardUserDefaults();
-    defaults.addSuiteNamed(ns_string!("game.subw.prototype"));
+    defaults.addSuiteNamed(&NSString::from_str(crate::migration::PREFERENCES));
     let stored = |name: &NSString| defaults.integerForKey(name) as i32;
     let (zoom, scale, aa) = (stored(ns_string!("InterfaceSize")), stored(ns_string!("WorldResolution")), stored(ns_string!("AntiAliasing")));
     if !o.explicit_zoom && (DisplaySettings::MIN_ZOOM..=DisplaySettings::MAX_ZOOM).contains(&zoom) { o.display.zoom = zoom; }

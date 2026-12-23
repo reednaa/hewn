@@ -781,7 +781,7 @@ impl Bed {
         }
     }
     /// Range of columns and rows to inspect around a point.
-    fn window(&self, point: V2, radius: f32) -> (i32, i32, i32, i32) {
+    pub(crate) fn window(&self, point: V2, radius: f32) -> (i32, i32, i32, i32) {
         if self.terrain.is_some() {
             let (x, z) = ((point.x * Self::PER_METRE as f32).floor() as i32, (point.y * Self::PER_METRE as f32).floor() as i32);
             let (s, lim) = (2 + (radius * Self::PER_METRE as f32) as i32, WorldSpec::COLUMNS / 2);

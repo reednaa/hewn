@@ -19,6 +19,14 @@ name = "hewn"
 path = "Engine/main.rs"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "io-util"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+base64 = "0.22"
+mdns-sd = "0.17"
+ring = "0.17"
 serde_json = "1"
 objc2 = "0.6"
 block2 = "0.6"
@@ -26,7 +34,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["NSA
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFAttributedString", "CFDictionary", "CFNumber", "bitflags", "block2", "dispatch2", "libc", "objc2", "std"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGError", "CGImage", "CGPath", "CGRemoteOperation", "bitflags", "block2", "dispatch2", "libc", "objc2", "objc2-metal", "std"] }
 objc2-core-text = { version = "0.3", default-features = false, features = ["CTFont", "CTLine", "CTStringAttributes", "bitflags", "block2", "libc", "objc2", "objc2-core-graphics", "std"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAlert", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSColorSpace", "NSControl", "NSCursor", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImageRep", "NSLayoutConstraint", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSStringDrawing", "NSText", "NSTextField", "NSView", "NSWindow", "bitflags", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAlert", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSColorSpace", "NSControl", "NSCursor", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageView", "NSImageRep", "NSPasteboard", "NSLayoutConstraint", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSStringDrawing", "NSText", "NSTextField", "NSView", "NSWindow", "bitflags", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "std"] }
 objc2-metal = { version = "0.3", default-features = false, features = ["MTLArgument", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLDepthStencil", "MTLDevice", "MTLDrawable", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes", "bitflags", "block2", "dispatch2", "objc2-core-foundation", "std"] }
 objc2-metal-kit = { version = "0.3", default-features = false, features = ["MTKView", "block2", "objc2-app-kit", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "std"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CABase", "CAMetalLayer", "CATransaction", "bitflags", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal", "std"] }
@@ -187,6 +195,16 @@ harness = false
 [[test]]
 name = "ruin"
 path = "Tests/ruin.rs"
+harness = false
+
+[[test]]
+name = "limbing"
+path = "Tests/limbing.rs"
+harness = false
+
+[[test]]
+name = "fracture"
+path = "Tests/fracture.rs"
 harness = false
 
 [[test]]
@@ -366,3 +384,8 @@ path = "Trials/Performance/valley_step.rs"
 [lints.rust]
 hidden_glob_reexports = "allow"
 ambiguous_glob_reexports = "allow"
+
+[[test]]
+name = "multiplayer"
+path = "Tests/multiplayer.rs"
+harness = false

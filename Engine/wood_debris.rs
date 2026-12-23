@@ -33,11 +33,14 @@ impl<W: TimberWorld + ?Sized> TimberWorld for Still<'_, W> {
 /// mass never change during flight, settlement or a terrain edit.
 #[derive(Clone, Default, Debug)]
 pub struct WoodChip {
+    pub fracture:crate::fracture::FractureState,
     pub shape: Mesh,
     pub pose: shaping::Frame,
     pub origin: u64,
     pub uid: u32,
     pub atoms: Vec<i32>,
+    /// Centres in shape coordinates for flakes whose parent grid can disappear.
+    pub source_sites: Vec<V3>,
     pub milligrams: i32,
     pub matter: Composition,
     pub cell_seed: u32,
@@ -111,6 +114,29 @@ impl WoodDebris {
             c.pose.origin.y += rise + 0.00012;
         }
         self.rebuild();
+    }
+    pub(crate) fn slab_center(&self, index: usize) -> Option<V3> { self.cache.get(index).map(|g| g.center) }
+    /// Prefer a palm-sized or larger section over the grit resting on
+    /// its surface. The landing index avoids a scan of every flake.
+    pub(crate) fn aimed_slab(&self, eye: Eye, reach: f32, visible: impl Fn(V3) -> bool) -> Option<usize> {
+        let forward = eye.forward();
+        let mut best = f32::INFINITY;
+        let mut found = None;
+        for &(i, _) in &self.blocks {
+            let g = &self.cache[i];
+            let center = self.chips[i].pose.point(g.center);
+            let d = center - eye.p;
+            let along = dot(d, forward);
+            if along <= 0. || along > reach { continue; }
+            let distance = length(d - forward * along);
+            if distance > g.radius.clamp(0.043, 0.12) { continue; }
+            let score = distance + along * 0.015;
+            if score < best && visible(center) {
+                best = score;
+                found = Some(i);
+            }
+        }
+        found
     }
     pub fn solid_revision(&self) -> i32 {
         if self.blocks.is_empty() { 0 } else { self.revision + 1 }
@@ -233,6 +259,7 @@ impl WoodDebris {
         self.synchronize();
         let mut changed = false;
         for (c, g) in self.chips.iter_mut().zip(&self.cache).filter(|(c, _)| c.settled && c.milligrams > 0) {
+            if c.mineral && c.cell_seed == 0 && c.atoms.len() >= 512 {continue}
             let center = c.pose.point(g.center);
             if !sweep.near(center - g.radius, center + g.radius) { continue; }
             let mut hit = SweepHit::default();

@@ -35,6 +35,8 @@ pub struct Support { pub p: V2, pub radius: f32, pub tree: i32 }
 /// Dereferences to its `Landscape`. Write `w.base.scene` where another
 /// field of the world is already borrowed.
 pub struct World {
+    pub party:crate::party::Party,
+    pub events:crate::observe::Events,
     pub base: Landscape,
     pub spawn: Eye,
     pub water: WaterSystem,
@@ -60,6 +62,7 @@ pub struct World {
     pub figures: Vec<anatomy::Human>,
     pub actions: Actions,
     pub book_clock: f32,
+    pub limbing: Option<crate::limbing::Limbing>,
     pub carving: crate::handcraft::Carving,
     pub notebook: work::Notebook,
     pub structure_revision: i32,
@@ -137,11 +140,11 @@ const PLAYER: f32 = 0.197;
 impl World {
     pub fn new() -> World {
         World {
-            base: Landscape::default(), spawn: Eye::default(), water: WaterSystem::default(), land: Mesh::default(), props: Mesh::default(),
+            party:Default::default(), events:Default::default(), base: Landscape::default(), spawn: Eye::default(), water: WaterSystem::default(), land: Mesh::default(), props: Mesh::default(),
             bed: Bed::default(), tool: Shovel::default(), meadow: Meadow::default(), litter: Litter::default(), forest: Forest::default(),
             wildlife: Wildlife::default(), rock_index: ContactIndex::new(), stone_contact: StoneContact::default(), stone_damage: StoneDamage::default(),
             survival: Survival::default(), housing: Housing::default(), home: Home::default(), industry: Industry::default(), storage: Storage::default(),
-            arm: Forearm::default(), body: anatomy::Human::default(), figures: Vec::new(), actions: Actions::default(), notebook: work::Notebook::default(), book_clock: 0., carving: Default::default(),
+            arm: Forearm::default(), body: anatomy::Human::default(), figures: Vec::new(), actions: Actions::default(), notebook: work::Notebook::default(), book_clock: 0., limbing: None, carving: Default::default(),
             structure_revision: 0, built: RefCell::default(), built_stamp: Cell::new(None), frame_hit: WoodImpact::default(), support_mask: Vec::new(),
             anchor_cells: Vec::new(), anchor_stone: Vec::new(), trunks: Vec::new(), support_revision: -1, covered: Vec::new(), aim: AimCache::default(),
             rock_revision: 0, deferred_heads:None, moving: Mesh::default(), style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),
@@ -230,6 +233,14 @@ impl World {
     }
     pub fn strike_stone(&mut self, hit: &StoneStrike) -> StoneEffect {
         let effect = StoneDamage::strike(self, hit);
+        self.stone_effect(&effect);
+        effect
+    }
+    pub fn stone_effect(&mut self,effect:&StoneEffect) {
+        if effect.work>0. || effect.changed(){
+            self.events.push(serde_json::json!({"event":"stone","source":effect.source,"work_J":effect.work,
+                "released_mg":effect.milligrams,"cells":effect.atoms,"fragments":effect.fragments}));
+        }
         if effect.changed() {
             self.index_rocks();
             let mut debris = std::mem::take(&mut self.forest.debris);
@@ -239,7 +250,6 @@ impl World {
             self.forest.support_revision = -1;
             self.actions.bow.bed = -1;
         }
-        effect
     }
     pub fn arrow_impact(&mut self, s: &mut Shaft, start: V3, end: V3) { FreeImpact::arrow(self, s, start, end); }
     pub fn timber_contact(&mut self, hit: &TimberStrike, rock: bool) {
@@ -397,6 +407,11 @@ impl World {
             let (home, d) = (self.home.position(), |q: V2, home: V2| distance_squared(q, home));
             if d(p, home) < sq(0.31) && d(previous, home) > d(p, home) { return previous; }
         }
+        for other in self.party.players.iter().filter(|a|a.present()){
+            let q=other.body.pose[anatomy::HIPS].origin;
+            let d=p-q.xz();
+            if (q.y-previous_height).abs()<1.9 && length_squared(d)<sq(2.*PLAYER) && length_squared(d)<distance_squared(previous,q.xz()) {return previous;}
+        }
         p = self.housing.constrain(p, previous);
         if self.floor(p) > previous_height + 0.435 { previous } else { p }
     }
@@ -485,6 +500,8 @@ impl World {
     }
     fn advance_frame(&mut self, eye: Eye, dt: f64, defer:bool, publish:bool) {
         let _simulation = crate::profile::Phase::Simulation.begin();
+        self.guest_steps(dt,publish);
+        crate::aid::advance(self,eye,dt as f32);
         crate::logbook::weather(self, eye, dt as f32);
         crate::handcraft::Carving::advance(self, eye, dt as f32);
         let spade = if self.tool.primitive { self.survival.inv.find(self.actions.held) } else { None };
@@ -508,8 +525,9 @@ impl World {
         Housing::update(self, eye);
         self.update_cover();
         let _geometry = crate::profile::Phase::Geometry.begin();
+        if publish {self.draw_party();}
         Actions::draw(self, eye);
-        AimCache::draw(self, eye);
+        AimCache::draw(self, eye, dt as f32);
         if dt > 0. { AimCache::prepare(self, eye); }
         // Multiple fixed ticks can precede a single presentation. Only
         // pure vertex expansion can be skipped on those intermediate ticks.

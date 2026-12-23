@@ -45,6 +45,7 @@ pub struct Blood {
     pub holes: Vec<BloodOpening>, pub drops: Vec<BloodDrop>, pub spots: Vec<BloodSpot>,
     /// One of `Blood::{RELEASED, WET, TRAPPED}` per packet.
     pub state: Vec<u8>,
+    pub regenerated:i32, pub absorbed:i32,
     pub remaining: i32, pub inside: i32, pub prior: i32,
     pub out_due: f32, pub in_due: f32, pub beat: f32,
     pub dirty: bool, pub serial: u32,
@@ -53,7 +54,7 @@ impl Blood {
     pub const RELEASED: u8 = 0;
     pub const WET: u8 = 1;
     pub const TRAPPED: u8 = 2;
-    pub fn outside(&self) -> i32 { self.state.len() as i32 - self.inside - self.remaining - self.prior }
+    pub fn outside(&self) -> i32 { self.state.len() as i32 - self.inside - self.remaining - self.prior + self.regenerated - self.absorbed }
     pub fn escaped(&self) -> i32 { self.outside() - self.drops.iter().filter(|d| d.travel > 0.).count() as i32 }
     pub fn ml(&self, units: i32) -> i32 {
         if self.state.is_empty() { 0 } else { (5000. * units as f32 / self.state.len() as f32).round() as i32 }
@@ -66,7 +67,7 @@ impl Blood {
         let n = grid.cells.len() as i32;
         self.remaining = clamp((reserve * n as f32).round() as i32, 0, n);
         self.inside = clamp((cavity * n as f32).round() as i32, 0, n - self.remaining);
-        self.prior = n - self.remaining - self.inside; // loss before loading an older save
+        self.prior = n - self.remaining - self.inside; // loss before packet tracking began
         self.state.resize(n as usize, Self::WET);
         let prior = self.prior as usize;
         self.state[..prior].fill(Self::RELEASED);

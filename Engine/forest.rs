@@ -379,7 +379,7 @@ impl Forest {
             Some(w) => { *source = take(&mut w.source); take(&mut w.work.result) }
             None => wood::fracture(source, &hit, gravity, rooted),
         };
-        if result.limb < 0 || (!result.separated && result.removed.is_empty()) { return false; }
+        if result.limb < 0 || (!result.separated && result.failed==0 && result.removed.is_empty()) { return false; }
         let origin = source.tree_id;
         self.last.p = contact.point;
         self.last.energy = result.energy;
@@ -388,7 +388,7 @@ impl Forest {
         self.last.failed = result.failed;
         self.last.links = result.hinge.fibres.len() as i32;
         Self::eject(&mut self.debris, &mut self.chips, &mut result, contact, &pose, origin, uid);
-        self.feedback = format!("Cut   {} g of wood", result.grams);
+        self.feedback = if result.grams==0 {"Fibres tearing".into()}else{format!("Cut   {} g of wood", result.grams)};
         let aim = unit(contact.motion);
         let impulse = aim * contact.momentum;
         let mut loose = Downwood::default();

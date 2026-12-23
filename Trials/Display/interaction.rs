@@ -378,7 +378,7 @@ fn transfer(x: &mut Inputs) -> Res {
     {
         let mut play = x.view.play();
         play.session.player = Exhibit::default().animate(&mut play.session.world, "store", 0., 1. / 60.)?;
-        play.open_panel(&x.view, 0, false);
+        play.open_panel(&*x.view, 0, false);
         assert!(play.session.ui.storing());
     }
     let weigh = |x: &Inputs| { let w = x.world(); stock_milligrams(w.survival.inv.stock()) + stock_milligrams(&w.storage.baskets[0].contents) };

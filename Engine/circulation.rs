@@ -136,15 +136,24 @@ impl Circulation {
     }
     /// A breached vessel can only spend packets present in its own section.
     /// Residual pressure lets blood escape briefly after the heart stops.
-    pub fn spill(&mut self, blood: &mut Blood, part: Part, lane: Lane, external: f32, internal: f32, dt: f32) {
+    pub fn spill(&mut self, blood: &mut Blood, care:&mut crate::aid::Care, part: Part, lane: Lane, external: f32, internal: f32, dt: f32) {
         let c = &mut self.channels[Self::node(part, lane)];
         let speed = max(0., c.pressure).sqrt();
         let volume = dt * blood.state.len() as f32 * speed;
         c.internal += volume * internal;
-        c.leak += volume * external;
+        let mut scale=1.;
+        if !care.worn.is_empty() || !care.pressure.is_empty(){
+            let mut total=0.;let mut open=0.;
+            for h in blood.holes.iter().filter(|h|h.part==part as i32){
+                total+=h.weight;open+=h.weight*care.flow(h);
+            }
+            if total>0. {scale=open/total;}
+        }
+        c.leak += volume * external*scale;
+        if scale==0. {c.leak=0.;}
         if c.internal < 1. && c.leak < 1. { return; }
         let part = part as i32;
-        let holes: Vec<BloodOpening> = blood.holes.iter().filter(|h| h.part == part).copied().collect();
+        let holes: Vec<BloodOpening> = blood.holes.iter().filter(|h| h.part == part).copied().map(|mut h|{h.weight*=care.flow(&h);h}).filter(|h|h.weight>0.).collect();
         let weight: f32 = holes.iter().map(|h| h.weight).sum();
         let mut spent = 0;
         while spent < c.packets.len() && (c.internal >= 1. || c.leak >= 1.) {
@@ -168,6 +177,7 @@ impl Circulation {
             } else if let Some(h) = outlet {
                 blood.state[id] = Blood::RELEASED;
                 c.leak -= 1.;
+                if care.absorb(h){blood.absorbed+=1;continue;}
                 blood.eject(h, h.feed, speed * (if lane == Self::ARTERIAL { 1.7 } else { 0.68 }));
             }
         }

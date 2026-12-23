@@ -41,7 +41,12 @@ impl FrameUpload {
         Buffer::shared(device, bytes).ok_or_else(|| Error::new("Frame upload allocation failed"))
     }
     pub fn geometry(&mut self, device: &DeviceRef, mesh: &Mesh) -> Res {
-        self.geometry_gap(device,mesh,mesh.v.len(),0,&[])
+        self.geometry_and_marks(device, mesh, &[])
+    }
+    /// The marker shares this upload but stays out of shadows, reflections
+    /// and the opaque culling stream. Only the main view draws the suffix.
+    pub fn geometry_and_marks(&mut self, device: &DeviceRef, mesh: &Mesh, marks: &[Vertex]) -> Res {
+        self.geometry_gap(device,mesh,marks,mesh.v.len(),0,&[])
     }
     pub(crate) fn reserve_vertices(&mut self,device:&DeviceRef,count:usize)->Res {
         let bytes=count*size_of::<Vertex>();
@@ -53,15 +58,17 @@ impl FrameUpload {
         if !fits { self.moving = Some(Self::buffer(device, bytes + bytes / 4)?); }
         Ok(())
     }
-    pub(crate) fn geometry_gap(&mut self, device:&DeviceRef,mesh:&Mesh,first:usize,extra:usize,cpu:&[Vertex])->Res {
+    pub(crate) fn geometry_gap(&mut self, device:&DeviceRef,mesh:&Mesh,marks:&[Vertex],first:usize,extra:usize,cpu:&[Vertex])->Res {
         let n=mesh.v.len()+extra;
-        if n==0 { return Ok(()); }
-        self.reserve_vertices(device,n)?;
+        if n+marks.len()==0 { return Ok(()); }
+        self.reserve_vertices(device,n+marks.len())?;
         // SAFETY: the slot is idle. Deferred compute starts only after commit.
-        let world=unsafe { self.moving.as_ref().unwrap().slice_mut(n) };
+        let dst=unsafe { self.moving.as_ref().unwrap().slice_mut(n+marks.len()) };
+        let (world,ink)=dst.split_at_mut(n);
         crate::geometry::copy_vertices(&mut world[..first],&mesh.v[..first]);
         if !cpu.is_empty() { world[first..first+extra].copy_from_slice(cpu); }
         crate::geometry::copy_vertices(&mut world[first+extra..], &mesh.v[first..]);
+        ink.copy_from_slice(marks);
         Ok(())
     }
 

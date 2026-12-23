@@ -287,6 +287,7 @@ impl Actions {
         if self.hit && self.striking() { self.impact_phase * (1. - smooth(0.55, 1., phase)) } else { phase }
     }
     pub fn use_(w: &mut World, e: Eye) -> bool {
+        if crate::limbing::Limbing::cancel(w) { return true; }
         if w.housing.active { return Self::build(w, e, false); }
         if w.meadow.mower.equipped {
             w.meadow.mower.powered ^= true;
@@ -333,8 +334,10 @@ impl Actions {
     /// can still be present and worn, so this is a disjoint range of atoms,
     /// never ownership of the source record itself.
     pub fn recover_chip(w: &mut World, eye: Eye, quiet: bool) -> bool {
-        let (mut best, mut pick) = (0.083, None);
-        for (i, c) in w.forest.debris.chips.iter().enumerate() {
+        let mut pick = w.forest.debris.aimed_slab(eye, Survival::REACH, |p| Self::visible(w, eye, p));
+        let mut best = 0.083;
+        let fallback = if pick.is_some() { &[][..] } else { w.forest.debris.chips.as_slice() };
+        for (i, c) in fallback.iter().enumerate() {
             if !c.settled || !c.mineral || c.atoms.is_empty() { continue; }
             let p = c.pose.point(shaping::bounds(&c.shape).mid());
             let d = p - eye.p;
@@ -347,19 +350,28 @@ impl Actions {
         let c = &w.forest.debris.chips[pick];
         let id = specimen_id(c.origin, 0x41000000 + c.atoms[0] as u32);
         let mut a = Artifact { id, seed: id as u32, item: Item::Stone, matter: c.matter, mineral_origin: c.origin,
-            source_cells: c.atoms.clone(), cell_seed: c.cell_seed, cell_origin: c.cell_origin, ..Default::default() };
+            source_cells: c.atoms.clone(), source_sites: c.source_sites.clone(), cell_seed: c.cell_seed, cell_origin: c.cell_origin, ..Default::default() };
+        a.fracture=c.fracture.clone();
         a.set_mass(c.milligrams as i64);
         // World chips are born in the outcrop's pose. Return the skin
         // to its bedding frame before storing a handheld fragment.
-        if a.cell_seed == 0 && let Some(rock) = w.stone_damage.rocks.iter().find(|r| r.source == c.origin && !r.grid.legacy) {
+        if a.cell_seed == 0 {
+            let Some(rock) = w.stone_damage.rocks.iter().find(|r| r.source == c.origin) else { return false };
+            if !c.atoms.iter().all(|&id| rock.grid.valid(id)) { return false; }
             let (g, f) = (&rock.grid, &rock.grid.frame);
             let frame = shaping::Frame { origin: g.local(V3::ZERO), x: v3(f.x.x, f.y.x, f.z.x), y: v3(f.x.y, f.y.y, f.z.y), z: v3(f.x.z, f.y.z, f.z.z) };
+            for b in &mut a.fracture.bonds {b.point=frame.point(b.point); b.normal=frame.direction(b.normal);}
             shaping::rigid(&mut a.shape, &c.shape, &frame);
             a.cell_seed = g.structure.field.seed;
+            a.source_sites = c.atoms.iter().map(|&id| g.site(g.base(id)) * g.pitch).collect();
+        } else {
+            if a.source_sites.len() != a.source_cells.len() { return false; }
+            a.shape = c.shape.clone();
         }
-        if a.shape.v.is_empty() { a.shape = c.shape.clone(); }
         let extent = shaping::bounds(&a.shape);
         if a.cell_seed != 0 { a.cell_origin += extent.mid(); }
+        a.fracture.remap(extent.mid());
+        for p in &mut a.source_sites { *p -= extent.mid(); }
         shaping::center(&mut a.shape, extent.mid());
         let size = extent.size();
         (a.length, a.diameter) = (size.y, max(size.x, size.z));
@@ -451,7 +463,7 @@ impl Actions {
         Self::mount(w);
         mg
     }
-    fn strike_loose_stone(w: &mut World, hit: &WoodImpact, load: &EdgeContact, mut at: SourceContact, mut obj: ArtifactRef) {
+    pub(crate) fn stone_load(w: &World, load: &EdgeContact, at: &SourceContact, obj: &Artifact) -> (f32, bool, f32) {
         let kg = obj.milligrams() as f32 * 1.0e-6;
         let site = w.bed.at(w.survival.nodes[at.id as usize].p.xz());
         let wet = if site < 0 { 0. } else { w.bed.cells[site as usize].moisture };
@@ -461,6 +473,10 @@ impl Actions {
         let work = if at.embedded { load.normal } else { load.normal * kg / (w.actions.edge.kg + kg) };
         let freed = at.embedded && work > resistance && load.pressure > 1.25e6;
         let fracture_work = if freed { 0. } else { work * 0.087 * saturate(1. - 1.7e7 / max(1., load.pressure)) };
+        (work, freed, fracture_work)
+    }
+    fn strike_loose_stone(w: &mut World, hit: &WoodImpact, load: &EdgeContact, mut at: SourceContact, mut obj: ArtifactRef) {
+        let (work, freed, fracture_work) = Self::stone_load(w, load, &at, &obj);
         let (mut spent, mut chipped) = (0., false);
         if let Some(cut) = MineralFracture::cut(&obj, &at.pose, shaping::inverse_point(&at.pose, hit.point), hit.normal, hit.motion, fracture_work, load.driver) {
             obj = cut.remnant.clone();
@@ -485,14 +501,16 @@ impl Actions {
         let at = w.survival.contact(hit.source, hit.face);
         let Some(obj) = at.object.clone() else { return };
         hit.face -= at.first;
+        if (obj.item != Item::Stone || obj.matter.iron>0 || obj.matter.slag>0 || obj.shape.v.len()>12288)
+            && crate::fracture::loose(w,&at,&obj,&hit,load.area) {return}
         if obj.item == Item::Stone { return Self::strike_loose_stone(w, &hit, load, at, obj); }
-        if obj.shape.tree_id != 0 && w.survival.replace(&at, None) {
+        if obj.shape.tree_id != 0 && cells::kind(&obj)==cells::Kind::Wood && w.survival.replace(&at, None) {
             let f = &mut w.forest;
             hit.body = f.wood.len() as i32;
             hit.surface = Impact::Tree;
             f.wood.push(Downwood { shape: obj.shape.clone(), pose: at.pose, grams: obj.grams, id: obj.id, record: Some(obj), resting: true, ..Default::default() });
             f.rebuild(true);
-            hit.energy *= w.actions.edge.cutting;
+            w.actions.edge.load_wood(&mut hit);
             if f.impact(&hit) { w.actions.flash_for(f.feedback.clone(), 1.2); }
             else {
                 let free = &mut f.wood[hit.body as usize];
@@ -513,8 +531,10 @@ impl Actions {
         let mut worn = (*old).clone();
         worn.wear = min(PI, worn.wear + 0.0004 * energy);
         if old.joint_limit > 0. {
-            worn.joint_load += energy * distance(old.anchor, impact.tool_point) * 1.5;
-            if worn.joint_load + energy * 4. > old.joint_limit && bag.exchange(&[old.clone()], &old.parts) {
+            let strain = energy * distance(old.anchor, impact.tool_point) * 1.5;
+            worn.joint_load += strain;
+            for part in &mut worn.parts { crate::fracture::fray(part, strain / old.joint_limit); }
+            if worn.joint_load + energy * 4. > old.joint_limit && bag.exchange(&[old.clone()], &worn.parts) {
                 Self::equip(w, Item::Count);
                 w.actions.flash("Binding slipped / parts released");
                 return false;
@@ -525,37 +545,48 @@ impl Actions {
         true
     }
     pub fn strike(w: &mut World, e: Eye, start: f32, end: f32) {
-        let held = w.actions.held;
-        if !w.actions.in_contact(start, end) || !w.survival.inv.has(held, 1) { return; }
+        if !w.actions.in_contact(start, end) || !w.survival.inv.has(w.actions.held, 1) { return; }
+        let previous = w.actions.previous_eye;
+        let from = stroke_pose(previous, &w.actions.edge, start, 0., 0.);
+        let to = stroke_pose(e, &w.actions.edge, end, 0., 0.);
+        let impact = Self::sweep(w, &from, &to, (end - start) * Self::PERIOD);
+        if !impact.valid() { return; }
+        w.actions.impact_phase = blend(start, end, impact.fraction);
+        w.actions.impact_eye = Self::interpolate(previous, e, impact.fraction);
+        w.actions.hit = true;
+        Self::resolve_hit(w, impact);
+    }
+    pub(crate) fn sweep(w: &mut World, from: &StrikePose, to: &StrikePose, dt: f32) -> WoodImpact {
         // Lend the edge out. Its samples are too many to copy on each tick.
         let edge = std::mem::take(&mut w.actions.edge);
-        let previous = w.actions.previous_eye;
-        let from = stroke_pose(previous, &edge, start, 0., 0.);
-        let to = stroke_pose(e, &edge, end, 0., 0.);
-        let dt = (end - start) * Self::PERIOD;
-        let mut impact = sweep_edge(w, &edge, &from, &to, dt, true);
+        let mut impact = sweep_edge(w, &edge, from, to, dt, true);
+        w.sweep_people(&edge,from,to,dt,true,&mut impact);
         w.sweep_plants(&edge, &from.frame, &to.frame, dt, &mut impact, true);
         if edge.hard && edge.cutting > 0.08 {
             w.meadow.slice(&w.bed, &edge, &from.frame, &to.frame, dt, if impact.valid() { impact.fraction } else { 1. });
         }
         w.actions.edge = edge;
-        if !impact.valid() { return; }
+        impact
+    }
+    pub(crate) fn resolve_hit(w: &mut World, mut impact: WoodImpact) {
+        let held = w.actions.held;
         if w.body.active {
             let grip = w.body.grip(1);
             impact.energy *= sq(grip);
             impact.momentum *= grip;
         }
         let own = &mut w.actions;
-        own.impact_phase = blend(start, end, impact.fraction);
-        own.impact_eye = Self::interpolate(previous, e, impact.fraction);
-        own.hit = true;
+        w.events.push(serde_json::json!({"event":"strike","surface":format!("{:?}",impact.surface),
+            "point":crate::observe::xyz(impact.point),"energy_J":impact.energy,"tool":own.edge.tool}));
         if own.motion != Motion::Standard {
             impact.stone = !own.edge.hard;
             if !Self::wear(w, &impact) { return; }
             impact.energy *= 0.95;
         }
+        if impact.surface==Impact::Person {w.injure(&impact);w.actions.sound(Cue::Impact);return}
         let load = EdgeContact::new(&w.actions.edge, &impact, held);
         match impact.surface {
+            Impact::Fragment => {crate::fracture::fragment(w,&impact,load.area);return}
             Impact::Source => return Self::resource_strike(w, impact, &load),
             Impact::Rock if impact.material == STONE => {
                 let change = w.strike_stone(&StoneStrike { face: impact.face, point: impact.point, motion: impact.motion, energy: impact.energy, area: load.area, driver: load.driver });
@@ -564,6 +595,7 @@ impl Actions {
                 let loose = change.milligrams as f32 * 0.001;
                 let text = if chip != 0 { format!("Stone   {loose:.2} g loose     Edge   {:.2} g chipped", chip as f32 * 0.001) }
                     else if change.changed() { format!("Stone   {loose:.2} g loose     {:.1} mm deep", change.depth * 1000.) }
+                    else if w.stone_damage.rocks.iter().any(|r| r.source == change.source && r.propagating()) { "Stone splitting".into() }
                     else if change.work > 0. { "Stone cracked".into() } else { "Glancing blow".into() };
                 return w.actions.flash_for(text, 1.3);
             }
@@ -579,7 +611,7 @@ impl Actions {
             _ => {}
         }
         if impact.material == STONE { Self::abrade(w, &load, &impact, 4.1e7, load.normal * 0.085); }
-        else { impact.energy *= w.actions.edge.cutting; }
+        else { w.actions.edge.load_wood(&mut impact); }
         match impact.surface {
             Impact::House => {
                 if Housing::impact(w, &impact) {
@@ -595,6 +627,9 @@ impl Actions {
                 w.actions.sound(Cue::Knock);
             }
             Impact::Tree if w.forest.impact(&impact) => {
+                let d = &w.forest.last;
+                w.events.push(serde_json::json!({"event":"wood","tree":d.tree,"body":d.body,"failed_bonds":d.failed,
+                    "cells":d.removed,"released":d.released,"work_J":d.energy,"grams":d.grams}));
                 let own = &mut w.actions;
                 own.sound(Cue::Chop);
                 if w.forest.last.released {
@@ -622,9 +657,14 @@ impl Actions {
     pub fn hint(w: &World, e: Eye, cached: Option<&mut HintTargets>) -> String {
         let (own, inv) = (&w.actions, &w.survival.inv);
         let (empty, striking, drawing) = (!valid_item(own.held), own.striking(), own.drawing_tool());
+        if let Some(job) = &w.limbing { return job.hint(); }
         if w.housing.active { return String::new(); }
         if w.meadow.mower.equipped { return "Click   Rotor      J / K   Cut height".into(); }
         if w.tool.equipped && w.tool.load.volume() != 0 { return "Right hold   Pour      Shift   Throw".into(); }
+        if let Some(i) = w.forest.debris.aimed_slab(e, Survival::REACH, |p| Self::visible(w, e, p)) {
+            let key = if empty { "E" } else { "Shift+E" };
+            return format!("{key}   Pick up stone   {:.1} g", w.forest.debris.chips[i].milligrams as f32 * 0.001);
+        }
         if Self::embedded(w, e) >= 0 { return "E   Recover arrow".into(); }
         if w.body.active && drawing && w.body.draw() <= 0. { return "Cannot draw the bow".into(); }
         if w.arm.active && drawing && w.arm.limit() <= 0. { return "Right hand cannot hold the string".into(); }
@@ -645,9 +685,15 @@ impl Actions {
             let body = &w.forest.wood[index as usize];
             let timber = treeparts::measure(&body.shape);
             let mass = if body.grams < 1000 { format!("{} g", body.grams) } else { format!("{} kg", timber.mass.round() as i32) };
+            if let Some(hold) = crate::limbing::Limbing::offer(w, index, target.sight.face) {
+                return format!("E   {} {mass}     Hold E   {hold}     Click   Cut", if timber.mass > 7. || timber.length > 2.2 { "Haul" } else { "Take" });
+            }
             return format!("E   {}{mass}{}", if timber.mass > 7. || timber.length > 2.2 { "Haul wood   " } else { "Take wood   " }, if striking { "    Click   Cut here" } else { "" });
         }
         let id = Self::hint_resource(w, e, target);
+        if id >= 0 && let Some(hold) = crate::limbing::Limbing::source_offer(w, e, id) {
+            return format!("E   {}     Hold E   {hold}     Click   Cut", w.survival.hint(id));
+        }
         let gated = id >= 0 && valid_item(w.survival.nodes[id as usize].tool);
         if gated && striking { return format!("Click   {}", w.survival.hint(id)); }
         if target.tree == HintTargets::UNTESTED { target.tree = Self::tree_at(w, e, &target.sight); }
@@ -695,6 +741,17 @@ impl Actions {
                     own.hit = false;
                 }
             }
+            if w.limbing.is_some() { crate::limbing::Limbing::tick(w, eye, TICK); }
+            if w.party.active!=crate::party::HOST {
+                Archery::animate_player(w,TICK,eye);
+                continue;
+            }
+            if let Some(effect)=StoneDamage::advance(w) {
+                w.stone_effect(&effect);
+                w.actions.sound(Cue::Stone);
+                w.actions.flash_for(format!("Stone split   {:.1} g loose",effect.milligrams as f32*0.001),1.5);
+            }
+            w.falling_contact(TICK);
             Forest::tick(w, TICK);
             w.finish_timber();
             Airborne::step(w, TICK);
@@ -734,10 +791,10 @@ impl Actions {
     fn draw_into(w: &World, eye: Eye, mesh: &mut Mesh) {
         let (own, inv, time) = (&w.actions, &w.survival.inv, w.meadow.clock);
         let (striking, drawing) = (own.striking(), own.drawing_tool());
-        own.bow.render(mesh);
+        if w.party.active==0 {own.bow.render(mesh);}
         if w.arm.active && !striking { gear::forearm(mesh, &w.arm); }
-        if w.body.active { anatomy::Figure::new(mesh, &w.body).moving(); }
-        own.airborne.draw(mesh);
+        if w.body.active { anatomy::Figure::new(mesh, &w.body).moving(); w.body.draw_care(mesh); }
+        if w.party.active==0 {own.airborne.draw(mesh);}
         own.haul.draw(mesh, inv);
         if w.carving.active() {
             w.carving.draw(mesh, inv, w.carving.view(eye), w.body.inspect);
@@ -749,6 +806,11 @@ impl Actions {
             gear::bow(mesh, eye, &tool, own.bow.draw, own.bow.recoil, time, arrow.as_ref(), w.arm.active || w.body.active, !w.body.active);
         }
         if striking && !w.body.inspect {
+            if let Some(p) = w.limbing.as_ref().and_then(|job| job.pose(eye, &own.edge)) {
+                shaping::rigid(mesh, &tool.shape, &p.frame);
+                gear::grasp(mesh, eye, p.hand, p.frame.y, false);
+                return;
+            }
             let display = if own.hit { Self::interpolate(own.impact_eye, eye, smooth(0.54, 0.84, own.swing / Self::PERIOD)) } else { eye };
             let phase = own.display_phase();
             gear::stone_tool(mesh, display, &tool, &own.edge, phase, time, Self::retract(w, display, phase, time));

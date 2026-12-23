@@ -38,6 +38,7 @@ impl Default for Passage {
 }
 #[derive(Clone)]
 pub struct Human {
+    pub care:crate::aid::Care,
     pub active: bool, pub practice: bool, pub inspect: bool, pub inside: bool,
     pub target: i32, pub orbit: f32, pub zoom: f32, pub vascular: bool,
     pub fluid: Blood, pub circuit: Circulation, pub physics: PlayerPhysics,
@@ -51,7 +52,7 @@ pub struct Human {
 impl Default for Human {
     fn default() -> Human {
         Human {
-            active: false, practice: false, inspect: false, inside: false, target: 0, orbit: 0.22, zoom: 1., vascular: false,
+            care:Default::default(), active: false, practice: false, inspect: false, inside: false, target: 0, orbit: 0.22, zoom: 1., vascular: false,
             fluid: Default::default(), circuit: Default::default(), physics: Default::default(),
             view: Default::default(), pose: Default::default(), previous: Default::default(),
             stride: 0., moving: 0., crouch: 0., reach: 0., breath: 1., blood: 1., internal: 0., effort: 0.,
@@ -103,7 +104,9 @@ impl Human {
     pub fn motor(&self) -> f32 { self.alert() * self.function(NECK, SPINAL, 10.) }
     pub fn limb(&self, p: Part) -> f32 {
         let muscle = if p == L_HAND || p == R_HAND { 75. } else { 360. };
-        self.function(p, MUSCLE, muscle) * self.function(p, TENDON, 12.) * self.function(p, NERVE, 10.) * self.function(p, BONE, 27.)
+        let bone=self.function(p,BONE,27.);
+        let support=if self.care.splinted(p) {0.84*max(0.58,bone)}else{bone};
+        self.function(p, MUSCLE, muscle) * self.function(p, TENDON, 12.) * self.function(p, NERVE, 10.) * support
     }
     pub fn grip(&self, i: usize) -> f32 { self.motor() * self.limb(L_ARM + i) * self.limb(L_FORE + i) * self.limb(L_HAND + i) }
     pub fn leg(&self, i: usize) -> f32 {
@@ -162,12 +165,13 @@ impl Human {
                 if self.lost[part].iter().all(|&l| l == 0.) { continue; }
                 for (lane, bed) in [(Circulation::ARTERIAL, VESSEL), (Circulation::VENOUS, VEIN), (Circulation::CAPILLARY, MUSCLE)] {
                     let (cavity, open) = (self.leak_from(part, bed, true), self.leak_from(part, bed, false));
-                    self.circuit.spill(&mut self.fluid, part, lane, open + 0.32 * cavity, 0.68 * cavity, dt);
+                    self.circuit.spill(&mut self.fluid,&mut self.care, part, lane, open + 0.32 * cavity, 0.68 * cavity, dt);
                 }
             }
             self.blood = self.fluid.remaining as f32 / cells;
             self.internal = self.fluid.inside as f32 / cells;
         }
+        if self.active {self.convalesce(dt);}
         let oxygen = self.lungs() * self.pump() * self.blood;
         let demand = 0.066 * self.effort + if pulling { 0.073 } else { 0. };
         self.breath = saturate(self.breath + dt * (0.32 * (oxygen - self.breath) - demand * (1. - oxygen)));
@@ -184,7 +188,7 @@ impl Human {
         if self.pump() < 0.97 { return "Weak pulse"; }
         if self.lungs() < 0.97 { return "Short of breath"; }
         if self.leak(true) > 0.0003 { return "Internal bleeding"; }
-        if self.wounds.is_empty() { "Uninjured" } else { "Bleeding" }
+        if self.wounds.is_empty() { "Uninjured" } else if self.fluid.holes.iter().all(|h|self.care.flow(h)==0.) { "Bleeding controlled" } else { "Bleeding" }
     }
     pub fn mark(&self) -> V3 {
         let t = &TARGETS[self.target as usize];

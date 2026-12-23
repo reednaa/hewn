@@ -214,6 +214,13 @@ float3 haze(float3 color,float3 v,float d,constant U& u){
     return mix(color,mist,fog);
 }
 #include "Pigment.metal"
+// Depth-tested world-space ink. Leave the visible grain and old cracks
+// under the preview, with a stronger rim and a solid contact line.
+fragment float4 strikeMarker(Hit i [[stage_in]]){
+    if(i.attrs==22u)return float4(1.22,1.27,1.31,.28);
+    if(i.attrs==21u)return float4(1.28,1.36,1.42,.83);
+    return float4(2.4,2.4,2.4,1.);
+}
 float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> local,depth2d<float> fine){
     float3 v=i.p-u.eye.xyz;
     float d=length(v);

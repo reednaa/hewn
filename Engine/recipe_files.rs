@@ -80,13 +80,11 @@ pub mod files {
         let root: Value = serde_json::from_slice(data).map_err(|_| invalid())?;
         let root = Row::of(&root)?;
         let format = root.text("format", 160)?;
-        require(matches!(format, "hewnrecipes" | "subwrecipes") && matches!(root.integer("version")?, 1 | 2))?;
+        require(matches!(format, "hewnrecipes" | crate::migration::RECIPES) && matches!(root.integer("version")?, 1 | 2))?;
         let mut b = Book::default();
         for record in root.list("recipes", 2048)? {
             let mut d = Row::of(record)?.design()?;
-            // The author participates in conflict detection. Keep old field
-            // guides identical to their built-in counterparts during import.
-            if format == "subwrecipes" && d.author == "Subw" && (d.id.starts_with("field.") || d.id == "examples.latch") { d.author = "Hewn".into(); }
+            crate::migration::recipe_author(format, &mut d);
             require(b.entries.insert(d.key(), d).is_none())?;
         }
         b.validate()?;

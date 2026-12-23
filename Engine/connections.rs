@@ -23,7 +23,13 @@ pub mod work {
         pub hinge: bool, pub open: bool,
         pub hydraulic: f32,
     }
-    impl Joint { #[inline] pub fn article(&self) -> &ArtifactRef { self.member.as_ref().expect("a fitted joint has a member") } }
+    impl Joint {
+        #[inline] pub fn article(&self) -> &ArtifactRef { self.member.as_ref().expect("a fitted joint has a member") }
+        pub fn damage_after(&self, point: V3, energy: f32) -> f32 {
+            let radius = max(0.01, self.article().diameter);
+            self.damage + energy * (1. + distance(self.pin, point) / radius) / radius
+        }
+    }
 
     pub fn wrap_radius(a: &Artifact, b: &Artifact) -> f32 { max(0.006, 0.5 * (a.diameter + b.diameter)) }
     pub fn strength(cord: &Artifact, radius: f32) -> f32 {
@@ -72,8 +78,11 @@ pub mod work {
         if limit <= 0. { fail!("Cord too short to wrap this joint"); }
         let mut out = workshop::join(Item::Assembly, parts);
         rigid(&mut out.shape, &a.shape, &Frame::default());
+        out.mounted(a, Frame::default(), false);
         rigid(&mut out.shape, &b.shape, &pose);
+        out.mounted(b, pose, false);
         workshop::binding(&mut out.shape, tie, &along(contact, Y), radius, 0.043);
+        out.mounted(tie, along(contact, Y), true);
         (out.anchor, out.offset, out.angles) = (contact, pose.origin, s.angles);
         out.grip = nearest(a, s.grip);
         out.joint_limit = limit * min(material(a).friction, material(b).friction) * 2.;
@@ -92,7 +101,9 @@ pub mod work {
         let mut panel = workshop::join(Item::Assembly, parts);
         let sign = if s.at.x < 0. { -1. } else { 1. };
         rigid(&mut panel.shape, &a.shape, &Frame::default());
+        panel.mounted(a, Frame::default(), false);
         rigid(&mut panel.shape, &b.shape, &rotation(V3::ZERO, X * s.at.x));
+        panel.mounted(b, rotation(V3::ZERO, X * s.at.x), false);
         let used = span + PI * 0.5 * (a.diameter + b.diameter);
         let (r0, r1) = (a.diameter * 0.5, b.diameter * 0.5);
         for (i, fibre) in fibres.iter().enumerate() {
@@ -112,6 +123,7 @@ pub mod work {
                 v.x *= sign;
                 v
             });
+            panel.mounted(fibre, along(v3(s.at.x * 0.5, y, 0.), X * sign), true);
             panel.joint_limit += sq(fibre.diameter) * 3.0e5 * (1. - saturate(fibre.wear / PI));
         }
         if panel.joint_limit <= 0. { fail!("Replace damaged fibres"); }

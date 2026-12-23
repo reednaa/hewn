@@ -24,6 +24,11 @@ impl WoodProfile {
     #[inline(always)] pub fn order(&self, j: i32) -> i32 { if self.r0 >= self.r1 { j } else { self.ny - 1 - j } }
     #[allow(clippy::too_many_arguments)]
     pub fn new(length: f32, r0: f32, r1: f32, sides: i32, nx: i32, ny: i32, nz: i32, pitch: f32) -> WoodProfile {
+        Self::try_new(length, r0, r1, sides, nx, ny, nz, pitch, || true).unwrap()
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn try_new(length: f32, r0: f32, r1: f32, sides: i32, nx: i32, ny: i32, nz: i32, pitch: f32,
+        mut more: impl FnMut() -> bool) -> Option<WoodProfile> {
         // The separating axes are those of the grain's polygon and of
         // the six-sided Voronoi footprint. A side bond exists only when
         // the common edge itself intersects the taper.
@@ -53,6 +58,7 @@ impl WoodProfile {
             radii.partition_point(|&r| r > limit) as u16
         };
         for k in 0..nz {
+            if !more() { return None; }
             let f = Footprint::new(k);
             let mut edge_axis = [V2::ZERO; 6];
             let mut offset = [0f32; 16];
@@ -102,6 +108,7 @@ impl WoodProfile {
             }
         }
         for k in 0..nz {
+            if !more() { return None; }
             for i in 0..nx {
                 let q = (k * nx + i) as usize;
                 let mut c = out.columns[q];
@@ -114,7 +121,7 @@ impl WoodProfile {
                 out.columns[q] = c;
             }
         }
-        out
+        Some(out)
     }
 }
 
@@ -306,9 +313,13 @@ impl Default for WoodGrid {
 }
 impl WoodGrid {
     pub fn initialize(&mut self, length: f32, r0: f32, r1: f32, sides: i32) {
-        let taper = Arc::new(WoodProfile::new(length, r0, r1, sides, self.nx, self.ny, self.nz, self.pitch));
+        self.initialize_with(length, r0, r1, sides, || true).unwrap();
+    }
+    pub(crate) fn initialize_with(&mut self, length: f32, r0: f32, r1: f32, sides: i32, more: impl FnMut() -> bool) -> Option<()> {
+        let taper = Arc::new(WoodProfile::try_new(length, r0, r1, sides, self.nx, self.ny, self.nz, self.pitch, more)?);
         self.state = WoodField::new(taper.clone(), false);
         self.bonds = WoodField::new(taper, true);
+        Some(())
     }
     pub fn storage(&self) -> usize {
         self.state.storage() + self.bonds.storage() + self.state.base.as_ref().map_or(0, |b| {
@@ -346,7 +357,7 @@ impl WoodGrid {
     /// grain coordinates. Keep the outer skin and partial tip cells fixed.
     pub const RELIEF: f32 = 0.23;
     #[inline] pub fn offset(&self, p: V3) -> f32 {
-        if self.grain == 0 || p.y < 1. || p.y >= (self.ny - 1) as f32 { return 0.; }
+        if p.y < 1. || p.y >= (self.ny - 1) as f32 { return 0.; }
         let base = self.state.profile();
         let r = base.core + base.slope * p.y;
         let d = p.xz() - v2(self.nx as f32 * 0.5, self.nz as f32 * 0.5);
@@ -376,7 +387,7 @@ impl WoodGrid {
     pub fn address(&self, p: V3) -> i32 {
         let mut q = voronoi::address(p);
         let row = p.y.round();
-        if self.grain != 0 && (p.y - row).abs() <= Self::RELIEF {
+        if (p.y - row).abs() <= Self::RELIEF {
             let shift = self.end_offset(v3(q.x, row, q.z), &Footprint::new(q.z as i32), Some(p.xz()));
             q.y = row - (p.y < row + shift) as i32 as f32;
         }

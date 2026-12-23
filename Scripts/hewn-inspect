@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Request a single frame or structured context from a local Hewn session."""
+import argparse
+import json
+from pathlib import Path
+import socket
+import sys
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("query", choices="snapshot target fracture inventory performance events".split())
+parser.add_argument("--output", type=Path, default=Path("build/inspection.png"))
+parser.add_argument("--pid", type=int)
+args = parser.parse_args()
+root = Path.home() / "Library/Caches"
+pattern = f"Hewn-inspect-{args.pid or '*'}/game.sock"
+for path in sorted(root.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True):
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(7)
+        try:
+            sock.connect(str(path))
+        except OSError:
+            continue
+        sock.sendall((args.query + "\n").encode())
+        with sock.makefile("rb") as reader:
+            info = json.loads(reader.readline())
+            if "error" in info:
+                sys.exit(info["error"])
+            size = info["png_bytes"]
+            if size:
+                data = reader.read(size)
+                if len(data) != size:
+                    sys.exit("Incomplete image")
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_bytes(data)
+                info["image"] = str(args.output)
+            print(json.dumps(info, indent=2))
+            sys.exit(0)
+sys.exit("Enable View → Allow Local Inspection in the running game.")

@@ -22,7 +22,7 @@ impl MineralFracture {
         let mut state = part.mineral_state.as_deref().cloned()
             .unwrap_or_else(|| MineralState { original: part.shape.clone(), initial_mg: part.milligrams() as i32, ..Default::default() });
         let original = &state.original;
-        let mut r = mineral::source(original, original.v.len(), 0, part.seed as i32, state.legacy, Some(part))?;
+        let mut r = mineral::source(original, original.v.len(), 0, part.seed as i32, Some(part))?;
         if r.original.v.len() != original.v.len() || r.count() > 2000000 { return None; }
         r.removed = std::mem::take(&mut state.removed);
         r.wear = std::mem::take(&mut state.cracks);
@@ -64,6 +64,7 @@ impl MineralFracture {
                 let d = radial(scatter.f() * TAU) + Y * scatter.range(-1., 1.);
                 let along = d - out * dot(d, out);
                 chips.push(WoodChip {
+                    source_sites: atoms.iter().map(|&id| r.grid.center(id)).collect(),
                     origin: part.id, mineral: true, atoms, shape, pose: *pose, milligrams: weight, matter,
                     cell_seed: cells::seed(part), cell_origin: part.cell_origin,
                     velocity: unit(out * 0.84 + along * 1.19) * (speed * scatter.range(0.46, 0.95)),
@@ -113,6 +114,10 @@ impl EdgeContact {
             changed.shape.v.truncate(start);
             shaping::rigid(&mut changed.shape, &cut.remnant.shape, &frame);
             changed.shape.v.extend_from_slice(&a.shape.v[end..]);
+            let delta = changed.shape.v.len() as i64 - a.shape.v.len() as i64;
+            for m in &mut changed.mounts {
+                if m.end as usize >= end { m.end = (m.end as i64 + delta) as u32; }
+            }
             changed.parts[i] = cut.remnant;
             changed.set_mass(stock_milligrams(&changed.parts));
             cut.remnant = Arc::new(changed);

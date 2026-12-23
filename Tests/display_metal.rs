@@ -26,6 +26,45 @@ fn draw(game: &mut Session, target: &TextureRef) -> Res<hewn::metal::Commands> {
     cmd.commit();
     Ok(cmd)
 }
+fn inspection(game: &mut Session, target: &TextureRef) -> Res {
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+        time::{Duration, Instant},
+    };
+    let mut inspector = hewn::observe::Inspector::start()?;
+    let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join("Library/Caches")
+        .join(format!("Hewn-inspect-{}/game.sock", std::process::id()));
+    let mut socket = UnixStream::connect(&path)?;
+    socket.write_all(b"snapshot\n")?;
+    let receive = std::thread::spawn(move || {
+        let mut body = vec![];
+        socket.read_to_end(&mut body).unwrap();
+        let i = body.iter().position(|&b| b == b'\n').unwrap();
+        let info: serde_json::Value = serde_json::from_slice(&body[..i]).unwrap();
+        assert_eq!(info["query"], "snapshot");
+        assert_eq!(info["frame"], 42);
+        assert_eq!(info["performance"]["bond_limit"], 2048);
+        assert!(info["inventory"].is_object());
+        assert_eq!(info["png_bytes"].as_u64(), Some((body.len() - i - 1) as u64));
+        assert!(body[i + 1..].starts_with(b"\x89PNG"));
+    });
+    let start = Instant::now();
+    while !receive.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(7));
+        let cmd = game.renderer.render(&game.world, game.player, game.time, target, Some(&game.ui))?;
+        inspector.poll(game, &cmd, target, 42, 0.016);
+        cmd.commit();
+        finish(&cmd)?;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    receive.join().unwrap();
+    drop(inspector);
+    assert!(!path.exists());
+    println!("Local inspection returned a matching frame and PNG, then closed the socket.");
+    Ok(())
+}
 fn check() -> Res {
     let mut opt = Options::new(std::env::args().skip(1))?;
     opt.generated = false; // Use the fixed cove and its starter materials.
@@ -40,6 +79,7 @@ fn check() -> Res {
     assert!(game.display(2560, 1440));
     assert!(game.renderer.frame.river.is_none());
     let presentation = game.renderer.texture(2560, 1440, Renderer::PIXEL, true)?;
+    inspection(&mut game,&presentation)?;
     finish(&*draw(&mut game, &presentation)?)?;
     inspect(&game.renderer.hud);
     let reference = game.renderer.read(&presentation);
@@ -193,7 +233,105 @@ fn river() -> Res {
     println!("Three water levels and two projections matched with six frames pending.");
     Ok(())
 }
+/// Hold the rest of the frame still while the marker refines. A CPU
+/// estimate must also show up in the resolved Metal image, including on
+/// the exposed wall of a cut made by the previous stroke.
+fn impacts() -> Res {
+    let mut w = Box::new(World::new());
+    w.style = BedStyle::Joined;
+    w.build(None)?;
+    let mut r = Renderer::new()?;
+    r.configure(1280, 800, AA_MSAA, DisplaySettings::default())?;
+    r.upload(&w)?;
+    let tex = r.texture(1280, 800, Renderer::PIXEL, true)?;
+    let mut frame = |w: &World, eye| -> Res<_> {
+        let cmd = r.render(w, eye, 1., &tex, None)?;
+        cmd.commit();
+        finish(&cmd)?;
+        Ok(r.read(&tex))
+    };
+    let mut f = hewn::field_run::FieldRun::new(&mut w);
+    f.first_tools()?;
+    f.equip(Item::Axe)?;
+    f.eye = f.quarry();
+    for name in ["rock", "scar", "wood", "notch"] {
+        if name == "wood" { f.face_tree(false)?; }
+        if name == "scar" || name == "notch" { f.chop()?; }
+        for _ in 0..8 { f.w.step(f.eye, 1. / 60.); }
+        let start = std::time::Instant::now();
+        while f.w.aim.refining() {
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            AimCache::draw(f.w, f.eye, 1. / 60.);
+        }
+        assert!(f.w.aim.marks.v.iter().any(|v| v.attrs == RELEASE_PATCH), "{name}");
+        let marked = frame(f.w, f.eye)?;
+        let marks = std::mem::take(&mut f.w.aim.marks);
+        assert!(marked != frame(f.w, f.eye)?, "{name}");
+        f.w.aim.marks = marks;
+    }
+    Ok(())
+}
+fn split() -> Res {
+    let mut w = Box::new(World::new());
+    w.build(None)?;
+    let eye = hewn::practice::split_start(&mut w)?;
+    let mut r = Renderer::new()?;
+    r.configure(1280, 800, AA_MSAA, DisplaySettings::default())?;
+    r.upload(&w)?;
+    let tex = r.texture(1280, 800, Renderer::PIXEL, true)?;
+    let dir = std::env::args().skip_while(|a| a != "--save-dir").nth(1);
+    for _ in 0..8 {
+        w.step(eye, 1. / 60.);
+    }
+    let start = std::time::Instant::now();
+    while w.aim.refining() {
+        assert!(start.elapsed().as_secs() < 5);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        AimCache::draw(&mut w, eye, 1. / 60.);
+    }
+    assert_eq!(w.aim.marks.v.iter().filter(|v| v.attrs == RELEASE_PATCH).count(), 32 * 3);
+    for name in ["scored", "released", "settled"] {
+        if name == "released" {
+            assert!(Actions::use_(&mut w, eye));
+            Actions::release_use(&mut w, eye);
+            for _ in 0..120 {
+                w.step(eye, 1. / 120.);
+                if w.forest.debris.chips.iter().any(|c| c.mineral && c.atoms.len() > 1000) {
+                    break;
+                }
+            }
+            assert!(w.forest.debris.chips.iter().any(|c| c.mineral && c.atoms.len() > 1000));
+            for _ in 0..13 {
+                w.step(eye, 1. / 120.);
+            }
+        }
+        if name == "settled" {
+            for _ in 0..300 {
+                w.step(eye, 1. / 120.);
+            }
+        }
+        let mut eye = eye;
+        if name == "settled" {
+            let c = w.forest.debris.chips.iter().max_by_key(|c| c.atoms.len()).unwrap();
+            assert!(c.settled);
+            eye.look_at(c.pose.point(kerf::center(&c.shape)));
+            assert!(Actions::hint(&w, eye, None).contains("Pick up stone"));
+            w.step(eye, 0.);
+        }
+        let cmd = r.render(&w, eye, 1., &tex, None)?;
+        cmd.commit();
+        finish(&cmd)?;
+        if let Some(dir) = &dir {
+            std::fs::create_dir_all(dir)?;
+            r.png(&tex, &format!("{dir}/{name}.png"))?;
+        }
+    }
+    Ok(())
+}
 fn main() -> Res {
+    autoreleasepool(|_| split())?;
+    autoreleasepool(|_| impacts())?;
     autoreleasepool(|_| check())?;
     autoreleasepool(|_| river())
 }

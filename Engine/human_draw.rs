@@ -90,7 +90,7 @@ impl HumanDraw {
     fn submit(&mut self, device: &DeviceRef, world: &World, person: &Human, player: bool, view: Option<&Frustum>) -> Res {
         use anatomy::{HEAD, L_ARM, NECK, PARTS, R_HAND};
         if !person.active { return Ok(()); }
-        let layer = if !(person.inspect && person.inside) { Layer::Clothes }
+        let layer = if !(player && person.inspect && person.inside) { Layer::Clothes }
             else if person.vascular { Layer::BloodView } else { Layer::Anatomy };
         let animated = player && (world.actions.striking() || world.carving.active());
         let bow = player && world.actions.drawing_tool() && (!person.inspect || person.reach > 0.5);
@@ -111,6 +111,9 @@ impl HumanDraw {
         self.bytes = 0;
         for b in self.batches.values_mut() { b.instances.clear(); }
         self.submit(device, world, &world.body, true, view)?;
+        for p in &world.party.players {
+            if p.present(){ self.submit(device,world,&p.body,false,view)?; }
+        }
         for person in &world.figures { self.submit(device, world, person, false, view)?; }
         let frame = self.frame;
         self.batches.retain(|_, b| frame.wrapping_sub(b.last) <= 30);

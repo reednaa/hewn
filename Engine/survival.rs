@@ -243,6 +243,13 @@ impl Survival {
 
     /// `visit(id, first, end)` vertex ranges that may touch the box.
     pub fn in_reach(&self, lo: V3, hi: V3, visit: impl FnMut(i32, i32, i32)) { self.geometry.overlaps(&self.mesh, lo, hi, visit); }
+    pub(crate) fn aimed_part(&self, eye: Eye, target: i32) -> Option<(SourceContact, i32, V3)> {
+        let (id, face, p) = self.geometry.trace_face(&self.mesh, eye.p, eye.p + eye.forward() * Self::REACH,
+            (!self.node(target)?.solid()).then_some(target as usize))?;
+        let contact = self.contact(id, face);
+        let local = face - contact.first;
+        Some((contact, local, p))
+    }
     pub fn trace(&self, from: V3, to: V3, hit: &mut V3) -> bool {
         self.geometry.trace(&self.mesh, from, to).inspect(|&p| *hit = p).is_some()
     }

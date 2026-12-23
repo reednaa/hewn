@@ -134,7 +134,7 @@ const DEPTH: MTLPixelFormat = MTLPixelFormat::Depth32Float;
 
 /// Pipelines that every configuration needs.
 struct Pipelines {
-    sky: Pipeline, surface: Pipeline, ground: Pipeline, meadow: Pipeline, meadow_light: Pipeline,
+    sky: Pipeline, surface: Pipeline, marker: Pipeline, ground: Pipeline, meadow: Pipeline, meadow_light: Pipeline,
     channel: Pipeline, shadow: Pipeline, local: Pipeline, direct: Pipeline,
     terrain_depth: Option<Pipeline>,
     bright: Kernel,
@@ -142,7 +142,7 @@ struct Pipelines {
     /// Those below belong to an anti-aliasing mode and are built on first use.
     composite: Option<Pipeline>, spatial: Option<Pipeline>, temporal: Option<Pipeline>,
     ms_terrain_depth: Option<Pipeline>, ms_sky: Option<Pipeline>, ms_surface: Option<Pipeline>,
-    ms_ground: Option<Pipeline>, ms_meadow: Option<Pipeline>,
+    ms_ground: Option<Pipeline>, ms_marker: Option<Pipeline>, ms_meadow: Option<Pipeline>,
 }
 
 /// One water tick can be projected by several frames in flight.
@@ -159,6 +159,7 @@ pub(crate) struct Snapshot {
 pub struct Renderer {
     pub humans: HumanDraw,
     flowers: Option<crate::flower_compute::Flowers>,
+    marker_count: usize,
     pub valley_draw: ValleyDraw,
     river_uploads: [RiverUpload; 2],
     river_indices: Buffer,
@@ -274,6 +275,13 @@ fn pipeline(device: &DeviceRef, shaders: &Library, vertex: &str, fragment: Optio
     if let Some(name) = fragment { d.setFragmentFunction(function(shaders, name).as_deref()); }
     unsafe {
         d.colorAttachments().objectAtIndexedSubscript(0).setPixelFormat(o.format);
+        if fragment == Some("strikeMarker") {
+            let a = d.colorAttachments().objectAtIndexedSubscript(0);
+            a.setBlendingEnabled(true);
+            a.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
+            a.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+            a.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+        }
         if o.record { d.colorAttachments().objectAtIndexedSubscript(1).setPixelFormat(HDR); }
         d.setRasterSampleCount(o.samples);
     }
@@ -313,6 +321,7 @@ impl Renderer {
             meadow_light: make("meadowLight", None, DEPTH_ONLY)?,
             sky: make("full", Some("sky"), LIT)?,
             surface: make("geometry", Some("surface"), LIT)?,
+            marker: make("geometry", Some("strikeMarker"), LIT)?,
             ground: make("ground", Some("groundSurface"), LIT)?,
             channel: make("waterLevel", None, DEPTH_ONLY)?,
             shadow: make("lightSpace", None, DEPTH_ONLY)?,
@@ -322,7 +331,7 @@ impl Renderer {
             bright: device.newComputePipelineStateWithFunction_error(&bright).map_err(|e| describe(&e))?,
             water,
             composite: None, spatial: None, temporal: None, ms_terrain_depth: None, ms_sky: None, ms_surface: None,
-            ms_ground: None, ms_meadow: None,
+            ms_ground: None, ms_marker: None, ms_meadow: None,
         };
         let humans = HumanDraw {
             surface: Some(make("humanBounds", Some("humanPixel"), LIT)?),
@@ -344,7 +353,7 @@ impl Renderer {
             local_shadow: texture(&device, 512, 512, DEPTH, false)?,
             queue, shaders, ps, less,
             shadow_dirty: true, fixed_dirty: true, culling: true, last_sun: V3::ZERO,
-            flowers:None, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
+            flowers:None, marker_count: 0, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
             litter: Geometry::default(), fragments: Geometry::default(), pickups: Geometry::default(), structures: Geometry::default(),
             baskets: Geometry::default(), forest: TreeBuffers::default(), downwood: TreeBuffers::default(),
             last_structure: -1, last_stone: -1, grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
@@ -739,6 +748,7 @@ impl Renderer {
             ensure(&mut ps.ms_sky, "full", Some("sky"), LIT_MS)?;
             ensure(&mut self.humans.ms_surface, "humanBounds", Some("humanPixel"), LIT_MS)?;
             ensure(&mut ps.ms_surface, "geometry", Some("surface"), LIT_MS)?;
+            ensure(&mut ps.ms_marker, "geometry", Some("strikeMarker"), LIT_MS)?;
             ensure(&mut ps.ms_ground, "ground", Some("groundSurface"), LIT_MS)?;
             ensure(&mut ps.ms_meadow, "meadow", Some("surface"), LIT_MS)?;
             next.ms_color = Some(transient(device, w, h, HDR, true)?);
@@ -929,6 +939,12 @@ impl Renderer {
         } else { Frustum::new(u.eye.xyz(), u.axis.xyz(), right, top) };
         self.scene_draw(&e, Pass::Opaque, ms, self.culling.then_some(&view), mirror);
         self.humans.draw(&e, ms, false);
+        if !mirror && self.marker_count > 0 {
+            e.setRenderPipelineState(if ms { self.ps.ms_marker.as_ref().unwrap() } else { &self.ps.marker });
+            e.vertex_buffer(self.moving.vertices.as_ref(), 0, 0);
+            e.vertex_buffer(self.supports.as_ref(), 0, 2);
+            e.triangles(self.moving.count as usize, self.marker_count);
+        }
         e.setRenderPipelineState(if ms { self.ps.ms_sky.as_ref().expect("multisampled sky") } else { &self.ps.sky });
         e.triangles(0, 3);
         e.endEncoding();
@@ -954,6 +970,7 @@ impl Renderer {
         let eye = if w.body.active && w.body.inspect { w.body.camera() } else { player };
         self.focus_ground(w, eye.p)?;
         self.moving.count=crate::flower_compute::upload(&mut self.flowers,&self.device,cmd,upload,w)? as i32;
+        self.marker_count = w.aim.marks.v.len();
         self.moving.vertices = upload.moving.clone();
         let mut u = self.uniforms(w, eye, time);
         let person_view = Frustum::new(eye.p, u.axis.xyz(), u.right.xyz() * u.right.w, u.top.xyz() * u.top.w);
@@ -1115,17 +1132,23 @@ impl Renderer {
         unsafe { t.getBytes_bytesPerRow_fromRegion_mipmapLevel(NonNull::new_unchecked(bytes.as_mut_ptr().cast()), width * 4, region, 0); }
     }
     pub fn png(&self, t: &TextureRef, path: &str) -> Res {
-        let mut data = self.read(t);
+        let png=Self::encode_png(self.read(t), t.width(),t.height())?;
+        std::fs::write(path,png)?;
+        Ok(())
+    }
+    pub(crate) fn encode_png(data: Vec<u8>, width:usize, height:usize)->Res<Vec<u8>>{
+        Self::encode_image(data,width,height,NSBitmapImageFileType::PNG)
+    }
+    pub(crate) fn encode_image(mut data: Vec<u8>, width:usize, height:usize, format:NSBitmapImageFileType)->Res<Vec<u8>>{
+        if data.len()!=width*height*4 {fail!("Invalid image size")}
         for p in data.chunks_exact_mut(4) { p.swap(0, 2); }
-        let (width, height) = (t.width(), t.height());
         let mut plane = data.as_mut_ptr();
         // SAFETY: the bitmap refers to `data`, which outlives it.
         let img = unsafe {
             NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
                 NSBitmapImageRep::alloc(), &mut plane, width as isize, height as isize, 8, 4, true, false, NSDeviceRGBColorSpace, width as isize * 4, 32)
         };
-        let out = img.and_then(|i| unsafe { i.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) });
-        if !out.is_some_and(|d| d.writeToFile_atomically(&NSString::from_str(path), true)) { fail!("Could not write PNG"); }
-        Ok(())
+        let out = img.and_then(|i| unsafe { i.representationUsingType_properties(format, &NSDictionary::new()) });
+        out.map(|d|d.to_vec()).ok_or_else(||Error::new("Could not encode frame"))
     }
 }

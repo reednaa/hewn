@@ -181,7 +181,7 @@ impl Wildlife {
         let mut pick = -1;
         for k in 0..self.sites.len() as i32 {
             let Some(p) = self.bloom(w, k) else { continue };
-            if length_squared(p.xz() - eye.xz()) < sq(1.43) { continue; }
+            if length_squared(p.xz() - eye.xz()) < sq(1.43) || w.party.players.iter().any(|a|a.present() && distance_squared(a.eye.p.xz(),p.xz())<sq(1.43)) { continue; }
             let travel = if insect.site < 0 { 0. } else { length_squared(p.xz() - insect.p.xz()) };
             if travel > sq(3.66) || Self::trunk(w, p.xz()) { continue; }
             if insect.site >= 0 && !Self::clear(w, blend(insect.p.xz(), p.xz(), 0.5), 0.63) { continue; }
@@ -219,6 +219,7 @@ impl Wildlife {
         let t = self.time as f32 + i as f32 * 2.26;
         let hover = if w.scene == 2 { 0.45 } else { 0.18 + 0.104 * (1.84 * t).sin() };
         target += v3(0.152 * (2.04 * t).cos(), hover + 0.049 * (6.7 * t).sin(), 0.14 * (1.66 * t).sin());
+        let eye=w.party.players.iter().filter(|a|a.present()).map(|a|a.eye.p).fold(eye,|q,p| if distance_squared(b.p,p)<distance_squared(b.p,q){p}else{q});
         let delta = b.p - eye;
         let alarm = smooth(1.8, 0.66, length(delta));
         let mut desired = (target - b.p) * 2.68 + unit(delta + Y * 0.41) * (alarm * 3.);

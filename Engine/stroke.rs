@@ -105,6 +105,17 @@ impl StoneEdge {
         self.flat = if self.hard { 0.0007 } else { 0.005 } + a.wear * 0.005;
         self.cutting = if self.hard { 0.14 + 0.86 * max(self.profile.edge, self.profile.point * 0.5) } else { 0.09 } / (1. + self.flat * 120.);
     }
+    /// Broad hard faces transmit a bending impulse to a notch even if
+    /// they cannot slice fresh fibres. The crush solver pays for any
+    /// material removed before applying residual energy to the section.
+    pub fn load_wood(&self, hit: &mut WoodImpact) {
+        if self.hard && self.profile.area >= 0.00032 && self.cutting < 0.5 {
+            hit.stone = true;
+            hit.energy *= 0.72;
+        } else {
+            hit.energy *= self.cutting;
+        }
+    }
     /// Hold a crafted tool by its shaft.
     pub fn mount(&mut self, a: &Artifact) {
         *self = StoneEdge { tool: a.id, loss: a.edge_loss(), ..Default::default() };
@@ -224,6 +235,7 @@ pub fn stroke_pose(eye: Eye, blade: &StoneEdge, phase: f32, time: f32, pull: f32
 
 #[derive(Clone, Debug)]
 pub struct WoodImpact {
+    pub patient:u64,
     pub point: V3, pub motion: V3, pub edge: V3, pub blade: V3,
     pub span: f32, pub thickness: f32, pub energy: f32, pub momentum: f32,
     pub tree: i32, pub body: i32, pub face: i32,
@@ -240,7 +252,7 @@ pub struct WoodImpact {
 }
 impl Default for WoodImpact {
     fn default() -> Self {
-        WoodImpact { point: V3::ZERO, motion: V3::ZERO, edge: V3::ZERO, blade: V3::ZERO, span: 0., thickness: 0., energy: 0., momentum: 0.,
+        WoodImpact { patient:0,point: V3::ZERO, motion: V3::ZERO, edge: V3::ZERO, blade: V3::ZERO, span: 0., thickness: 0., energy: 0., momentum: 0.,
             tree: -1, body: -1, face: -1, fraction: 1., stone: false, surface: Impact::Tree, source: -1, flake: -1, material: TIMBER,
             tool_point: V3::ZERO, tool_pose: Frame::default(), normal: V3::ZERO, contacts: Vec::new() }
     }
@@ -250,7 +262,7 @@ impl WoodImpact {
     pub fn local(&self, frame: &Frame) -> WoodImpact {
         let turn = Frame { origin: V3::ZERO, ..*frame };
         let (at, inverse) = (|p| shaping::inverse_point(frame, p), |p| shaping::inverse_point(&turn, p));
-        WoodImpact { point: at(self.point), motion: inverse(self.motion), edge: inverse(self.edge), blade: inverse(self.blade),
+        WoodImpact { patient:0,point: at(self.point), motion: inverse(self.motion), edge: inverse(self.edge), blade: inverse(self.blade),
             normal: inverse(self.normal), contacts: self.contacts.iter().map(|&p| at(p)).collect(), ..*self }
     }
 }

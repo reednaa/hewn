@@ -71,6 +71,13 @@ fn exercise(g: &mut Game, mode: usize, play: &PlayMode) {
         assert!(if play.human() { !w.body.wounds.is_empty() && w.body.lungs() < 1. } else { !w.arm.cuts.is_empty() && w.arm.limit() < 1. });
         return;
     }
+    if play.shot==Some("split-rock") {
+        assert!(Actions::use_(w,*eye));
+        Actions::release_use(w,*eye);
+        for _ in 0..90 {w.step(*eye,1./60.);}
+        assert!(w.forest.debris.chips.iter().any(|c|c.mineral && c.atoms.len()>512),"{}",w.actions.message);
+        return
+    }
     if play.workshop() {
         let inv = &w.survival.inv;
         assert!(w.actions.held == Item::Count && !inv.has(Item::Axe, 1) && !inv.has(Item::Cord, 1));

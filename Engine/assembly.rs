@@ -162,9 +162,12 @@ pub mod workshop {
         (a.curve, a.diameter, a.flex) = (shaft.curve, shaft.diameter, shaft.flex);
         let y = 0.5 * (shaft.length - a.length);
         rigid(&mut a.shape, &shaft.shape, &along(Y * y, Y));
+        a.mounted(shaft, along(Y * y, Y), false);
         rigid(&mut a.shape, &point.shape, &along(Y * (a.length - point.length) * 0.5, Y));
+        a.mounted(point, along(Y * (a.length - point.length) * 0.5, Y), false);
         let frame = along(Y * (y + 0.5 * shaft.length - 0.012), Y);
         binding(&mut a.shape, lash, &frame, max(0.007, 0.61 * shaft.diameter), 0.047);
+        a.mounted(lash, frame, true);
         Arc::new(a)
     }
     /// Geometry, collision and damage all use this same mount. Losing a tip
@@ -196,11 +199,13 @@ pub mod workshop {
         for (stick, sign) in grips.iter().zip([-1f32, 1.]) {
             let side = if double { sign * 0.205 * stick.diameter } else { 0. };
             rigid(&mut result.shape, &stick.shape, &along(Y * (heel + 0.5 * stick.length) + Z * side, Y));
+            result.mounted(stick, along(Y * (heel + 0.5 * stick.length) + Z * side, Y), false);
             heel += stick.length - 0.13;
         }
         let mut reach = 0f32;
         for (i, c) in chips.iter().enumerate() {
             rigid(&mut result.shape, &c.shape, &stone_mount(item, length, i as i32, chips.len() as i32, c));
+            result.mounted(c, stone_mount(item, length, i as i32, chips.len() as i32, c), false);
             reach = max(reach, c.length);
         }
         let mount = Y * (0.5 * length - if dig { 0.018 } else { 0.062 });
@@ -209,6 +214,7 @@ pub mod workshop {
         for (j, cord) in cords.iter().enumerate() {
             let (frame, girth, width) = if j == 1 { (along(joint, Y), 1.29, 0.11) } else { (head, 1.56, 0.062) };
             binding(&mut result.shape, cord, &frame, max(0.021, radius * girth), width);
+            result.mounted(cord, frame, true);
         }
         result.length = length + if dig { reach * 0.74 } else { 0. };
         Arc::new(result)

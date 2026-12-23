@@ -108,6 +108,7 @@ pub mod shaping {
     pub struct Scar { pub p: V3, pub q: V3, pub color: C, pub material: u32 }
     #[derive(Clone, Debug, Default)]
     pub struct Split {
+        pub axis: V3, pub offset: f32,
         pub left: Mesh, pub right: Mesh,
         pub seams: Vec<Scar>,
         pub surface_left: usize, pub surface_right: usize,
@@ -235,7 +236,7 @@ pub mod shaping {
     /// Clip actual triangles. Untouched faces keep their vertex records. Each
     /// severed face contributes a segment to the new surfaces on both halves.
     pub fn cleave(original: &Mesh, axis: V3, offset: f32, section: Option<&Section>) -> Split {
-        let mut cut = Split::default();
+        let mut cut = Split { axis, offset, ..Default::default() };
         for src in original.v.chunks_exact(3) {
             let p = [src[0].pos(), src[1].pos(), src[2].pos()];
             let d = p.map(|p| dot(p, axis) - offset);

@@ -31,6 +31,14 @@ impl Walker {
         self.right_foot = !self.right_foot;
     }
     pub fn advance(&mut self, w: &mut World, e: &mut Eye, mut axes: V2, sprint: bool, mut duck: bool, dt: f32) {
+        if w.limbing.is_some() {
+            if self.swimming || self.airborne || axes != V2::ZERO {
+                crate::limbing::Limbing::cancel(w);
+            } else if let Some(job) = &w.limbing && !job.pending() {
+                axes = job.guide(e, dt);
+                duck = true;
+            }
+        }
         let q = length_squared(axes);
         if q > 1. { axes = normalize(axes); }
         let mut pace: f32 = if w.meadow.mower.equipped { 1.31 } else if duck { 1.25 } else if sprint { 4.35 } else { 2.46 };

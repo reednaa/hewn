@@ -148,7 +148,7 @@ pub fn weather(w: &mut World, e: Eye, dt: f32) {
         .filter_map(|a| damage(a, e.p - Y * 0.56, true).map(|b| (a.clone(), b)))
         .collect();
     let mut loose = vec![];
-    for (id, node) in w.survival.nodes.iter().enumerate().filter(|(_, n)| n.dropped) {
+    for (id, node) in w.survival.nodes.iter().enumerate().filter(|(_, n)| n.dropped && w.party.active==0) {
         for (part, a) in node.objects.iter().enumerate() {
             if a.form == Form::Book
                 && let Some(next) = damage(a, node.p + Y * 0.025, false)

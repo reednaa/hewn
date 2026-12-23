@@ -22,13 +22,14 @@ pub fn portable(a: &Artifact) -> bool {
 }
 
 pub fn axe(inv: &Inventory) -> bool {
-    inv.stock().iter().any(|a| {
-        a.item == Item::Axe
-            || (a.item == Item::Assembly
-                && a.parts.len() == 3
-                && a.parts[1].item == Item::Stone
-                && (a.form == Form::Axe || (a.form == Form::Raw && work::measure(&a.parts[1]).sharp())))
-    })
+    inv.stock().iter().any(|a| is_axe(a))
+}
+pub fn is_axe(a: &Artifact) -> bool {
+    a.item == Item::Axe
+        || (a.item == Item::Assembly
+            && a.parts.len() == 3
+            && a.parts[1].item == Item::Stone
+            && (a.form == Form::Axe || (a.form == Form::Raw && work::measure(&a.parts[1]).sharp())))
 }
 type Build<T> = Result<T, &'static str>;
 fn divide(a: &ArtifactRef, axis: V3, offset: f32) -> Build<[ArtifactRef; 2]> {
@@ -143,14 +144,18 @@ fn bench(section: &ArtifactRef, cords: &Stock) -> Build<ArtifactRef> {
     for (plank, sign) in [(&back, -1.), (&front, 1.)] {
         let height = rise + thick * 0.85 - shaping::bounds(&plank.shape).hi.z;
         shaping::rigid(&mut out.shape, &plank.shape, &shaping::Frame::new(Y * height + Z * (sign * depth * 0.42), Z, X, Y));
+        out.mounted(plank, shaping::Frame::new(Y * height + Z * (sign * depth * 0.42), Z, X, Y), false);
     }
     for (post, x, rope) in [(&left, -half, &cords[0]), (&right, half, &cords[1])] {
         let start = X * x;
         shaping::rigid(&mut out.shape, &post.shape, &shaping::along_ref(start + Y * (rise - 0.5 * post.length), Y, Z));
+        out.mounted(post, shaping::along_ref(start + Y * (rise - 0.5 * post.length), Y, Z), false);
         workshop::binding(&mut out.shape, rope, &shaping::along(start + Y * (rise - 0.025), Y), section.diameter * 0.52, 0.046);
+        out.mounted(rope, shaping::along(start + Y * (rise - 0.025), Y), true);
     }
     let ext = shaping::bounds(&out.shape);
     shaping::center(&mut out.shape, ext.mid());
+    for m in &mut out.mounts { m.pose.origin -= ext.mid(); }
     out.diameter = section.diameter;
     out.length = ext.size().y;
     Ok(Arc::new(out))
@@ -204,6 +209,7 @@ fn boards(section: &ArtifactRef, cords: &Stock, form: Form, waste: &mut Stock) -
                 out.shape.rod(from, to, 0.0008, 0., 3, 0x82502c, HANDLE);
             }
         }
+        out.mounted(board, shaping::along(X * x, Y), false);
     }
     for (rope, sign) in cords.iter().zip([-1., 1.]) {
         let centre = Y * (sign * out.length * 0.37);
@@ -211,6 +217,7 @@ fn boards(section: &ArtifactRef, cords: &Stock, form: Form, waste: &mut Stock) -
             let phase = p.y / rope.length * TAU;
             centre + v3(phase.sin() * width * count as f32 * 0.5, p.x, (out.diameter * 0.5 + 0.006 + p.z) * phase.cos().signum())
         });
+        out.mounted(rope, shaping::along(centre, X), true);
     }
     Ok(Arc::new(out))
 }
@@ -234,6 +241,7 @@ fn weave(inv: &Inventory, form: Form) -> Build<ArtifactRef> {
     out.diameter = 0.048;
     for (rail, offset) in parts.iter().zip([-0.47, 0.47]) {
         shaping::rigid(&mut out.shape, &rail.shape, &shaping::along(X * (offset * span), Y));
+        out.mounted(rail, shaping::along(X * (offset * span), Y), false);
     }
     // Overlapping courses with a different fold and tint for each bundle.
     for (i, fibre) in parts[2..].iter().enumerate() {
@@ -247,6 +255,7 @@ fn weave(inv: &Inventory, form: Form) -> Build<ArtifactRef> {
             let c = v3(0., h, 0.037 + (h - y) * z / (0.54 * step));
             out.shape.rod(c - X * (span * 0.5), c + X * (span * 0.5), 0.003, 0.004, 4, shade(tint, 0.78), HANDLE);
         }
+        out.mounted(fibre, shaping::along(v3(0., y, 0.03), X), true);
     }
     Ok(Arc::new(out))
 }

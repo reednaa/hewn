@@ -34,7 +34,7 @@ fn main() {
             let p = mesh.v[i].pos();
             if visited[i / 3] || !mineral::usable(mesh, i as i32, false) || p.x.abs() > 18.5 || !(-2.5..=23.).contains(&p.z)
                 || !stone_offset(&*w, mesh.v[i].attrs >> 16).is_finite() { continue; }
-            let Some(rock) = mineral::source(mesh, mesh.v.len(), i as i32, scene, false, None) else { open += 1; continue };
+            let Some(rock) = mineral::source(mesh, mesh.v.len(), i as i32, scene, None) else { open += 1; continue };
             for f in &rock.faces { visited[f.face as usize / 3] = true; }
             covered += rock.faces.len();
             stone.count(rock.count());

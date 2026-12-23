@@ -65,6 +65,7 @@ impl Outcrop {
             assert!(seen.iter().eq(&r.removed));
             for v in &r.skin.v { assert!(v.attrs >> 16 == r.anchor); }
             let gap = kerf::volume(&r.original) as f64 - kerf::volume(&r.skin) as f64 - volume;
+            if gap.abs()>2e-6 { println!("raw {} skin {} detached {volume} expected {} mg {mg}",kerf::volume(&r.original),kerf::volume(&r.skin),mg as f32*1e-6/r.density); }
             assert!(gap.abs() < 2.0e-6, "volume gap {gap}");
             assert!((volume * r.density as f64 * 1.0e6 - mg as f64).abs() < 1.5 + mg as f64 * 0.00045);
         }
@@ -72,10 +73,10 @@ impl Outcrop {
 }
 
 /// Integrate a whole small non-spherical rock, including all partial atoms.
-fn shape(legacy: bool) {
+fn shape() {
     let mut m = Mesh::default();
     m.stone(&mut RNG { seed: 353 }, v3(2., 0.14, -0.93), v3(0.018, 0.024, 0.019), 0xc49f74);
-    let mut rock = mineral::source(&m, m.v.len(), 6, 0, legacy, None).unwrap();
+    let mut rock = mineral::source(&m, m.v.len(), 6, 0, None).unwrap();
     assert!(rock.face == 0 && same(&rock.original, &m));
     let mut total = 0;
     let (mut oblique, mut large) = (false, false);
@@ -85,7 +86,7 @@ fn shape(legacy: bool) {
         total += mineral::nanograms(&rock, &atom);
         if atom.fill == 0. { continue; }
         large |= atom.fill > 1.01;
-        for side in (1..rock.grid.sides()).step_by(2) {
+        for side in (1..mineral::SIDES).step_by(2) {
             let next = rock.grid.neighbor(id, side);
             if next < 0 { continue; }
             assert!(rock.grid.neighbor(next, side - 1) == id);
@@ -97,12 +98,12 @@ fn shape(legacy: bool) {
             assert!((atom.links[side] - other.links[side - 1]).abs() < 1.0e-5);
         }
     }
-    assert!(large == !legacy && oblique == !legacy);
+    assert!(large && oblique);
     let error = (total + 500000) / 1000000 - rock.original_milligrams;
     assert!(error.abs() <= 1, "mass differs by {error} mg");
     let mut sheet = Mesh::default();
     sheet.tri(V3::ZERO, X, Z, 0xaca3a5, STONE);
-    assert!(mineral::source(&sheet, 3, 0, 0, false, None).is_none());
+    assert!(mineral::source(&sheet, 3, 0, 0, None).is_none());
 }
 
 fn loading() {
@@ -121,7 +122,7 @@ fn loading() {
 
     // A repeated strike just above local yield accumulates work in
     // the touched material. It cannot damage another part of the rock.
-    let mut base = mineral::source(&w.props, w.props.v.len(), hit.face, w.scene(), false, None).unwrap();
+    let mut base = mineral::source(&w.props, w.props.v.len(), hit.face, w.scene(), None).unwrap();
     hit.area = 0.000035;
     hit.energy = base.hardness * 0.45 * 0.0038 * hit.area + 0.019;
     let first = w.strike(&hit);
@@ -211,7 +212,7 @@ fn wide_grid() {
     use mineral::Grid;
     let mut m = Mesh::default();
     m.block(V3::ZERO, v3(3.3, 4.2, 3.2), 0x736960, STONE);
-    let mut rock = mineral::source(&m, m.v.len(), 0, 0, false, None).unwrap();
+    let mut rock = mineral::source(&m, m.v.len(), 0, 0, None).unwrap();
     let blank = rock.grid.clone();
     assert!(rock.grid.paged() && rock.count() > i32::MAX as i64);
     let g = &mut rock.grid;
@@ -231,10 +232,79 @@ fn wide_grid() {
     for pages in [vec![g.pages[0]; 2], vec![Grid::tile(g.nx + 16, 0, 0)], vec![1 << 63]] { assert!(!blank.clone().restore(pages)); }
 }
 
+fn scored_section() {
+    let mut w = Outcrop::new();
+    w.props = Mesh::default();
+    w.props.block(V3::ZERO, v3(0.18, 0.13, 0.18), 0x908678, STONE);
+    w.index_rocks();
+    let hammer = |w: &Outcrop, e| StoneStrike { area: 0.00072, ..w.aim_with(V3::ZERO, Y, e, StoneDriver::Axe) };
+    assert!(!w.strike(&hammer(&w, 45.)).changed());
+    for i in 0..40 {
+        let a = TAU * i as f32 / 40.;
+        let target = radial(a) * 0.053;
+        let h = w.aim(target, Y, 32.);
+        w.strike(&h);
+    }
+    w.check();
+    let before = w.damage.rocks[0].removed.len();
+    let glancing = StoneStrike { motion: unit(X - Y * 0.02), ..hammer(&w, 45.) };
+    assert_eq!(w.strike(&glancing).work, 0.);
+    let tap = w.strike(&hammer(&w, 1.));
+    assert!(tap.work > 0. && !tap.changed() && !w.damage.rocks[0].fracture.bonds.is_empty() && StoneDamage::advance(&mut w).is_none());
+    let result = w.strike(&hammer(&w, 45.));
+    println!("scored {before} removed, tap {} J, finishing blow {} J", tap.work, result.work);
+    let mut split = None;
+    for _ in 0..500 {
+        split = StoneDamage::advance(&mut w);
+        if split.is_some() {
+            break;
+        }
+    }
+    let split = split.expect("a scored rock must split under a broad blow");
+    println!("coherent release of {} cells in {} fragments, {} mg", split.atoms, split.fragments, split.milligrams);
+    assert!(split.fragments == 1 && split.atoms > 1000);
+    assert_eq!(w.damage.rocks[0].removed.len(), before + split.atoms as usize);
+    w.check();
+}
+fn irregular_section() {
+    let mut w = Outcrop::new();
+    w.props = Mesh::default();
+    w.props.block(V3::ZERO, v3(0.21, 0.14, 0.21), 0x907f72, STONE);
+    w.index_rocks();
+    let hammer = |w: &Outcrop| StoneStrike { area: 0.001, ..w.aim_with(X * 0.012, Y, 35., StoneDriver::Axe) };
+    for i in 0..72 {
+        if i == 15 {
+            w.strike(&hammer(&w));
+            assert!(!w.damage.rocks[0].propagating(), "One short groove must leave the section supported");
+        }
+        let angle = i as f32 * TAU / 72.;
+        let p = radial(angle) * v3(0.125, 0., 0.094) * (1. + 0.09 * (angle * 3.).cos());
+        w.strike(&w.aim(p, Y, 32.));
+    }
+    let mut hits = 0;
+    while !w.damage.rocks[0].propagating() && hits < 8 {
+        let res = w.strike(&hammer(&w));
+        assert!(res.work <= 35.);
+        hits += 1;
+    }
+    assert!(w.damage.rocks[0].propagating());
+    let mut ticks = 0;
+    let effect = loop {
+        ticks += 1;
+        if let Some(change) = StoneDamage::advance(&mut w) {
+            break change;
+        }
+        assert!(w.damage.rocks[0].propagating() && ticks < 500, "stopped at tick {ticks} after {hits} blows");
+    };
+    assert!(effect.atoms > 3500 && ticks > 10 && hits > 1);
+    println!("Irregular section released {} mg after {hits} swings and {ticks} ticks", effect.milligrams);
+    w.check();
+}
 fn main() {
+    irregular_section();
+    scored_section();
     wide_grid();
-    shape(false);
-    shape(true);
+    shape();
     loading();
     directions();
     material();

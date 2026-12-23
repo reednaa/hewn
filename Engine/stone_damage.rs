@@ -21,6 +21,31 @@ pub struct StoneStrike {
 impl Default for StoneStrike {
     fn default() -> Self { StoneStrike { face: -1, point: V3::ZERO, motion: V3::ZERO, energy: 0., area: 0., driver: StoneDriver::Pick } }
 }
+impl StoneStrike {
+    pub(crate) fn contact(&self, p: V3, point: V3, normal: V3) -> Option<(mineral::Aim, f32, f32, f32)> {
+        // Default contact patch and share of the work which reaches the stone.
+        let (reach, patch, share) = match self.driver {
+            StoneDriver::Timber => (0.12, 0.00042, 0.049),
+            StoneDriver::Pick => (0.003, 0.000023, 0.64),
+            StoneDriver::Axe => (0.003, 0.000093, 0.254),
+        };
+        if distance_squared(p, point) > sq(reach) { return None; }
+        let motion = unit(self.motion);
+        let mut n = normal;
+        if dot(n, motion) > 0. { n = -n; }
+        let incidence = -dot(n, motion);
+        if incidence < 0.055 { return None; }
+        let area = if self.area > 0. { self.area } else { patch };
+        let normal_work = self.energy * sq(incidence);
+        let pressure = normal_work / (area * 0.0038);
+        if pressure < 1.395e7 && area < 0.0001 { return None; }
+        Some((Fracture::aim(point, n, motion, self.driver), normal_work, pressure, share))
+    }
+    /// Grazing contact loses work to sliding. Below local yield there is no fatigue.
+    pub(crate) fn work(normal_work: f32, pressure: f32, share: f32, hardness: f32) -> f32 {
+        normal_work * saturate(1. - 0.45 * hardness / pressure) * share
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct StoneEffect {
     pub atoms: i32, pub fragments: i32, pub milligrams: i32,
@@ -43,6 +68,9 @@ struct Cavity { id: i32, exposed: u32, skin: Mesh }
 
 #[derive(Clone, Debug, Default)]
 pub struct StoneRock {
+    pub fracture: crate::fracture::FractureState,
+    pub(crate) front: Option<crate::cleavage::Front>,
+    pub(crate) scars: crate::cleavage::Scars,
     // The source face, excised cell addresses and residual fracture work
     // are the entire persistent state. Everything below is reconstructible.
     pub face: i32,
@@ -64,6 +92,13 @@ pub struct StoneRock {
     first_extra: i32,
 }
 impl StoneRock {
+    pub(crate) fn preview_copy(&self, local: bool) -> Self {
+        Self { fracture:self.fracture.clone(), scars:self.scars.view(), grid: self.grid.clone(), faces: self.faces.clone(), removed: if local { self.removed.clone() } else { vec![] },
+            wear: if local { self.wear.clone() } else { vec![] },
+            density: self.density, hardness: self.hardness, fracture_energy: self.fracture_energy,
+            source: self.source, anchor: self.anchor, ..Default::default() }
+    }
+    pub fn propagating(&self) -> bool { self.front.is_some() }
     pub fn remaining(&self) -> i64 { self.original_milligrams - self.milligrams }
     pub fn count(&self) -> i64 { self.grid.sites() }
     pub fn contains(&self, atom: i32) -> bool { self.grid.valid(atom) && self.removed.binary_search(&atom).is_err() }
@@ -82,7 +117,7 @@ pub trait StoneWorld: TimberWorld {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct StoneDamage { pub rocks: Vec<StoneRock>, pub revision: i32, base_size: usize }
+pub struct StoneDamage { pub rocks: Vec<StoneRock>, pub revision: i32, pub(crate) crack_revision: i32, base_size: usize }
 impl StoneDamage {
     /// The nearest stone triangle to a point, or -1.
     pub fn closest<W: TimberWorld + ?Sized>(w: &W, props: &Mesh, point: V3, max_distance: f32) -> i32 {
@@ -123,10 +158,11 @@ impl StoneDamage {
         damage.base_size = props.v.len();
         let mut used = FastSet::default();
         for saved in &mut damage.rocks {
-            let Some(mut r) = mineral::source(props, props.v.len(), saved.face, scene, saved.grid.legacy, None) else { return false };
+            let Some(mut r) = mineral::source(props, props.v.len(), saved.face, scene, None) else { return false };
             if r.face != saved.face || !r.faces.iter().all(|f| used.insert(f.face)) || !r.grid.restore(std::mem::take(&mut saved.grid.pages)) { return false; }
             r.removed = std::mem::take(&mut saved.removed);
             r.wear = std::mem::take(&mut saved.wear);
+            r.fracture = std::mem::take(&mut saved.fracture);
             if !r.removed.is_sorted_by(|a, b| a < b) || !r.wear.is_sorted_by(|a, b| a.atom < b.atom) { return false; }
             for &id in &r.removed {
                 if !r.grid.valid(id) { return false; }
@@ -134,16 +170,16 @@ impl StoneDamage {
                 if atom.fill <= 0. { return false; }
                 r.released_nanograms += mineral::nanograms(&r, &atom);
             }
-            // The saved weight is authoritative. An older build can have
-            // rounded some of the cell volumes differently.
-            let sum = (r.released_nanograms + 500000) / 1000000;
-            r.milligrams = saved.milligrams;
-            let rounding = if r.removed.is_empty() { 0 } else { 1 + sum / 4096 };
-            if (sum - r.milligrams).abs() > rounding || r.milligrams > r.original_milligrams { return false; }
-            if sum != r.milligrams { r.released_nanograms = r.milligrams * 1000000; }
+            r.milligrams = (r.released_nanograms + 500000) / 1000000;
+            if r.milligrams != saved.milligrams || r.milligrams > r.original_milligrams { return false; }
             for h in &r.wear {
                 if !r.contains(h.atom) || !(h.joules > 0. && h.joules < 100.) || mineral::measure(&r, r.grid.base(h.atom)).atom.fill <= 0. { return false; }
             }
+            if let Some(mut f) = saved.front.take() {
+                if !f.restore(&mut r) { return false; }
+                r.front = Some(f);
+            }
+            crate::cleavage::index(&mut r, &[]);
             mineral::rebuild(&mut r, None);
             *saved = r;
         }
@@ -170,36 +206,91 @@ impl StoneDamage {
         let (a, b, c) = (v[0].pos(), v[1].pos(), v[2].pos());
         let p = hit.point - Y * offset;
         let point = mineral::closest_point(p, a, b, c);
-        // Default contact patch and share of the work which reaches the stone.
-        let (reach, patch, share) = match hit.driver {
-            StoneDriver::Timber => (0.12, 0.00042, 0.049),
-            StoneDriver::Pick => (0.003, 0.000023, 0.64),
-            StoneDriver::Axe => (0.003, 0.000093, 0.254),
-        };
-        if distance_squared(p, point) > sq(reach) { return None; }
-        let motion = unit(hit.motion);
-        let mut n = face(a, b, c);
-        if dot(n, motion) > 0. { n = -n; }
-        let incidence = -dot(n, motion);
-        if incidence < 0.055 { return None; }
-        let area = if hit.area > 0. { hit.area } else { patch };
-        let normal_work = hit.energy * sq(incidence);
-        let pressure = normal_work / (area * 0.0038);
-        if pressure < 1.395e7 { return None; }
+        let (aim, normal_work, pressure, share) = hit.contact(p, point, face(a, b, c))?;
         if self.base_size == 0 { self.base_size = mesh.v.len(); }
         let known = self.rocks.iter().position(|r| r.owns(k));
-        if known.is_none() { self.rocks.push(mineral::source(mesh, self.base_size, k, w.scene(), false, None)?); }
+        if known.is_none() { self.rocks.push(mineral::source(mesh, self.base_size, k, w.scene(), None)?); }
         let index = known.unwrap_or(self.rocks.len() - 1);
         let rock = &mut self.rocks[index];
-        // Diffuse loading from yielding bark transmits a smaller fraction
-        // than an axe edge or a concentrated stone point. Grazing contact
-        // loses work to sliding. Below local yield, no fatigue accumulates.
-        let budget = normal_work * saturate(1. - 0.45 * rock.hardness / pressure) * share;
-        let result = Self::excavate(rock, w, Fracture::aim(point, n, motion, hit.driver), offset, budget);
+        if rock.front.is_some() {
+            return Some((StoneEffect{source:rock.source,hardness:rock.hardness,normal:aim.normal,..Default::default()},vec![]))
+        }
+        if let Some(est)=crate::cleavage::estimate(rock,aim,normal_work,hit.area,||true)
+            && (est.work>0. || est.result.failed) {
+            let out=StoneEffect{work:est.work,normal:aim.normal,source:rock.source,hardness:rock.hardness,..Default::default()};
+            rock.fracture=est.state.clone();
+            if est.result.failed {rock.front=crate::cleavage::Front::start(rock,est);}
+            self.crack_revision+=1;
+            return Some((out,vec![]))
+        }
+        let budget = StoneStrike::work(normal_work, pressure, share, rock.hardness);
+        let result = Self::excavate(rock, w, aim, offset, budget);
         // A new rock is not recorded until some work has been spent on it.
         if known.is_none() && result.as_ref().is_none_or(|(out, _)| out.work <= 0.) { self.rocks.pop(); }
         if result.as_ref().is_some_and(|(out, _)| out.changed()) { self.publish(mesh); }
+        else if result.as_ref().is_some_and(|(out, _)| out.work > 0.) { self.crack_revision += 1; }
         result
+    }
+    pub fn advance<W: StoneWorld + ?Sized>(w: &mut W) -> Option<StoneEffect> {
+        let mut allowance = crate::cleavage::BONDS_PER_TICK;
+        let (damage, _, _) = w.stone_parts();
+        let idx = damage.rocks.iter().position(|r| r.front.is_some())?;
+        let anchor = damage.rocks[idx].anchor;
+        let offset = stone_offset(w, anchor);
+        let (damage, mesh, debris) = w.stone_parts();
+        let r = &mut damage.rocks[idx];
+        let mut f = r.front.take()?;
+        if !f.advance(r, &mut allowance) {
+            r.front = Some(f);
+            return None;
+        }
+        damage.crack_revision += 1;
+        if f.cells.is_empty() || f.shape.v.is_empty() {
+            return None;
+        }
+        let mass = (r.released_nanograms.checked_add(f.lost)? + 500000) / 1000000;
+        let mg = i32::try_from(mass - r.milligrams).ok()?;
+        if mg < 1 || mass > r.original_milligrams {
+            return None;
+        }
+        let mut out = StoneEffect {
+            source: r.source,
+            atoms: f.cells.len() as i32,
+            milligrams: mg,
+            work: f.work,
+            fragments: 1,
+            normal: f.section.normal,
+            ..Default::default()
+        };
+        for v in &f.shape.v {
+            out.low = vmin(out.low, v.pos().xz());
+            out.high = vmax(out.high, v.pos().xz());
+            out.depth = out.depth.max(dot(f.section.center - v.pos(), f.section.normal));
+        }
+        r.released_nanograms += f.lost;
+        r.milligrams = mass;
+        r.removed.extend_from_slice(&f.cells);
+        r.removed.sort_unstable();
+        let fracture = f.detach_damage(r);
+        crate::cleavage::index(r, &f.cells);
+        mineral::rebuild(r, Some((&f.cells, &mineral::Grains::default())));
+        let speed = (0.042 * f.work / (mg as f32 * 1e-6)).sqrt().min(3.);
+        let mut chip = WoodChip {
+            fracture,
+            shape: f.shape,
+            atoms: f.cells,
+            origin: r.source,
+            mineral: true,
+            milligrams: mg,
+            velocity: (out.normal + f.section.x * 0.23) * speed,
+            omega: f.section.y * speed,
+            ..Default::default()
+        };
+        chip.pose.origin = Y * offset;
+        chip.matter.ore = ((f.ore / 1e6).round() as i64).min(mg as i64);
+        debris.launch(chip);
+        damage.publish(mesh);
+        Some(out)
     }
     fn excavate<W: StoneWorld + ?Sized>(rock: &mut StoneRock, w: &W, aim: mineral::Aim, offset: f32, budget: f32) -> Option<(StoneEffect, Vec<WoodChip>)> {
         let (point, n, motion) = (aim.point, aim.normal, aim.incoming);
@@ -260,6 +351,7 @@ impl StoneDamage {
         out.atoms = freed.len() as i32;
         out.fragments = count as i32;
         out.milligrams = gone as i32;
+        crate::cleavage::index(rock,&freed);
         rock.removed.extend_from_slice(&freed);
         rock.removed.sort_unstable();
         rock.milligrams = mass;
@@ -273,7 +365,6 @@ impl StoneDamage {
 pub mod mineral {
     use super::*;
     use crate::error::FastMap;
-    use crate::voronoi::{self, Footprint};
     use cells::Lattice;
     use kerf::detail::PolygonBuffer;
     use shaping::Frame;
@@ -285,6 +376,7 @@ pub mod mineral {
     pub const SIDES: usize = 2 * Lattice::AXES;
     /// Smaller areas and volumes, in cell units, do not transmit a load.
     const CONTACT: f32 = 1.0e-7;
+    const MARGIN: V3 = v3(0.38, 0.38, 0.38);
     type Polygon = PolygonBuffer<40>;
     type Triangle = [V3; 3];
 
@@ -334,10 +426,17 @@ pub mod mineral {
         pub frame: Frame,
         pub pages: Vec<u64>,
         lookup: FastMap<u64, i32>,
-        /// Older saves describe aligned prisms. Keep their addresses and
-        /// volumes intact, including when they acquire further damage.
-        pub legacy: bool,
         pub structure: cells::Structure,
+    }
+    impl Grid {
+        pub(crate) fn address(&self, q: V3) -> V3 { self.structure.field.address(q) }
+        fn bond(&self, a: V3, side: usize, ore: bool) -> f32 {
+            let b = self.step(a, side);
+            let cost = self.structure.bond(a, b);
+            // Inclusions along the margin of an ore seam interrupt the
+            // host rock. The same bands determine grade in detached chips.
+            if !ore { cost } else { cost * (1. - 0.47 * (grade(self.site_center(a)) - grade(self.site_center(b))).abs()) }
+        }
     }
     fn page_base(key: u64) -> V3 {
         let part = |shift: u32| (((key >> shift) & 0x1fffff) * 16) as f32;
@@ -388,15 +487,13 @@ pub mod mineral {
             self.pages = input;
             true
         }
-        #[inline(always)] pub fn sides(&self) -> usize { if self.legacy { 8 } else { SIDES } }
-        #[inline(always)] pub fn margin(&self) -> V3 { if self.legacy { voronoi::MARGIN } else { V3::splat(0.38) } }
         /// The address across a side.
         #[inline] pub fn step(&self, base: V3, side: usize) -> V3 {
             let sign = (side & 1) as i32 * 2 - 1;
-            if self.legacy { voronoi::adjacent(base, side as i32 / 2, sign) } else { base + Lattice::STEPS[side / 2] * sign as f32 }
+            base + Lattice::STEPS[side / 2] * sign as f32
         }
         #[inline] pub fn neighbor(&mut self, id: i32, side: usize) -> i32 { self.cell(self.step(self.base(id), side)) }
-        #[inline] pub fn site(&self, base: V3) -> V3 { if self.legacy { voronoi::site(base) } else { self.structure.field.site(base) } }
+        #[inline] pub fn site(&self, base: V3) -> V3 { self.structure.field.site(base) }
         pub fn normal(&self, base: V3, side: usize) -> V3 { unit(self.site(self.step(base, side)) - self.site(base)) }
         #[inline] pub fn local(&self, p: V3) -> V3 { shaping::inverse_point(&self.frame, p) }
         #[inline] pub fn world(&self, p: V3) -> V3 { self.frame.point(p) }
@@ -404,7 +501,7 @@ pub mod mineral {
         pub fn center(&self, id: i32) -> V3 { self.site_center(self.base(id)) }
         pub fn at(&mut self, p: V3) -> i32 {
             let q = self.local(p) / self.pitch;
-            self.cell(if self.legacy { voronoi::address(q) } else { self.structure.field.address(q) })
+            self.cell(self.address(q))
         }
         /// Material properties depend on physical coordinates, never on the
         /// order in which different tiles first came into contact with tools.
@@ -477,7 +574,12 @@ pub mod mineral {
     /// once, before its first impact. Spatially overlapping rocks remain
     /// independent bodies. Only the first `limit` vertices are original.
     /// `stock` is the handheld piece the mesh is from.
-    pub fn source(m: &Mesh, limit: usize, face: i32, scene: i32, legacy: bool, stock: Option<&Artifact>) -> Option<StoneRock> {
+    pub fn source(m: &Mesh, limit: usize, face: i32, scene: i32, stock: Option<&Artifact>) -> Option<StoneRock> {
+        source_at(m, limit, face, scene, stock, 0)
+    }
+    /// A cropped, read-only snapshot must retain the original world's
+    /// vertex numbering for the bedding, hardness and crystal seed.
+    pub(crate) fn source_at(m: &Mesh, limit: usize, face: i32, scene: i32, stock: Option<&Artifact>, origin: usize) -> Option<StoneRock> {
         if face < 0 || face as usize >= limit || !usable(m, face, stock.is_some()) { return None; }
         let face = face as usize;
         let attrs = m.v[face].attrs;
@@ -486,7 +588,7 @@ pub mod mineral {
         let part = component(&weld(&m.v[start..end]), (face - start) / 3)?;
 
         let mut r = StoneRock { face: (start + part[0].0 * 3) as i32, anchor: attrs >> 16, fracture_energy: 1260., ..Default::default() };
-        r.source = specimen_id(0x53544f4e45000000 + scene as u32 as u64, r.face as u32);
+        r.source = specimen_id(0x53544f4e45000000 + scene as u32 as u64, (origin + r.face as usize) as u32);
         let datum = m.v[r.face as usize].pos();
         let mut volume = 0f64;
         for &(i, reverse) in &part {
@@ -498,7 +600,6 @@ pub mod mineral {
         if volume.abs() < 1.0e-10 { return None; }
         let seed = hash32(r.source as u32 ^ (r.source >> 32) as u32);
         let quartz = (seed & 1023) as f32 / 1023.;
-        let stock = stock.filter(|_| !legacy);
         (r.density, r.hardness) = (2360. + quartz * 430., 3.1e7 + quartz * 3.9e7);
         if let Some(a) = stock {
             let mat = work::material(a);
@@ -508,7 +609,6 @@ pub mod mineral {
         if r.original_milligrams == 0 { return None; }
 
         let g = &mut r.grid;
-        g.legacy = legacy;
         if let Some(a) = stock {
             // Flakes are cropped out of the parent material. Mounting and
             // recentering them must not choose a new orientation or phase.
@@ -529,18 +629,25 @@ pub mod mineral {
         }
         let mut cuboid = shaping::Extents::default();
         for v in &r.original.v { cuboid.add(g.local(v.pos()) / g.pitch); }
-        let mut low = cuboid.lo - v3(if legacy { 0.2711 } else { 0.4711 }, 0.5637, 0.7139);
+        let mut low = cuboid.lo - v3(0.4711, 0.5637, 0.7139);
         if stock.is_some() {
             low = v3(low.x.floor(), low.y.floor(), low.z.floor());
             g.structure.field.origin = low;
         }
-        let size = cuboid.hi + g.margin() - low;
+        let size = cuboid.hi + MARGIN - low;
         g.frame.origin = g.world(low * g.pitch);
         (g.nx, g.ny, g.nz) = (size.x.ceil() as i32, size.y.ceil() as i32, size.z.ceil() as i32);
         if [g.nx, g.ny, g.nz].iter().any(|n| !(1..1 << 21).contains(n)) { return None; }
-        for (t, &(i, reverse)) in r.original.v.chunks_exact(3).zip(&part) {
+        // A generated cuboid may have inward-wound faces. The exposed
+        // cavity, the original skin and released fragments must agree.
+        for (t, &(i, reverse)) in r.original.v.chunks_exact_mut(3).zip(&part) {
+            if reverse != (volume < 0.) {
+                t.swap(1,2);
+                let normal=Vertex::encode(crate::math::face(t[0].pos(),t[1].pos(),t[2].pos()));
+                for v in t.iter_mut() { v.normal=normal; }
+            }
             let [a, b, c] = [0, 1, 2].map(|j| g.local(t[j].pos()) / g.pitch);
-            r.faces.push(Surface { face: (start + i * 3) as i32, a, b, c, lo: vmin(a, vmin(b, c)), hi: vmax(a, vmax(b, c)), reverse: reverse != (volume < 0.) });
+            r.faces.push(Surface { face: (start + i * 3) as i32, a, b, c, lo: vmin(a, vmin(b, c)), hi: vmax(a, vmax(b, c)), reverse: false });
         }
         r.skin = r.original.clone();
         Some(r)
@@ -582,10 +689,7 @@ pub mod mineral {
         let (axis, upper) = (side / 2, side & 1 == 1);
         let base = if upper { base } else { g.step(base, side) };
         let mut rim = Polygon::default();
-        let (u, v) = if g.legacy {
-            Footprint::new(base.z as i32).panel(&mut rim, base, axis as i32, 1);
-            if axis == 1 { (X, -Z) } else { (unit(rim.points()[1] - rim.points()[0]), Y) }
-        } else { cells::Cell::new(&g.structure.field, base).panel(&mut rim, axis) };
+        let (u, v) = cells::Cell::new(&g.structure.field, base).panel(&mut rim, axis);
         let rim = rim.points();
         if rim.len() < 3 { return 0.; }
         let origin = rim[0];
@@ -677,18 +781,14 @@ pub mod mineral {
     }
 
     /// `visit(face, a, b, c)` for the pieces of the rock's skin in one cell.
-    fn exterior(r: &StoneRock, base: V3, mut visit: impl FnMut(usize, V3, V3, V3)) {
+    pub(crate) fn exterior(r: &StoneRock, base: V3, mut visit: impl FnMut(usize, V3, V3, V3)) {
         let g = &r.grid;
-        let (lo, hi) = (base - g.margin(), base + 1. + g.margin());
+        let (lo, hi) = (base - MARGIN, base + 1. + MARGIN);
         let mut grain = None;
         for (i, f) in r.faces.iter().enumerate() {
             if !f.touches(lo, hi) { continue; }
             let mut p = Polygon::of(&[f.a, f.b, f.c]);
-            if g.legacy {
-                if f.lo.y < base.y { p.trim(-Y, -base.y); }
-                if f.hi.y > base.y + 1. { p.trim(Y, base.y + 1.); }
-                Footprint::new(base.z as i32).clip(&mut p, base);
-            } else { grain.get_or_insert_with(|| cells::Cell::new(&g.structure.field, base)).exterior(&mut p); }
+            grain.get_or_insert_with(|| cells::Cell::new(&g.structure.field, base)).exterior(&mut p);
             let p = p.points();
             for j in 2..p.len() { if f.reverse { visit(i, p[0], p[j], p[j - 1]) } else { visit(i, p[0], p[j - 1], p[j]) } }
         }
@@ -702,7 +802,7 @@ pub mod mineral {
     /// fragment and the cavity can emit the very same corners.
     #[derive(Clone, Debug, Default)]
     pub struct Grain { pub atom: Atom, triangles: Vec<Triangle>, end: [u32; SIDES + 1] }
-    impl Grain { fn side(&self, side: usize) -> &[Triangle] { &self.triangles[self.end[side] as usize..self.end[side + 1] as usize] } }
+    impl Grain { pub(crate) fn side(&self, side: usize) -> &[Triangle] { &self.triangles[self.end[side] as usize..self.end[side + 1] as usize] } }
     pub type Grains = FastMap<i32, Grain>;
 
     pub fn measure(r: &StoneRock, base: V3) -> Grain { measure_with(r, base, |_| None) }
@@ -710,26 +810,23 @@ pub mod mineral {
     fn measure_with<'a>(r: &StoneRock, base: V3, known: impl Fn(usize) -> Option<&'a Grain>) -> Grain {
         let g = &r.grid;
         let mut grain = Grain::default();
-        let (lo, hi) = (base - g.margin() - 0.001, base + 1.001 + g.margin());
+        let (lo, hi) = (base - MARGIN - 0.001, base + 1.001 + MARGIN);
         let center = g.site(base);
         let near: Vec<Surface> = r.faces.iter().filter(|f| f.touches(lo, hi)).copied().collect();
         if near.is_empty() && !enclosed(r, center) { return grain; }
         let mut six_volume = 0f64;
         if !near.is_empty() { exterior(r, base, |_, a, b, c| six_volume += dot(a - center, cross(b - a, c - a)) as f64); }
         for side in 0..SIDES {
-            if side < g.sides() {
-                let area = if let Some(other) = known(side) {
-                    grain.triangles.extend(other.side(side ^ 1).iter().map(|&[a, b, c]| [a, c, b]));
-                    other.atom.links[side ^ 1]
-                } else { panel(r, &near, base, side, &mut grain.triangles) };
-                grain.atom.links[side] = area;
-                // The height of the tetrahedra is half the site separation.
-                if area > 0. { six_volume += (area * distance(center, g.site(g.step(base, side)))) as f64; }
-            }
+            let area = if let Some(other) = known(side) {
+                grain.triangles.extend(other.side(side ^ 1).iter().map(|&[a, b, c]| [a, c, b]));
+                other.atom.links[side ^ 1]
+            } else { panel(r, &near, base, side, &mut grain.triangles) };
+            grain.atom.links[side] = area;
+            // The height of the tetrahedra is half the site separation.
+            if area > 0. { six_volume += (area * distance(center, g.site(g.step(base, side)))) as f64; }
             grain.end[side + 1] = grain.triangles.len() as u32;
         }
-        let fill = max(0., (six_volume / 6.) as f32);
-        grain.atom.fill = if g.legacy { saturate(fill) } else { fill };
+        grain.atom.fill = max(0., (six_volume / 6.) as f32);
         grain
     }
     pub fn nanograms(r: &StoneRock, atom: &Atom) -> i64 {
@@ -777,6 +874,16 @@ pub mod mineral {
         }
     }
 
+    pub(crate) fn append_surface(r: &StoneRock, dst: &mut Mesh, id: i32, mask: u32, grain: &Grain) {
+        let base = r.grid.base(id);
+        exterior(r, base, |i, a, b, c| dst.v.extend([a, b, c].map(|p| surface_vertex(r, i, p, true))));
+        for side in 0..SIDES {
+            if mask & (1 << side) != 0 {
+                fracture_face(r, dst, base, side, true, Some(grain));
+            }
+        }
+    }
+
     /// Each chip receives its own original exterior and each face where one of
     /// its bonds broke. A neighbouring atom in the same chip hides the seam.
     pub fn chip(r: &StoneRock, ids: &[i32], grains: &Grains) -> Mesh {
@@ -785,7 +892,7 @@ pub mod mineral {
         for &id in ids {
             let base = r.grid.base(id);
             exterior(r, base, |i, a, b, c| result.v.extend([a, b, c].map(|p| surface_vertex(r, i, p, true))));
-            for side in 0..r.grid.sides() {
+            for side in 0..SIDES {
                 if !members.contains(&r.grid.find(r.grid.step(base, side))) { fracture_face(r, &mut result, base, side, true, grains.get(&id)); }
             }
         }
@@ -806,7 +913,7 @@ pub mod mineral {
         let mut cuboid = shaping::Extents::default();
         for &q in p.points() { cuboid.add(q); }
         let (lo, hi) = (cuboid.lo, cuboid.hi);
-        let touches = |q: V3| (q - g.margin()).lt(hi).all() && (q + 1. + g.margin()).gt(lo).all();
+        let touches = |q: V3| (q - MARGIN).lt(hi).all() && (q + 1. + MARGIN).gt(lo).all();
         let mut count = 0;
         for k in 0..cells.len() { if touches(cells[k]) { cells.swap(k, count); count += 1; } }
         let cells = &mut cells[..count];
@@ -816,8 +923,7 @@ pub mod mineral {
         let mut plane = None;
         let mut extent = 0f32;
         for k in 0..3 {
-            let pad = if g.legacy && k == 1 { 0. } else { 1. };
-            let (a, b, h) = (span.lo[k] - pad, span.hi[k] + 1. + pad, hi[k] - lo[k]);
+            let (a, b, h) = (span.lo[k] - 1., span.hi[k] + 2., hi[k] - lo[k]);
             if h <= extent { continue; }
             let cut = if lo[k] < a { a } else if hi[k] > b { b } else { (0.5 * (lo[k] + hi[k]) + 0.5).floor() };
             if cut > lo[k] && cut < hi[k] { extent = h; plane = Some((k, cut)); }
@@ -828,19 +934,14 @@ pub mod mineral {
             return trim(r, i, &low, cells, dst) | trim(r, i, &high, cells, dst);
         }
         let mut removed = false;
-        let mut piece = |base: V3, piece: &Polygon| if cells.contains(&base) { removed = true } else { keep(piece, dst) };
         let bin = (lo + hi) * 0.5;
-        if g.legacy {
-            let f = &r.faces[i];
-            let n = cross(f.b - f.a, f.c - f.a);
-            voronoi::partition(p, bin.x as i32, bin.y as i32, bin.z as i32, if f.reverse { -n } else { n }, |x, y, z, q| piece(v3(x as f32, y as f32, z as f32), q));
-        } else {
-            let bin = v3(bin.x.floor(), bin.y.floor(), bin.z.floor());
-            for base in std::iter::once(bin).chain((0..SIDES).map(|side| g.step(bin, side))) {
-                if !touches(base) { continue; }
-                let mut q = p.clone();
-                cells::Cell::new(&g.structure.field, base).exterior(&mut q);
-                if q.count() >= 3 { piece(base, &q); }
+        let bin = v3(bin.x.floor(), bin.y.floor(), bin.z.floor());
+        for base in std::iter::once(bin).chain((0..SIDES).map(|side| g.step(bin, side))) {
+            if !touches(base) { continue; }
+            let mut q = p.clone();
+            cells::Cell::new(&g.structure.field, base).exterior(&mut q);
+            if q.count() >= 3 {
+                if cells.contains(&base) { removed = true; } else { keep(&q, dst); }
             }
         }
         removed
@@ -861,7 +962,7 @@ pub mod mineral {
         let jobs = if new.len() < 64 { 1 } else { min(12, patches.len()) };
         striped(&mut patches, jobs, |i, patch| {
             let f = &rock.faces[i];
-            let touches = |q: &&V3| (**q - g.margin()).lt(f.hi).all() && (**q + 1. + g.margin()).gt(f.lo).all();
+            let touches = |q: &&V3| (**q - MARGIN).lt(f.hi).all() && (**q + 1. + MARGIN).gt(f.lo).all();
             if !new.iter().any(|q| touches(&q)) { return; }
             let mut cells: Vec<V3> = removed.iter().filter(touches).copied().collect();
             let mut v = vec![];
@@ -871,18 +972,18 @@ pub mod mineral {
         // Excavation only removes cells. An existing panel set is still
         // current if none of its former neighbours disappeared.
         let mut stale: FastSet<i32> = added.iter().copied().collect();
-        for &q in &new { stale.extend((0..g.sides()).map(|side| g.find(g.step(q, side)))); }
+        for &q in &new { stale.extend((0..SIDES).map(|side| g.find(g.step(q, side)))); }
         let mut old = old.into_iter().peekable();
         let mut cavity: Vec<Cavity> = rock.removed.iter().map(|&id| old.next_if(|c| c.id == id).unwrap_or(Cavity { id, exposed: u32::MAX, skin: Mesh::default() })).collect();
         striped(&mut cavity, if new.len() < 48 { 1 } else { 12 }, |i, c| {
             if !stale.contains(&c.id) { return; }
             let base = removed[i];
-            let exposed = (0..g.sides()).filter(|&side| c.exposed >> side & 1 == 1 && rock.holds(g.step(base, side))).fold(0u32, |mask, side| mask | 1 << side);
+            let exposed = (0..SIDES).filter(|&side| c.exposed >> side & 1 == 1 && rock.holds(g.step(base, side))).fold(0u32, |mask, side| mask | 1 << side);
             if exposed == c.exposed { return; }
             c.exposed = exposed;
             c.skin.v.clear();
             let grain = grains.and_then(|grains| grains.get(&c.id));
-            for side in 0..g.sides() { if exposed >> side & 1 == 1 { fracture_face(rock, &mut c.skin, base, side, false, grain); } }
+            for side in 0..SIDES { if exposed >> side & 1 == 1 { fracture_face(rock, &mut c.skin, base, side, false, grain); } }
         });
 
         let mut dst = rock.original.v.clone();
@@ -945,13 +1046,7 @@ pub mod mineral {
             0.66 + 0.33 * random2(base.y as i32, base.z as i32 / 5, seed) + 0.35 * random2(self.r.grid.texture(base), 0, seed)
         }
         fn bond(&self, a: V3, side: usize) -> f32 {
-            let g = &self.r.grid;
-            if g.legacy { return if side / 2 == 1 { 0.67 } else { 1. }; }
-            let b = g.step(a, side);
-            let cost = g.structure.bond(a, b);
-            // Inclusions along the margin of an ore seam interrupt the
-            // host rock. The same bands determine grade in detached chips.
-            if self.r.anchor == 0 { cost } else { cost * (1. - 0.47 * (grade(g.site_center(a)) - grade(g.site_center(b))).abs()) }
+            self.r.grid.bond(a, side, self.r.anchor != 0)
         }
         fn first(&mut self) -> Option<i32> {
             let pitch = self.r.grid.pitch;
@@ -965,7 +1060,7 @@ pub mod mineral {
             for n in 0..27 {
                 let base = v3(q.x.floor() + (n / 9 - 1) as f32, q.y.floor() + (n / 3 % 3 - 1) as f32, q.z.floor() + (n % 3 - 1) as f32);
                 let g = &mut self.r.grid;
-                let distance = sq(max(0., if g.legacy { voronoi::outside(base, q) } else { cells::Cell::new(&g.structure.field, base).outside(q) }));
+                let distance = sq(max(0., cells::Cell::new(&g.structure.field, base).outside(q)));
                 if distance > gap { continue; }
                 let id = g.cell(base);
                 if !self.present(id) || self.atom(id).fill <= CONTACT { continue; }
@@ -978,7 +1073,7 @@ pub mod mineral {
             let Atom { fill, links } = *self.atom(id);
             let g = &self.r.grid;
             let base = g.base(id);
-            let holding: f32 = (0..g.sides()).filter(|&side| links[side] != 0. && {
+            let holding: f32 = (0..SIDES).filter(|&side| links[side] != 0. && {
                 let next = g.step(base, side);
                 self.r.holds(next) && !self.gone.contains(&g.find(next))
             }).map(|side| links[side] * self.bond(base, side)).sum();
@@ -1006,6 +1101,11 @@ pub mod mineral {
         }
         /// Returns the work spent.
         pub fn propagate(&mut self, joules: f32) -> f32 {
+            self.walk::<false>(joules, |_, _, _, _| true)
+        }
+        /// A speculative walk can yield between grains. It must never dispatch
+        /// the normal parallel prefetch or resolve debris for an unfinished cut.
+        pub(crate) fn walk<const PREVIEW: bool>(&mut self, joules: f32, mut visit: impl FnMut(&StoneRock, i32, &Grain, bool) -> bool) -> f32 {
             let Some(start) = self.first() else { return 0. };
             // The bits of positive floats sort like their values.
             let mut front = BinaryHeap::from([Reverse((0u32, start))]);
@@ -1016,7 +1116,7 @@ pub mod mineral {
                 // The next site still comes from the serial priority queue.
                 // Measure immutable geometry for a small batch of candidates
                 // ahead of it. No work, wear or page addresses change here.
-                if front.len() >= 16 && !self.grains.contains_key(&id) {
+                if !PREVIEW && front.len() >= 16 && !self.grains.contains_key(&id) {
                     let ahead = front.iter().map(|n| n.0.1).filter(|id| !self.grains.contains_key(id));
                     let ids: Vec<i32> = std::iter::once(id).chain(ahead).take(64).collect();
                     if ids.len() >= 8 {
@@ -1030,6 +1130,7 @@ pub mod mineral {
                 let history = self.wear.binary_search_by_key(&id, |w| w.atom);
                 let needed = max(0., self.cost(id) - history.map_or(0., |i| self.wear[i].joules));
                 if needed > budget {
+                    if PREVIEW { visit(self.r, id, &self.grains[&id], false); }
                     match history {
                         Ok(i) => self.wear[i].joules += budget,
                         Err(i) => self.wear.insert(i, Crack { atom: id, joules: budget }),
@@ -1038,7 +1139,8 @@ pub mod mineral {
                 }
                 budget -= needed;
                 self.release(id);
-                for side in 0..self.r.grid.sides() {
+                if PREVIEW && !visit(self.r, id, &self.grains[&id], true) { break; }
+                for side in 0..SIDES {
                     if atom.links[side] <= CONTACT { continue; }
                     let next = self.r.grid.neighbor(id, side);
                     if self.present(next) && queued.insert(next) { front.push(Reverse((self.metric(self.r.grid.base(next)).to_bits(), next))); }
@@ -1063,7 +1165,7 @@ pub mod mineral {
             for i in 0..self.freed.len() {
                 let id = self.freed[i];
                 let links = self.atom(id).links;
-                for side in 0..self.r.grid.sides() {
+                for side in 0..SIDES {
                     if links[side] <= CONTACT { continue; }
                     let next = self.r.grid.neighbor(id, side);
                     if self.present(next) && !self.bulk(&cuboid, &held, next) { seeds.push(next); }
@@ -1079,7 +1181,7 @@ pub mod mineral {
                     let id = open[at];
                     at += 1;
                     let links = self.atom(id).links;
-                    for side in 0..self.r.grid.sides() {
+                    for side in 0..SIDES {
                         if links[side] <= CONTACT { continue; }
                         let next = self.r.grid.neighbor(id, side);
                         if !self.present(next) { continue; }
@@ -1099,7 +1201,7 @@ pub mod mineral {
         /// solve for every interior cell. The island search still decides
         /// whenever a straight path cannot prove attachment.
         fn supported(&mut self, cuboid: &shaping::Extents, held: &mut FastSet<i32>, seed: i32) -> bool {
-            for side in 0..self.r.grid.sides() {
+            for side in 0..SIDES {
                 let next = self.r.grid.neighbor(seed, side);
                 if self.present(next) && self.bulk(cuboid, held, next) && self.connected(seed, side) { held.insert(seed); return true; }
             }
@@ -1137,7 +1239,7 @@ pub mod mineral {
                     let id = part[at];
                     at += 1;
                     let (atom, base) = (&self.grains[&id].atom, g.base(id));
-                    for side in 0..g.sides() {
+                    for side in 0..SIDES {
                         let area = atom.links[side];
                         if area <= CONTACT { continue; }
                         let q = g.step(base, side);

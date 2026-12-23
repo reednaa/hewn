@@ -43,7 +43,6 @@ pub struct Crack { pub atom: i32, pub joules: f32 }
 pub struct MineralState {
     pub original: Mesh,
     pub initial_mg: i32,
-    pub legacy: bool,
     pub removed: Vec<i32>,
     pub cracks: Vec<Crack>,
 }
@@ -68,13 +67,13 @@ impl Composition {
 /// The shape produced by a completed operation, independent of player names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
-pub enum Form { #[default] Raw, Axe, Knife, Pick, Hammer, Point, Bench, Board, Door, Wattle, Thatch, Book }
+pub enum Form { #[default] Raw, Axe, Knife, Pick, Hammer, Point, Bench, Board, Door, Wattle, Thatch, Book, Bandage, Splint }
 impl Form {
-    pub const ALL: [Self; 12] = [Self::Raw, Self::Axe, Self::Knife, Self::Pick, Self::Hammer, Self::Point,
-        Self::Bench, Self::Board, Self::Door, Self::Wattle, Self::Thatch, Self::Book];
+    pub const ALL: [Self; 14] = [Self::Raw, Self::Axe, Self::Knife, Self::Pick, Self::Hammer, Self::Point,
+        Self::Bench, Self::Board, Self::Door, Self::Wattle, Self::Thatch, Self::Book, Self::Bandage, Self::Splint];
     pub const HEADS: [Self; 5] = [Self::Axe, Self::Knife, Self::Pick, Self::Hammer, Self::Point];
     pub fn label(self) -> &'static str {
-        ["Raw", "Axe", "Knife", "Pick", "Hammer", "Arrowhead", "Crafting bench", "Board", "Door", "Wattle", "Thatch", "Logbook"][self as usize]
+        ["Raw", "Axe", "Knife", "Pick", "Hammer", "Arrowhead", "Crafting bench", "Board", "Door", "Wattle", "Thatch", "Logbook", "Bandage", "Splint"][self as usize]
     }
 }
 
@@ -83,6 +82,7 @@ impl Form {
 /// signed midpoint displacement in metres. Flex ranges from 0 (stiff) to 1.
 #[derive(Clone, Debug, Default)]
 pub struct Artifact {
+    pub fracture: crate::fracture::FractureState,
     pub form: Form,
     pub pages: Option<Box<crate::logbook::Pages>>,
     /// Number of completed strikes on an unfinished stone.
@@ -99,12 +99,17 @@ pub struct Artifact {
     pub length: f32, pub diameter: f32, pub flex: f32, pub curve: f32,
     pub shape: Mesh,
     pub parts: Stock,
+    /// Consecutive ranges of the assembled surface and their original
+    /// component poses. Flexible mounts describe a locally straight strand.
+    pub mounts: Vec<crate::fracture::Mount>,
     pub extra_mg: i32,
     pub mineral_state: Option<Arc<MineralState>>,
     /// Provenance is independent from the objects owned by a joint.
     pub ancestors: Vec<u64>,
     pub mineral_origin: u64,
     pub source_cells: Vec<i32>,
+    /// Original grain centres, in the same local frame as the skin.
+    pub source_sites: Vec<V3>,
     pub wear: f32, pub damage_work: f32,
     pub grip: V3, pub anchor: V3, pub offset: V3, pub angles: V3,
     pub joint_limit: f32, pub joint_load: f32,
@@ -169,6 +174,7 @@ pub fn valid_artifact(a: &Artifact) -> bool {
         && a.extra_mg >= 0 && a.extra_mg < 1000 && !a.shape.v.is_empty() && a.shape.v.len() % 3 == 0
         && a.length.is_finite() && a.length >= 0. && a.diameter.is_finite() && a.diameter >= 0.
         && a.curve.is_finite() && a.flex.is_finite()
+        && a.source_sites.len() == a.source_cells.len()
 }
 pub fn stock_milligrams(objects: &[ArtifactRef]) -> i64 {
     let mut total = 0i64;

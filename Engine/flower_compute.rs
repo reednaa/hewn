@@ -80,7 +80,7 @@ impl Flowers {
         if u.flowers.as_ref().is_none_or(|buf| buf.size() < size_bytes) {
             u.flowers = Some(Buffer::shared(device, size_bytes)?);
         }
-        u.reserve_vertices(device, w.moving.v.len() + dst - first).ok()?;
+        u.reserve_vertices(device, w.moving.v.len() + w.aim.marks.v.len() + dst - first).ok()?;
         let poses = u.flowers.as_ref()?;
         // SAFETY: acquire has verified that the slot's last submission completed.
         unsafe {
@@ -105,7 +105,7 @@ pub(crate) fn upload(
     w: &World,
 ) -> Res<usize> {
     let Some(first) = w.deferred_heads else {
-        u.geometry(device, &w.moving)?;
+        u.geometry_and_marks(device, &w.moving, &w.aim.marks.v)?;
         return Ok(w.moving.v.len());
     };
     let mut cpu = Mesh::default();
@@ -113,7 +113,7 @@ pub(crate) fn upload(
         Blossoms::living(&mut cpu, &w.meadow, &w.bed, &w.support_mask);
         cpu.v.len()
     });
-    u.geometry_gap(device, &w.moving, first, extra, &cpu.v)?;
+    u.geometry_gap(device, &w.moving, &w.aim.marks.v, first, extra, &cpu.v)?;
     Ok(w.moving.v.len() + extra)
 }
 

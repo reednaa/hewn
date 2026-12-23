@@ -16,6 +16,30 @@ On an Apple Silicon Mac running macOS 14 or later, unzip `Hewn.app.zip` and open
 
 In a new [valley](WORLD.md) you start with empty hands and a logbook. Use **Game → New Valley…** and enter **7** for the [riverbank start](Output/Valley/River.png). Leave the seed blank to explore somewhere new. Click the landscape to look around and use **WASD** to move. Press **E** to pick up what you’re looking at. You can also click with empty hands. **I**, **Tab** or a right-click with empty hands opens the inventory. **Esc** releases the pointer.
 
+### Remove branches
+
+Equip an axe with **2** and let the fallen wood settle. Aim at a side branch and **hold E** to cut just that branch, or aim at the trunk to work along the tree. The white outline shows the stem to keep and the rings mark the cuts. Release **E** once the bar fills. A quick tap still picks up or hauls the wood.
+
+The player crouches, walks to each cut and swings until the wood gives way. Thick branches can take several blows. Move, click or press **Esc** to stop. Cuts stay in the wood. If a branch is blocked, approach it from the other side or use a normal left-click swing. Pick up the fallen pieces with **E** once they settle.
+
+### Read the white marker
+
+The **solid line** shows where the tool should touch first. The **dashed line** gives an immediate estimate of how far the blow might spread. Hold your aim steady for about 0.12 seconds and the outline starts following the material. **Translucent white** fills in the stone, wood or soil likely to come away. A fitted piece can light up if the blow would break its joint.
+
+Try **Practice → Chip a Boulder**. Hold **Control** to crouch, aim near an edge and wait for the patch to take shape. Scroll to turn the tool and compare the new prediction. Click to strike. Waiting adds detail without adding force. The preview can stop partway through a complex cut, so an unmarked area can still break away. Toggle it under **View → White Contact Estimates**.
+
+### Break a larger piece off a boulder
+
+Try **Practice → Split a Scored Boulder**. Hold **Control** to stay low. The hammer starts aimed inside a groove. Keep it still until you see the white patch fill, click once and give the crack time to spread. Look down beside the boulder as the piece falls. Aim at the settled stone until its weight appears and press **Shift+E** to pick it up. You can also press **1** for empty hands and use **E**. A large loose piece can be struck again where it lands.
+
+In survival, use a point to cut a groove around the piece you want. Start with something about a hand span across. Deepen shallow stretches and close gaps. Aim a broad hammer face inside the groove, as squarely as possible. A dashed rim without fill means the estimate has not yet found a release. Keep working the shallow sections or try a heavier blow. The same swing control handles both chipping and splitting. A large piece may need several blows.
+
+### Inspect a running game locally
+
+Enable **View → Allow Local Inspection** in the game. From the repository, run `Scripts/hewn-inspect snapshot` to save the rendered game frame to `build/inspection.png` and print the matching state. Pass `--output path.png` to choose another file. Use `target`, `fracture`, `events`, `inventory` or `performance` instead of `snapshot` for text alone. Select a particular game with `--pid NUMBER`. Keep the game rendering while requesting a frame.
+
+The switch starts off. While enabled, processes running as your macOS user can request these read-only reports over a private Unix socket. The image comes directly from the game. Turn the switch off or quit to close the socket.
+
 ### Make a crafting bench
 
 1. Find two loose stones, a handle-sized piece of wood and six blue flax stems. Look along the water’s edge for stones. Their size, shape and weight vary. A palm-sized one makes a better axe blank than a pebble.
@@ -66,7 +90,7 @@ Use **I** or **Tab** for inventory. **J** opens the logbook. **P** opens the nea
 - Select a piece for its available actions. **G** throws the selection. **Drop** leaves it loose in front of you. **Place in world** opens a building preview. Aim, scroll for reach, then click to fit it or right-click to cancel.
 - Open a [basket](Output/Display/Storage.png) with an empty-handed click or **E**. Drag a piece to an empty slot on the opposite side, double-click it, or use **Store matching items** or **Take matching items**. The weight bars show how much room each side has.
 
-World saves keep rotations, layers, names, quick slots, project components and furnace progress. When loading a landscape from before spatial packing, excess pieces are set down beside their owner.
+World saves keep rotations, layers, names, quick slots, project components and furnace progress.
 
 ### Try a tool immediately
 
@@ -97,9 +121,9 @@ Press **8** to visit the autumn river. Look down as you walk through the fallen 
 
 Hold **Shift** to run, **Control** to crouch and press **Space** to jump. Press **7**, **8** or **9** to visit the classic landscapes. **Game → Return to Valley** gets you back. **Practice → Return to Survival** restores the survival slot you left.
 
-**Save before quitting.** Use **⌘S** to save the current landscape. To restore it, select the same mode and landscape and press **⌘O**. The function keys **F5** and **F9** also save and load. **Game → Continue Last Saved Valley** reopens the most recently saved valley. **Game → Open Valley…** lets you pick a different one. New valleys get separate files even if you reuse a seed. Valley saves live in `~/Library/Application Support/Hewn/Saves/Worlds`. Classic saves live in `Saves/v17`. The personal recipe library lives alongside that folder in `Saves/Library.hewnrecipes`. The command-line build uses `Saves` in its working directory unless you pass `--save-dir`.
+**Save before quitting.** Use **⌘S** to save the current landscape. To restore it, select the same mode and landscape and press **⌘O**. The function keys **F5** and **F9** also save and load. **Game → Continue Last Saved Valley** reopens the most recently saved valley. **Game → Open Valley…** lets you pick a different one. New valleys get separate files even if you reuse a seed. Valley saves live in `~/Library/Application Support/Hewn/Saves/v22/Worlds`. Classic saves live in `Saves/v22`. The personal recipe library lives alongside that folder in `Saves/Library.hewnrecipes`. The command-line build uses `Saves` in its working directory unless you pass `--save-dir`.
 
-Hewn checks for earlier saves and recipe books when no new copy exists. Saving writes a new `.hewn` landscape or `.hewnrecipes` library and leaves the original in place.
+This build opens only version 22 world saves. Start a new landscape if you played an earlier build. Existing save files stay in their original folders. Hewn still checks for an earlier recipe library when no current copy exists.
 
 The [contact study](Trials/Contact/README.md) explains how to generate the practice starts for the four optional command launchers. Keep those launchers beside their matching app and Field directory. The [0.9.1 game checks](Trials/Performance/player-091.txt) cover the practice menu. Current workshop tests cover [dragging and item selection](Tests/panels.rs), [material work and free construction](Tests/workshop.rs) and [library sharing](Tests/recipes.rs).
 

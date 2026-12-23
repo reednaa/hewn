@@ -743,10 +743,31 @@ impl Housing {
         if hit.surface != Impact::House || !(hit.energy > 0. && hit.energy.is_finite() && hit.momentum >= 0. && hit.momentum.is_finite())
             || ![hit.normal, hit.point, hit.motion].into_iter().all(treeparts::finite) || length_squared(hit.motion) < 0.00001 { return false; }
         if m.house < 0 {
-            let j = &mut self.structure.nodes[m.slot as usize];
-            let radius = max(0.01, j.article().diameter);
-            j.damage += hit.energy * (1. + distance(j.pin, hit.point) / radius) / radius;
+            let slot = m.slot as usize;
+            let j = &mut self.structure.nodes[slot];
+            let mut energy = hit.energy;
             self.feedback = "Joint strained".into();
+            let local = WoodImpact { face: hit.face - m.first, ..hit.clone() };
+            if let Some((tie, mut response)) = crate::fracture::fitted(j, &local) {
+                energy = (energy - response.spent).max(0.);
+                self.feedback = response.message.into();
+                w.events.push(serde_json::json!({"event":response.message, "member":j.article().id,
+                    "binding":tie, "work_J":response.spent, "pieces":response.pieces.len()}));
+                if response.pieces.len() > 1 {
+                    let broken = self.structure.nodes.remove(slot);
+                    for (part, pose) in response.pieces { self.set_free(w, part, pose); }
+                    if tie { self.set_free(w, broken.article().clone(), work::opened(&broken)); }
+                    else if let Some(tie) = broken.cord { self.set_free(w, tie, shaping::along(broken.pin, Y)); }
+                    w.forest.rebuild(false);
+                    self.settle(w);
+                    return true;
+                }
+                let changed = response.pieces.pop().unwrap().0;
+                if tie { j.cord = Some(changed); } else { j.member = Some(changed); }
+            }
+            let damage = j.damage_after(hit.point, energy);
+            if let Some(cord) = &mut j.cord { crate::fracture::fray(cord, (damage - j.damage) / j.capacity); }
+            j.damage = damage;
             self.settle(w);
             return true;
         }
@@ -1167,4 +1188,15 @@ impl Housing {
         at
     }
     pub fn trace(&self, from: V3, to: V3) -> Option<V3> { self.contact.trace(&self.solids, from, to) }
+}
+
+impl Housing {
+    /// The building cursor is personal. The structure, its contact indexes
+    /// and released members are shared by everyone editing it.
+    pub(crate) fn swap_view(&mut self, other: &mut Self) {
+        macro_rules! swap { ($($f:ident)*) => {$(std::mem::swap(&mut self.$f,&mut other.$f);)*}; }
+        swap!(choice draft trade turns weaving repairing weave_slot manual nearby
+              free_build hinged survey fit assist choice_index selected_member tilt
+              reach candidate preview active valid preview_color title cost hint feedback);
+    }
 }

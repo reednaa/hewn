@@ -31,7 +31,7 @@ fn main() {
         let p = v.pos();
         if known.contains(&(face as i32)) || !mineral::usable(&w.props, face as i32, false) || p.x.abs() > 18.5 || !(-2.5..=23.).contains(&p.z)
             || !stone_offset(&*w, v.attrs >> 16).is_finite() { continue; }
-        let Some(r) = mineral::source(&w.props, count, face as i32, w.scene, false, None) else { continue };
+        let Some(r) = mineral::source(&w.props, count, face as i32, w.scene, None) else { continue };
         known.extend(r.faces.iter().map(|f| f.face));
         if r.count() > largest.count() { largest = r; }
     }

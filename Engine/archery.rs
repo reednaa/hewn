@@ -11,12 +11,12 @@ pub struct Shaft {
     pub impact: Impact,
     pub time: f32, pub object: ArtifactRef, pub drag: f32,
     /// Arm-local tip and orientation while lodged.
-    pub anchor: V3, pub axis: V3, pub part: i32,
+    pub patient:u64, pub anchor: V3, pub axis: V3, pub part: i32,
 }
 impl Default for Shaft { fn default() -> Shaft { Shaft::new(V3::ZERO, V3::ZERO, Default::default()) } }
 impl Shaft {
     pub fn new(point: V3, velocity: V3, object: ArtifactRef) -> Shaft {
-        Shaft { point, velocity, impact: Impact::Flight, time: 0., object, drag: 0.0038, anchor: V3::ZERO, axis: V3::ZERO, part: -1 }
+        Shaft { patient:0, point, velocity, impact: Impact::Flight, time: 0., object, drag: 0.0038, anchor: V3::ZERO, axis: V3::ZERO, part: -1 }
     }
     #[inline] pub fn kilograms(&self) -> f32 { self.object.milligrams() as f32 * 1.0e-6 }
     #[inline] fn energy(&self) -> f32 { 0.5 * self.kilograms() * length_squared(self.velocity) }
@@ -71,7 +71,7 @@ impl Archery {
         let mut brushed = start;
         // The nocked shaft already occupies the space between the hands.
         // Check release clearance against scenery, then trace the flying tip.
-        if w.arm.active || (w.body.active && !release) {
+        if w.arm.active || (w.body.active && !release) || w.party.players.iter().any(|p|p.present()) {
             let fraction = distance(stop, start) / max(0.000001, distance(end, start));
             let edge = clamp(s.object.diameter * 0.14, 0.001, 0.003);
             // No foliage beyond a lodged arrow may be disturbed.
@@ -90,13 +90,27 @@ impl Archery {
                 lodged = pass.stopped.then_some((arm.pose, pass.anchor, Impact::Arm));
                 w.arm = arm;
             } else {
-                let mut body = std::mem::take(&mut w.body);
-                let pass = body.sweep(start, end, fraction, edge, |t| entry(w, s, t));
-                body.transfer(&pass, s.velocity, s.kilograms());
-                (initial, energy) = (pass.initial, pass.energy);
-                lodged = (pass.part >= 0).then(|| (body.pose[pass.part as usize], pass.anchor, Impact::Person));
-                if pass.part >= 0 { s.part = pass.part; }
-                w.body = body;
+                let mut crossings=Vec::new();
+                let shooter=w.party.active;
+                w.each_body(|id,b|{
+                    if release && id==shooter{return}
+                    b.sweep(start,end,fraction,edge,|t|{crossings.push((t,id));0.});
+                });
+                crossings.sort_by(|a,b|a.0.total_cmp(&b.0));
+                for (t,id) in crossings {
+                    let point=blend(start,stop,t);
+                    w.shaft_plants(s,brushed,point);brushed=point;
+                    let body=w.person_mut(id).unwrap();
+                    let pass=body.sweep(start,end,fraction,edge,|_|s.energy());
+                    body.transfer(&pass,s.velocity,s.kilograms());
+                    if pass.part>=0{
+                        s.part=pass.part;s.patient=id;
+                        s.lodge(&body.pose[s.part as usize],pass.anchor,Impact::Person);
+                        return
+                    }
+                    if pass.initial>0.{s.velocity*=(pass.energy/pass.initial).sqrt();}
+                }
+                (initial,energy,lodged)=(0.,0.,None);
             }
             if let Some((pose, anchor, kind)) = lodged { s.lodge(&pose, anchor, kind); return; }
             if initial > 0. { s.velocity *= (energy / initial).sqrt(); }
@@ -280,18 +294,22 @@ impl Archery {
         }
         w.body = body;
     }
-    pub fn step(w: &mut World, dt: f32, eye: Eye) {
+    pub(crate) fn animate_player(w: &mut World, dt: f32, eye: Eye) {
         let own = &mut w.actions.bow;
         if own.drawing { own.draw = saturate(own.draw + dt * 1.37); }
         own.recoil = max(0., own.recoil - 4. * dt);
         let previous = w.arm.pose;
         if w.arm.active { Self::step_arm(w, dt, eye, &previous); }
         if w.body.active { Self::step_body(w, dt, eye); }
+    }
+    pub fn step(w: &mut World, dt: f32, eye: Eye) {
+        let previous=w.arm.pose;
+        Self::animate_player(w,dt,eye);
         let mut shafts = std::mem::take(&mut w.actions.bow.shafts);
         shafts.retain_mut(|s| {
             match s.impact {
                 Impact::Arm => s.follow(&w.arm.pose),
-                Impact::Person => s.follow(&w.body.pose[s.part as usize]),
+                Impact::Person => if let Some(b)=w.person(s.patient) {s.follow(&b.pose[s.part as usize])},
                 _ => {}
             }
             if s.impact != Impact::Flight { return true; }

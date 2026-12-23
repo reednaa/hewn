@@ -271,7 +271,9 @@ pub struct Industry { pub hearth: Bloomery, pub cart: Cart, pub cooling: f32 }
 impl Industry {
     pub fn advance(w: &mut World, eye: Eye, dt: f32) {
         w.industry.hearth.advance(dt);
-        Cart::shift(w, eye, dt);
+        let hitch=w.party.hitch;
+        let driver=if hitch==0 {Some(eye)} else {w.party.players.iter().find(|p|p.id==hitch && p.present()).map(|p|p.eye)};
+        if let Some(e)=driver {Cart::shift(w,e,dt);}
         if dt > 0. {
             w.industry.cooling += dt;
             if w.industry.cooling >= 1. {
@@ -285,6 +287,7 @@ impl Industry {
                 let warm: Stock = w.survival.inv.stock().iter().filter(|a| a.matter.temperature > 20.).cloned().collect();
                 for a in warm { let cold = cool(&a); w.survival.inv.update_tool(&a, &cold); }
                 let stored = |stock: &mut Stock| for a in stock { if a.matter.temperature > 20. { *a = cool(a); } };
+                for p in &mut w.party.players {if p.present(){stored(&mut p.inv.carried);}}
                 stored(&mut w.industry.cart.cargo);
                 for basket in &mut w.storage.baskets { stored(&mut basket.contents); }
                 for node in &mut w.survival.nodes { if node.dropped { stored(&mut node.objects); } }
@@ -334,7 +337,10 @@ impl Industry {
         }
         let either = |ok: bool, yes: &str, no: &str| if ok { yes.to_string() } else { no.to_string() };
         if wagon && cart.complete() {
-            if action == 1 { cart.hitched = !cart.hitched; return either(cart.hitched, "Walk to pull the cart", "Cart parked"); }
+            if action == 1 {
+                if cart.hitched && w.party.hitch!=w.party.active {return "Already being pulled".into();}
+                cart.hitched = !cart.hitched;
+                w.party.hitch=if cart.hitched {w.party.active}else{0}; return either(cart.hitched, "Walk to pull the cart", "Cart parked"); }
             if action == 2 { return either(cart.load(inv, obj), "Stowed on cart", "Choose a lighter load"); }
             if action == 3 && cart.cargo.last().is_some_and(|a| inv.put(a.clone())) { cart.cargo.pop(); return "Unloaded".into(); }
             return "Check your carrying space".into();
@@ -343,7 +349,7 @@ impl Industry {
             match action {
                 1 => return either(hearth.char_wood(inv, obj), "Stick charred for fuel", "Select a stick to char"),
                 2 => return either(hearth.feed(inv, obj), "Loaded", "Select ore or one iron piece"),
-                3 => return either(hearth.pump(), "Bellows pumped", "Char a stick first"),
+                3 => return either(if w.party.hosting && hearth.fuel>0 {hearth.air=1.;hearth.lit=true;true} else {hearth.pump()}, "Bellows pumped", "Char a stick first"),
                 4 => return either(hearth.tap(inv), "Iron ready to hammer", "Check the heat and pack space"),
                 6 => {
                     hearth.lit = false;

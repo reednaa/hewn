@@ -254,7 +254,7 @@ pub mod kerf {
                 }
                 let scale = grid.pitch * grid.pitch * grid.pitch;
                 let foot = Footprint::new(base.z as i32);
-                let extra = if grid.grain != 0 { grid.end_offset(base + Y, &foot, None) - grid.end_offset(base, &foot, None) } else { 0. };
+                let extra = grid.end_offset(base + Y, &foot, None) - grid.end_offset(base, &foot, None);
                 if inside { return (hi - lo + extra) * scale; }
                 // Every vertex of the clipped section moves linearly, so its area
                 // is piecewise quadratic. Simpson's rule is exact on a piece, and

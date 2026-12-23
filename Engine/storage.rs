@@ -272,6 +272,30 @@ impl Storage {
                 s.feedback = format!("Knocked {} out of the basket", item_name(a.item));
                 return true;
             }
+            // A woven strand follows a curved path. Map the contacted
+            // triangle back to a point on the unrolled constituent.
+            let u = (face - p.first) as f32 / (p.end - p.first) as f32;
+            let mut local = WoodImpact { face: face - p.first, ..hit.clone() };
+            local.point = p.pose.point(Y * ((u - 0.5) * a.length * 0.92));
+            if let Some(mut r) = crate::fracture::strike(a, p.pose, &local, (hit.span * hit.thickness).max(0.00001)) {
+                s.feedback = r.message.into();
+                if r.pieces.len() == 1 {
+                    let Some(old) = s.baskets[id].frame.iter_mut().find(|b| b.id == a.id) else { return false };
+                    *old = r.pieces.pop().unwrap().0;
+                    s.redraw(id);
+                    return true;
+                }
+                let broken = a.id;
+                let total = stock_milligrams(&s.baskets[id].frame) + stock_milligrams(&s.baskets[id].contents);
+                r.pieces.extend(parts.into_iter().filter(|p| p.object.id != broken).map(|p| (p.object, p.pose)));
+                for (piece, pose) in r.pieces {
+                    let energy = (work - r.spent).max(0.) * 0.12 * piece.milligrams() as f32 / total as f32;
+                    launch(w, piece, pose, energy);
+                }
+                s.baskets.remove(id);
+                s.settle(w, true);
+                return true;
+            }
             let strain = match a.item {
                 Item::Stick => sq(a.diameter) * 10200.,
                 Item::Cord => 1.72 + 0.006 * a.grams as f32,

@@ -3,50 +3,42 @@ use hewn::exhibit::*;
 use hewn::wood_grid::WoodGrid;
 use std::sync::Arc;
 
-fn old_grain() {
+fn grain() {
     let mut m = Mesh::default();
     treeparts::record(&mut m, 934);
     treeparts::rod(&mut m, -1, TreeRole::Trunk, V3::ZERO, Y, 0.065, 0.05, 8, 0x895331);
     wood::activate(&mut m, 0);
     let original = &mut m.grids[0];
-    original.grain = 0;
+    assert_ne!(original.grain, 0);
     let id = original.cell(original.nx / 2, 11, original.nz / 2);
     assert!(original.sever(id, 1) && original.erase(id + 2, true));
-    let mut old = Archive::writer();
-    old.version = 12;
-    old.geometry(&mut m).unwrap();
+    let mut writer = Archive::writer();
+    writer.geometry(&mut m).unwrap();
     let mut loaded = Mesh::default();
-    let mut reader = Archive::reader(&old.out);
-    reader.version = 12;
+    let mut reader = Archive::reader(&writer.out);
     reader.geometry(&mut loaded).unwrap();
     let (original, restored) = (&m.grids[0], &loaded.grids[0]);
-    assert!(reader.cursor == old.out.len() && restored.grain == 0);
+    assert!(reader.cursor == writer.out.len() && restored.grain == original.grain);
     let same = |a: &WoodGrid, b: &WoodGrid| a.state.iter().eq(b.state.iter()) && a.bonds.iter().eq(b.bonds.iter());
     assert!(same(restored, original));
 }
 
-fn old_mineral() {
+fn mineral_damage() {
     let mut stock = Artifact { id: 474, seed: 472, item: Item::Stone, ..Default::default() };
     stock.set_mass(125000);
     stock.shape.block(V3::ZERO, V3::splat(0.018), 0x78716e, STONE);
-    let mut state = MineralState { legacy: true, original: stock.shape.clone(), initial_mg: stock.milligrams() as i32, ..Default::default() };
-    let mut rock = mineral::source(&stock.shape, stock.shape.v.len(), 0, stock.seed as i32, true, Some(&stock)).unwrap();
+    let mut state = MineralState { original: stock.shape.clone(), initial_mg: stock.milligrams() as i32, ..Default::default() };
+    let mut rock = mineral::source(&stock.shape, stock.shape.v.len(), 0, stock.seed as i32, Some(&stock)).unwrap();
     let atom = rock.grid.at(V3::ZERO);
     state.cracks.push(Crack { atom, joules: 0.0002 });
     stock.mineral_state = Some(Arc::new(state));
-    let mut current = Arc::new(stock);
-    for version in [13, 16, Archive::writer().version] {
-        let mut writer = Archive::writer();
-        writer.version = version;
-        writer.specimen(&mut Some(current)).unwrap();
-        let mut reader = Archive::reader(&writer.out);
-        reader.version = version;
-        let mut loaded = None;
-        reader.specimen(&mut loaded).unwrap();
-        current = loaded.unwrap();
-        let state = current.mineral_state.as_ref().unwrap();
-        assert!(reader.cursor == writer.out.len() && state.legacy && state.cracks[0].atom == atom);
-    }
+    let mut writer = Archive::writer();
+    writer.specimen(&mut Some(Arc::new(stock))).unwrap();
+    let mut reader = Archive::reader(&writer.out);
+    let mut loaded = None;
+    reader.specimen(&mut loaded).unwrap();
+    assert_eq!(reader.cursor, writer.out.len());
+    assert_eq!(loaded.unwrap().mineral_state.as_ref().unwrap().cracks[0].atom, atom);
 }
 
 fn verify(scene: &mut World, eye: Eye, time: f32, label: &str) {
@@ -78,9 +70,48 @@ fn verify(scene: &mut World, eye: Eye, time: f32, label: &str) {
     println!("  {label:<16} {} bytes, exact round trip, damaged and truncated records rejected", round_trip.len());
 }
 
+// Deliberately interleave the addresses. Splitting by count would put
+// the two outermost grains on the wrong halves.
+fn recovered_flake(w: &mut World) {
+    let mid = X * 0.03;
+    let mut chip = WoodChip {
+        mineral: true, settled: true, origin: 9182, cell_seed: 923,
+        milligrams: 10000, atoms: vec![8, 4, 11, 2],
+        source_sites: [0.008, -0.004, 0.004, -0.008].map(|x| mid + X * x).to_vec(),
+        ..Default::default()
+    };
+    chip.shape.block(mid, V3::splat(0.01), 0x78716e, STONE);
+    chip.pose.origin = Y * 10.;
+    let mut eye = Eye { p: chip.pose.origin + Z * 0.5, ..Default::default() };
+    eye.look_at(chip.pose.point(mid));
+    w.forest.debris.launch(chip);
+    let site = w.forest.debris.chips.last_mut().unwrap().source_sites.pop().unwrap();
+    assert!(archive::capture(w, eye, 0.).is_err());
+    w.forest.debris.chips.last_mut().unwrap().source_sites.push(site);
+    let bytes = archive::capture(w, eye, 0.).unwrap();
+    let mut restored = Box::new(World::new());
+    restored.style = w.style;
+    restored.build(None).unwrap();
+    let mut wrong = bytes.clone();
+    wrong[4..8].copy_from_slice(&(archive::VERSION - 1).to_le_bytes());
+    let end = wrong.len() - 4;
+    let checksum = archive::checksum(&wrong[..end]);
+    wrong[end..].copy_from_slice(&checksum.to_le_bytes());
+    assert!(archive::resume(&mut restored, &mut eye, &mut 0., &wrong).is_err());
+    archive::resume(&mut restored, &mut eye, &mut 0., &bytes).unwrap();
+    assert!(Actions::recover_chip(&mut restored, eye, false));
+    let a = restored.survival.inv.find(Item::Stone).unwrap();
+    assert_eq!(a.cell_seed, 923);
+    let pieces = work::divide(&a, shaping::cleave(&a.shape, X, 0., None));
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(pieces[0].source_cells, [4, 2]);
+    assert_eq!(pieces[1].source_cells, [8, 11]);
+    assert_eq!(stock_milligrams(&pieces), 10000);
+}
+
 fn main() {
-    old_grain();
-    old_mineral();
+    grain();
+    mineral_damage();
     let world = |scene| {
         let mut w = Box::new(World::new());
         w.scene = scene;
@@ -88,6 +119,7 @@ fn main() {
         w.build(None).unwrap();
         w
     };
+    recovered_flake(&mut world(0));
     for scene in 0..3 {
         let mut w = world(scene);
         let e = Exhibit::default().animate(&mut w, "store", 0., 1. / 60.).unwrap();

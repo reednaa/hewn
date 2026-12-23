@@ -68,6 +68,11 @@ pub mod work {
             }
             let mid = shaping::bounds(&out.shape).mid();
             out.cell_origin += mid;
+            out.fracture.remap(mid);
+            let heat=smooth(500.,1100.,a.matter.temperature);
+            for b in &mut out.fracture.bonds {b.strain*=1.-heat;}
+            out.fracture.bonds.push(crate::fracture::Bond{point:self.contact-mid,normal:unit(self.normal),
+                strain:saturate(strain*(1.-heat)),area:PI*sq(self.radius).max(1e-8),work:0.});
             let scale = ((volume / shaping::volume_estimate(&out.shape)) as f32).cbrt();
             if !(0.65..=1.4).contains(&scale) { return fail("Try a lighter blow"); }
             for v in &mut out.shape.v { v.set_pos((v.pos() - mid) * scale); }

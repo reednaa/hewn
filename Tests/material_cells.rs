@@ -58,7 +58,7 @@ fn section(kind: Kind) {
     // long faces where internal samples outnumber the original corners.
     let mut volume = 0.;
     for half in [&cut.left, &cut.right] {
-        let region = mineral::source(half, half.v.len(), 0, a.seed as i32, false, Some(&a)).unwrap();
+        let region = mineral::source(half, half.v.len(), 0, a.seed as i32, Some(&a)).unwrap();
         assert!(region.original.v.len() == half.v.len());
         volume += region.original_milligrams as f64 / (1.0e6 * region.density as f64);
     }
@@ -92,6 +92,11 @@ fn wear() {
         let a = block(kind, 317);
         let f = MineralFracture::cut(&a, &Frame::default(), Y * 0.025, Y, -Y, 0.9, StoneDriver::Pick).unwrap();
         assert!(!f.chips.is_empty() && valid_artifact(&f.remnant));
+        let rock = mineral::source(&a.shape, a.shape.v.len(), 0, a.seed as i32, Some(&a)).unwrap();
+        for c in &f.chips {
+            let expected: Vec<_> = c.atoms.iter().map(|&id| rock.grid.center(id)).collect();
+            assert_eq!(c.source_sites, expected);
+        }
         for i in 0..4 {
             let mut amount = f.remnant.matter.fields()[i];
             for c in &f.chips {

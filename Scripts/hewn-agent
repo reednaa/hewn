@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Drive one private Hewn guest from the local account."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import struct
+import sys
+import time
+
+ACTIONS = """Use act with a JSON object or array. Operations run in order. A failure stops the batch.
+Coordinates are metres, angles are radians and durations are 120 Hz ticks (1 to 1200).
+  {"op":"move","forward":1,"right":0,"run":false,"crouch":false,"ticks":60}
+  {"op":"walk","to":[0,0,0],"ticks":240}
+  {"op":"look","yaw":0,"pitch":-0.2}
+  {"op":"aim","at":[0,0,0]}
+  {"op":"gather","id":"visible resource id"}
+  {"op":"equip","id":"pack id"}    Use null to free hands.
+  {"op":"place","id":"pack id"}    throw uses the same fields.
+  {"op":"use","ticks":60}
+  {"op":"key","code":14,"down":true,"shift":false}
+  {"op":"pointer","kind":"move","x":640,"y":360,"dx":0,"dy":0,"twice":false,"shift":false}
+  {"op":"scroll","x":640,"y":360,"delta":1,"shift":false}
+  {"op":"bench","at":[0,0,0],"angles":[0,0,0],"grip":[0,0,0],"effort":1,"goal":0,"side":0,"strands":2}
+  {"op":"size","tool":false,"length":0.25,"diameter":0.03,"tolerance":0.01}
+  {"op":"apply","repeat":false}
+  {"op":"design","name":"Design","collection":"","description":"","revise":false}
+  {"op":"search","text":"axe"}    rename, write and chat also take text.
+  {"op":"craft","kind":"bandage"}    Or splint.
+  {"op":"treat","kind":"pressure","patient":"self","part":5}
+  {"op":"point"}    respawn and cancel also take no arguments.
+Treatment kinds include pressure, bandage, splint and remove. Use visible part and patient IDs.
+Pointer kinds are down, up, right_down, right_up, move and drag. Send both edges.
+The HUD origin is top left. To map screenshot pixels, subtract half the viewport
+width and height, divide by the third viewport value, then add (640,360).
+Mac physical key codes include E 14, I 34, J 38, K 40, B 11, P 35, R 15, Q 12,
+G 5, F 3, X 7, N 45, Tab 48, Escape 53, Return 36, Space 49 and arrows 123–126.
+Release keys with down=false. Use wait between actions that take time.
+"""
+ROOT = Path.home() / ".hewn"
+
+
+def request(args, method, **fields):
+    keys = ROOT / ("agent-" + args.identity + ".key")
+    if not keys.exists():
+        if method != "join":
+            raise ValueError("Join a world first")
+        with os.fdopen(os.open(keys, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(secrets.token_urlsafe(32))
+    data = json.dumps(dict(method=method, key=keys.read_text(), **fields), allow_nan=False).encode()
+    if len(data) > 32768:
+        raise ValueError("Request exceeds 32 KiB")
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(15)
+        sock.connect(str(args.path))
+        sock.sendall(struct.pack(">I", len(data)) + data)
+        with sock.makefile("rb") as reader:
+            def read(n):
+                if not 0 <= n <= 128 << 20:
+                    raise ValueError("Invalid response length")
+                result = reader.read(n)
+                if len(result) != n:
+                    raise ValueError("Incomplete reply")
+                return result
+
+            response = json.loads(read(struct.unpack(">I", read(4))[0]))
+            if "error" in response:
+                raise ValueError(response["error"])
+            if method == "snapshot":
+                image = read(response["png_bytes"])
+                if not image.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise ValueError("No guest view available")
+                with open(args.output, "xb") as out:
+                    out.write(image)
+                response["image"] = args.output
+            return response
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pid", type=int)
+    parser.add_argument("--identity", default="codex")
+    commands = parser.add_subparsers(dest="method", required=True)
+    for method in ("observe", "actions", "cancel", "leave"):
+        commands.add_parser(method)
+    commands.add_parser("wait").add_argument("--seconds", type=float, default=12)
+    commands.add_parser("join").add_argument("--name", default="Codex")
+    commands.add_parser("snapshot").add_argument("output")
+    act = commands.add_parser("act")
+    act.add_argument("command")
+    act.add_argument("--tick", type=int)
+    args = parser.parse_args()
+    if args.method == "actions":
+        print(ACTIONS)
+        return
+    if not re.fullmatch("[a-zA-Z0-9_-]{1,40}", args.identity):
+        parser.error("Invalid identity")
+    candidates = []
+    for path in ROOT.glob("agent-*.sock"):
+        if not path.is_socket() or path.stat().st_uid != os.getuid():
+            continue
+        pid = int(path.stem.split("-")[1])
+        if args.pid is None or pid == args.pid:
+            try:
+                os.kill(pid, 0)
+                candidates.append(path)
+            except ProcessLookupError:
+                pass
+    if len(candidates) != 1:
+        parser.error("Select a game with --pid" if candidates else "Enable Multiplayer → Allow Local Agents in a survival world")
+    args.path = candidates[0]
+    fields = {}
+    if args.method == "join":
+        fields["name"] = args.name
+    if args.method == "act":
+        cmd = json.loads(args.command)
+        fields.update(commands=cmd if isinstance(cmd, list) else [cmd], tick=args.tick)
+    if args.method == "wait":
+        end = time.monotonic() + max(0, min(args.seconds, 60))
+        while True:
+            result = request(args, "observe")
+            if not result["ticks_left"] and not result["body"]["treatment"]:
+                break
+            if time.monotonic() >= end:
+                result["timeout"] = True
+                break
+            time.sleep(0.15)
+    else:
+        result = request(args, args.method, **fields)
+    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, struct.error) as error:
+        sys.exit(f"hewn-agent: {error}")

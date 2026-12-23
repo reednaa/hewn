@@ -12,7 +12,8 @@ pub mod wood {
     /// Cells are implicit in an undisturbed taper. Resolve a limb to the same
     /// fixed grain coordinates on first contact. An outer cell only contains
     /// the actual part of the cell inside the original polygonal bark.
-    pub fn lattice(m: &Mesh, limb: i32) -> WoodGrid {
+    pub fn lattice(m: &Mesh, limb: i32) -> WoodGrid { try_lattice(m, limb, || true).unwrap() }
+    pub(crate) fn try_lattice(m: &Mesh, limb: i32, more: impl FnMut() -> bool) -> Option<WoodGrid> {
         let l = &m.limbs[limb as usize];
         let mut grid = WoodGrid { uid: l.uid, grain: hash32(l.uid ^ m.tree_id as u32 ^ hash32((m.tree_id >> 32) as u32)) | 1, ..Default::default() };
         let length = distance(l.a, l.b);
@@ -26,8 +27,8 @@ pub mod wood {
         grid.nz = grid.nx;
         grid.ny = ((length / grid.pitch).ceil() as i32).max(1);
         grid.origin = l.a - (grid.x + grid.z) * ((rings as f32 + 0.5) * grid.pitch);
-        grid.initialize(length, l.r0, l.r1, l.sides as i32);
-        grid
+        grid.initialize_with(length, l.r0, l.r1, l.sides as i32, more)?;
+        Some(grid)
     }
     /// Index of the limb's grid in `m.grids`, created on first use.
     fn active(m: &mut Mesh, limb: i32) -> usize {
@@ -142,7 +143,7 @@ pub mod wood {
     /// sampled surface, spends kinetic energy breaking bonds in order of
     /// penetration and stops at the first section the edge cannot displace.
     /// A thin glancing impact can spend its energy without releasing an atom.
-    fn penetrate(m: &Mesh, limb: i32, grid: &WoodGrid, hit: &WoodImpact, result: &mut Result) -> Vec<i32> {
+    fn penetrate(m: &Mesh, limb: i32, grid: &WoodGrid, hit: &WoodImpact, result: &mut Result, mut visit: impl FnMut(Option<i32>) -> bool) -> Vec<i32> {
         let branch = &m.limbs[limb as usize];
         let axis = grid.y;
         let direction = unit(hit.motion);
@@ -176,6 +177,7 @@ pub mod wood {
         // column. The bevel then bounds the rows the edge can reach in it.
         let mut wave: Vec<u64> = Vec::with_capacity((0.35 * reach * reach * reach / unit_volume) as usize);
         for k in 0..grid.nz {
+            if !visit(None) { return vec![]; }
             let base = grid.center(grid.cell(0, 0, k)) - hit.point;
             for i in 0..grid.nx {
                 let col = k * grid.nx + i;
@@ -224,6 +226,7 @@ pub mod wood {
                 let energy = quality.at(id) * sq((volume / unit_volume).cbrt()) * sq(pitch)
                     * (0.5 * 55.33 * (links(0) + links(2) + links(3)) + 0.5 * FIBRE * links(1) + 61.);
                 if energy > budget || lost + volume > intact_volume * 0.986 { break 'spend; }
+                if !visit(Some(id)) { break 'spend; }
                 cells.push(id);
                 budget -= energy;
                 lost += volume;
@@ -240,7 +243,7 @@ pub mod wood {
     /// Only connected atoms reached from the impacted surface can be crushed.
     /// Compressive work grows with volume. Splitting carries the cost of the
     /// bonds at the sides, with grain resisting cross-cutting more strongly.
-    fn crush(m: &Mesh, limb: i32, grid: &WoodGrid, hit: &WoodImpact, result: &mut Result) -> Vec<i32> {
+    fn crush(m: &Mesh, limb: i32, grid: &WoodGrid, hit: &WoodImpact, result: &mut Result, mut visit: impl FnMut(Option<i32>) -> bool) -> Vec<i32> {
         const YIELD: f32 = 1.03e5;
         const SPLIT: f32 = 319.;
         let l = &m.limbs[limb as usize];
@@ -291,6 +294,7 @@ pub mod wood {
             if volume + v > bound || result.energy + work > budget { break; }
             volume += v;
             result.energy += work;
+            if !visit(Some(id)) { break; }
             cells.push(id);
             result.take(grid, id);
             for axis in 0..4 {
@@ -300,6 +304,14 @@ pub mod wood {
             }
         }
         cells
+    }
+
+    /// The preview observes the same energy-ordered cut, before any fibre
+    /// edits, secondary collapse, chip meshing or motion. None bounds row work.
+    pub(crate) fn cut_cells(m: &Mesh, limb: i32, grid: &WoodGrid, hit: &WoodImpact, result: &mut Result,
+        visit: impl FnMut(Option<i32>) -> bool) -> Vec<i32> {
+        if hit.stone { crush(m, limb, grid, hit, result, visit) }
+        else { penetrate(m, limb, grid, hit, result, visit) }
     }
 
     /// Mass and mass moment beyond a cross section.
@@ -737,10 +749,16 @@ pub mod wood {
         // Contact work spent crushing the notch cannot be spent again to
         // break every remaining longitudinal bond in the same section. A
         // detached limb also carries elastic strain, resolved independently.
-        let before = if hit.stone { (hit.energy - result.energy).max(0.) } else { f32::INFINITY };
+        // A prescribed impulse may arrive without an explicit work value.
+        // Once a standing crown begins to tip its weight can also open
+        // the hinge, by at most one section radius before separation.
+        let kinetic = if hit.energy > 0. { hit.energy } else { 0.5 * hit.momentum * length(hit.motion) };
+        let available = (kinetic - result.energy).max(0.);
+        let gravity_work = if rooted { arms.beyond(weakest.p).kg * length(gravity) * weakest.radius } else { 0. };
+        let before = available + gravity_work;
         let mut remaining = before;
         let free = tear(m, limb, grid, result, weakest, FIBRE, &mut remaining, false, |s, f, _, _| s.demand(f));
-        if hit.stone { result.energy += before - remaining; }
+        result.energy += available.min(before - remaining);
         free
     }
 
@@ -805,17 +823,26 @@ pub mod wood {
                 return;
             }
             let i = active(m, limb);
-            let strike = if hit.stone { crush } else { penetrate };
-            self.removed = strike(m, limb, &m.grids[i], hit, &mut self.result);
-            if self.removed.is_empty() { return; }
+            self.removed = cut_cells(m, limb, &m.grids[i], hit, &mut self.result, |_| true);
             let grid = &mut m.grids[i];
+            if self.removed.is_empty() {
+                // A broad blow at an old notch still bends surviving fibres.
+                let y=(grid.local(hit.point).y/grid.pitch).round() as i32;
+                if hit.momentum<=0. || !((y-4).max(0)..=(y+4).min(grid.ny-1)).any(|j|
+                    grid.state.rows[j as usize].is_some() || grid.bonds.rows[j as usize].is_some()){return}
+                self.result.low=(y-4).max(0);
+                self.result.high=(y+4).min(grid.ny-1);
+                self.old_bonds=grid.bonds.clone();
+                self.old_state=grid.state.clone();
+                return
+            }
             self.old_bonds = grid.bonds.clone();
             self.old_state = grid.state.clone();
             for &id in &self.removed { grid.erase(id, true); }
             kerf::release_unsupported(grid, &mut self.removed);
         }
         pub fn resolve(&mut self, m: &mut Mesh, hit: &WoodImpact, gravity: V3, rooted: bool) {
-            if self.removed.is_empty() { return; }
+            if self.removed.is_empty() && self.old_bonds.base.is_none() { return; }
             let limb = self.result.limb;
             self.result.separated = solve(m, limb, &mut self.result, gravity, hit, rooted);
             if self.result.failed != 0 { kerf::release_unsupported(activate(m, limb), &mut self.removed); }

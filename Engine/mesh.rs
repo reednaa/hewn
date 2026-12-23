@@ -4,7 +4,7 @@ pub use crate::wood_grid::*;
 /// Integer surface tag, combined with a wind weight by `wind`.
 pub type Material = u32;
 macro_rules! materials { ($($n:ident)*) => { materials!(@ 0u32; $($n)*); }; (@ $i:expr; $n:ident $($r:ident)*) => { pub const $n: Material = $i; materials!(@ $i + 1; $($r)*); }; (@ $i:expr;) => {}; }
-materials!(EARTH STONE TIMBER LEAF GRASS PETAL PLASTER METAL WATER SNOW LAMP HIGHLAND BLOOM FOLIAGE WHEEL FALLEN FALLS STEEL HANDLE LOOSE CONTACT_LINE DAMAGE_LINE);
+materials!(EARTH STONE TIMBER LEAF GRASS PETAL PLASTER METAL WATER SNOW LAMP HIGHLAND BLOOM FOLIAGE WHEEL FALLEN FALLS STEEL HANDLE LOOSE CONTACT_LINE DAMAGE_LINE RELEASE_PATCH);
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 #[repr(C)]

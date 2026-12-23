@@ -1,6 +1,7 @@
 pub use crate::edge_wear::*;
 use crate::actions::Actions;
 use crate::world::World;
+use crate::impact_preview::Preview;
 
 const SIDES: usize = 48;
 /// The predictor sweeps an uncommitted stroke at the simulation's tick rate.
@@ -31,7 +32,7 @@ impl ImpactEstimate {
         match surface {
             Impact::Tree => zone.add(w.trees(), surface),
             Impact::Rock => zone.add(w.rocks(), surface),
-            Impact::House | Impact::Source | Impact::Basket => w.strike_faces(p - extent, p + extent, &mut |m, first, end, kind, id| {
+            Impact::House | Impact::Source | Impact::Basket | Impact::Fragment => w.strike_faces(p - extent, p + extent, &mut |m, first, end, kind, id| {
                 if kind == surface && (kind == Impact::House || id == source) { zone.add_range(m, first, end, kind, id); }
             }),
             _ => {}
@@ -107,10 +108,11 @@ impl ImpactEstimate {
         }
         estimate
     }
-    pub fn draw(&self, dst: &mut Mesh) {
+    pub fn draw(&self, dst: &mut Mesh) { self.draw_rings(dst, true); }
+    fn draw_rings(&self, dst: &mut Mesh, spread: bool) {
         if !self.contact.valid() { return; }
-        for ring in 0..self.rings() {
-            let (r, line) = if ring == 0 { (0.0016, CONTACT_LINE) } else { (0.0011, DAMAGE_LINE) };
+        for ring in 0..if spread { self.rings() } else { 1 } {
+            let (r, line) = if ring == 0 { (if spread { 0.0016 } else { 0.001 }, CONTACT_LINE) } else { (0.0011, DAMAGE_LINE) };
             let ink = &self.ink[ring * SIDES..][..SIDES];
             // The spread is dashed.
             for i in (0..SIDES).filter(|i| ring == 0 || i % 4 < 2) {
@@ -124,10 +126,20 @@ impl ImpactEstimate {
 
 /// What the drawn estimate was made from.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct AimKey { revisions: [i32; 9], grip: V3, tool: u64, p: V3, yaw: f32, pitch: f32 }
-#[derive(Clone, Debug, Default)]
-pub struct AimCache { key: Option<AimKey>, phase: f32, pub estimate: ImpactEstimate }
+struct AimKey { revisions: [i32; 11], strength: f32, shovel: bool, grip: V3, tool: u64, p: V3, yaw: f32, pitch: f32 }
+#[derive(Debug, Default)]
+pub struct AimCache { pub marks: Mesh, preview: Preview, key: Option<AimKey>, phase: f32, pub estimate: ImpactEstimate }
 impl AimCache {
+    /// Whether the marker is still waiting for another batch of surface marks.
+    pub fn metrics(&self) -> serde_json::Value {
+        let (cells, slices, us) = self.preview.metrics;
+        serde_json::json!({"cells":cells,"slices":slices,"worker_us":us,"cancelled":self.preview.cancelled})
+    }
+    pub(crate) fn forecast(&self) -> Option<crate::impact_preview::Forecast> {
+        self.preview.forecast
+    }
+    pub fn refining(&self) -> bool { self.preview.pending() }
+
     /// A visible estimate already sampled the same 120 Hz sweep. The
     /// solver never trusts that prediction at contact. A turn, different
     /// grip or intervening object still uses the real sweep and cold path.
@@ -142,23 +154,51 @@ impl AimCache {
             hit.energy *= sq(w.body.grip(1));
             hit.momentum *= w.body.grip(1);
         }
-        hit.energy *= w.actions.edge.cutting;
+        w.actions.edge.load_wood(&mut hit);
         w.forest.prepare(&hit);
     }
-    pub fn draw(w: &mut World, now: Eye) {
+    pub fn draw(w: &mut World, now: Eye, dt: f32) {
         let a = &w.actions;
-        if !a.estimates || w.housing.active || (!a.striking() && !w.tool.equipped) { return; }
+        let blocked = w.tool.equipped && (w.tool.busy() || w.tool.load.volume() != 0 || w.tool.tilt > 0.05);
+        if w.limbing.is_some() || !a.estimates || blocked || w.housing.active || (!a.striking() && !w.tool.equipped) {
+            w.aim.key = None;
+            w.aim.preview.clear();
+            w.aim.marks.v.clear();
+            if let Some(job) = &w.limbing {
+                w.aim.estimate = ImpactEstimate::default();
+                job.draw(&w.forest, now, &mut w.aim.marks);
+            }
+            return;
+        }
         let key = Some(AimKey {
             revisions: [w.bed.revision, w.forest.revision, w.housing.revision, w.storage.revision, w.survival.revision,
-                w.rock_revision, a.quarter, a.edge.loss, a.motion as i32],
-            grip: a.grip, tool: a.edge.tool, p: now.p, yaw: now.yaw, pitch: now.pitch });
+                w.rock_revision, a.quarter, a.edge.loss, a.motion as i32, w.stone_damage.crack_revision,w.forest.debris.solid_revision()],
+            strength: if w.body.active { w.body.grip(1) } else { 1. }, shovel: w.tool.equipped,
+            grip: a.grip, tool: if w.tool.equipped { w.tool.implement } else { a.edge.tool }, p: now.p, yaw: now.yaw, pitch: now.pitch });
         // During a stationary wind-up every remaining substep before
         // the first possible contact has the identical sweep ahead.
         let (phase, seen) = (a.swing, &w.aim);
         let same_sweep = phase == seen.phase || (seen.phase > 0. && seen.phase <= phase && phase <= seen.estimate.valid_through && !a.hit);
-        if key != seen.key || !same_sweep || w.tool.equipped || w.forest.wood.iter().any(|part| !part.resting) {
-            w.aim = AimCache { key, phase, estimate: ImpactEstimate::predict(w, now, true) };
+        let refresh = key != seen.key || !same_sweep || w.forest.wood.iter().any(|part| !part.resting);
+        if refresh {
+            let estimate = ImpactEstimate::predict(w, now, true);
+            let (old, next) = (&seen.estimate.contact, &estimate.contact);
+            if key != seen.key || old.point != next.point || old.surface != next.surface || old.face != next.face
+                || old.source != next.source || old.body != next.body || old.tree != next.tree || old.energy != next.energy {
+                w.aim.preview.clear();
+            }
+            w.aim.estimate = estimate;
+            w.aim.key = key;
+            w.aim.phase = phase;
         }
-        w.aim.estimate.draw(&mut w.moving);
+        let mut preview = std::mem::take(&mut w.aim.preview);
+        preview.advance(w, &w.aim.estimate, dt);
+        if refresh || preview.changed() {
+            let seen = &mut w.aim;
+            seen.marks.v.clear();
+            let detailed = preview.draw(&mut seen.marks);
+            seen.estimate.draw_rings(&mut seen.marks, !detailed);
+        }
+        w.aim.preview = preview;
     }
 }

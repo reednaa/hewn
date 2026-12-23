@@ -80,13 +80,15 @@ impl Shovel {
         self.equipped = true;
         if self.busy() || self.load.volume() >= self.capacity || self.tilt > 0.05 { return false; }
         let Some(target) = bed.hit(eye.p, eye.forward(), 2.65) else { return false };
-        self.target = target;
-        self.direction = unit(cross(Y, eye.right()));
-        let cell = &bed.cells[bed.at(target.xz()) as usize];
-        self.resistance = saturate(cell.moisture * 0.32 + if cell.cover() == CLAY { 0.25 } else { 0. } + cell.bearing().pressure / 410000.);
+        self.aim(target, eye.right(), &bed.cells[bed.at(target.xz()) as usize]);
         self.progress = 0.;
         self.strokes += 1;
         true
+    }
+    pub(crate) fn aim(&mut self, target: V3, right: V3, cell: &Column) {
+        self.target = target;
+        self.direction = unit(cross(Y, right));
+        self.resistance = saturate(cell.moisture * 0.32 + if cell.cover() == CLAY { 0.25 } else { 0. } + cell.bearing().pressure / 410000.);
     }
     fn hold(&self, eye: Eye) -> Pose {
         let (f, u, r) = (eye.forward(), eye.top(), eye.right());
@@ -98,7 +100,7 @@ impl Shovel {
         let roll = self.tilt * 1.42;
         Pose { tip: heel + blade * self.length, heel, right: right * roll.cos() + cross(right, blade) * roll.sin() }
     }
-    fn cut(&self, f: f32) -> Pose {
+    pub(crate) fn cut(&self, f: f32) -> Pose {
         let bite = if self.primitive { min(0.155, self.length * 0.85) * (1. - 0.41 * self.resistance) } else { 0.155 - 0.064 * self.resistance };
         let tip = self.target + self.direction * ((f - 0.49) * 0.436) - Y * (bite * max(0., (PI * f).sin()).powf(0.8));
         let slope = unit(self.direction + Y * blend(-0.87, -0.54, f) - cross(self.direction, Y) * 0.27);
@@ -116,21 +118,23 @@ impl Shovel {
         p.tip += arc;
         p
     }
+    /// Depth of the blade below the column under its rounded lip.
+    pub(crate) fn bite(&self, site: V2, height: f32) -> Option<f32> {
+        let pose = self.pose;
+        let delta = site - pose.tip.xz();
+        let lateral = dot(delta, pose.right.xz()) / (self.width * 0.5);
+        let front = dot(delta, pose.ahead().xz()) + sq(lateral) * 0.048 * min(1., self.width / 0.35);
+        if lateral.abs() > 1. || !(-0.048..=0.012).contains(&front) { return None; }
+        let lip = pose.tip.y + sq(lateral) * if self.primitive { min(0.062, self.width * 0.14) } else { 0.062 };
+        let depth = height - lip;
+        (depth >= 0.0002).then_some(depth)
+    }
     /// Intersect the leading edge of the blade with the present surface.
     /// A rounded cross section leaves a deeper cut along the centreline.
     fn excavate(&mut self, bed: &mut Bed) {
-        let pose = self.pose;
-        let (width, primitive) = (self.width, self.primitive);
-        let ahead = pose.ahead().xz();
-        bed.nearby_mut(pose.tip.xz(), width * 0.6 + if primitive { 0.055 } else { 0. }, |bed, id| {
+        bed.nearby_mut(self.pose.tip.xz(), self.width * 0.6 + if self.primitive { 0.055 } else { 0. }, |bed, id| {
             let c = &mut bed.cells[id as usize];
-            let delta = c.site - pose.tip.xz();
-            let lateral = dot(delta, pose.right.xz()) / (width * 0.5);
-            let front = dot(delta, ahead) + sq(lateral) * 0.048 * min(1., width / 0.35);
-            if lateral.abs() > 1. || !(-0.048..=0.012).contains(&front) { return; }
-            let lip = pose.tip.y + sq(lateral) * if primitive { min(0.062, width * 0.14) } else { 0.062 };
-            let depth = c.elevation() - lip;
-            if depth < 0.0002 { return; }
+            let Some(depth) = self.bite(c.site, c.elevation()) else { return };
             let amount = c.units(depth).min(self.capacity - self.load.volume());
             if amount < 1 { return; }
             self.load += c.extract(amount);
@@ -181,7 +185,9 @@ impl Shovel {
             } else { bed.impact(p.p.xz(), p.radius, p.matter); }
         }
     }
-    pub fn advance(&mut self, bed: &mut Bed, eye: Eye, dt: f64) {
+    pub fn advance(&mut self, bed:&mut Bed, eye:Eye, dt:f64){self.advance_inner(bed,eye,dt,true)}
+    pub(crate) fn personal(&mut self, bed:&mut Bed, eye:Eye, dt:f64){self.advance_inner(bed,eye,dt,false)}
+    fn advance_inner(&mut self, bed:&mut Bed, eye:Eye, dt:f64, settle:bool){
         self.remainder += dt;
         while self.remainder >= Self::TICK as f64 - 1.0e-9 {
             self.remainder -= Self::TICK as f64;
@@ -195,10 +201,9 @@ impl Shovel {
             self.pose = self.locate(eye);
             if self.progress >= Self::REACH_TIME && self.progress <= Self::REACH_TIME + Self::SWEEP_TIME { self.excavate(bed); }
             if pouring { self.emit(Self::TICK, eye); } else { self.release = 0.; }
-            self.integrate(bed, Self::TICK);
-            bed.settle();
+            if settle { self.integrate(bed, Self::TICK); bed.settle(); }
         }
         self.pose = self.locate(eye);
-        bed.update_meshes();
+        if settle { bed.update_meshes(); }
     }
 }

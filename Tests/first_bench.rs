@@ -67,30 +67,6 @@ fn bundle(w: &mut World, id: u64, wood: usize, flax: usize, cord: usize) {
 }
 fn main() {
     let mut w = site();
-    // The old implicit nodes were regenerated as banded chert. A v17
-    // migration must preserve those dimensions even after another save.
-    let mut old = archive::Archive::writer();
-    old.version = 17;
-    let mut eye = w.spawn;
-    let mut time = 0.;
-    old.scene(&mut w, &mut eye, &mut time).unwrap();
-    let sum = archive::checksum(&old.out);
-    old.out.extend_from_slice(&sum.to_le_bytes());
-    assert!(archive::predates_logbook(&old.out));
-    let mut migrated = site();
-    archive::resume(&mut migrated, &mut eye, &mut time, &old.out).unwrap();
-    let uniform = |w: &World| {
-        let node = w.survival.nodes.iter().find(|n| n.item() == Item::Stone && n.tool == Item::Count).unwrap();
-        let a = &node.objects[0];
-        let expected = forage::grow(Item::Stone, a.id, 0, false, false);
-        assert_eq!(a.milligrams(), expected.milligrams());
-        assert_eq!(vertex_bytes(&a.shape.v), vertex_bytes(&expected.shape.v));
-    };
-    uniform(&migrated);
-    let migrated = roundtrip(migrated, eye);
-    uniform(&migrated);
-    drop(migrated);
-    drop(old);
     let e = w.spawn;
     let stones: Vec<_> =
         w.survival.nodes.iter().filter(|n| n.item() == Item::Stone && !valid_item(n.tool)).flat_map(|n| &n.objects).map(|a| a.length).collect();

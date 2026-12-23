@@ -2,7 +2,7 @@
 
 **Use the split raster maps during play.** They recover contact shadows under pebbles and small plants at almost the original walk cost. Tiled triangle tracing is useful for evaluating light leaks, comparing shadow bias and making stills. A full direct-light ray per visible surface fragment missed a 16.7 ms GPU budget at the 95th percentile on this walk.
 
-This trial preserves an independent snapshot of the native cove renderer and simulation from before the survival, art, antialiasing and visibility changes. The same 1,116,226 starting triangles, 41,171 grass stems, cameras, sun and shader treatment are used across variants. The playable engine can evolve without changing these baselines.
+The [source archive](probe.tar.gz) preserves an independent snapshot of the native cove renderer and simulation from before the survival, art, antialiasing and visibility changes. The same 1,116,226 starting triangles, 41,171 grass stems, cameras, sun and shader treatment are used across variants. The playable engine can evolve without changing these baselines.
 
 ## What changed on screen
 
@@ -48,9 +48,12 @@ On frames with a terrain edit the median GPU hierarchy cost dropped from 42.80 m
 
 ## Reproduce on macOS
 
-Use a local Metal session with a stable Rust toolchain. The probe is its own Cargo package with its own source, shaders and Makefile. It shares only the vector math in [`../../Engine/math.rs`](../../Engine/math.rs) with the main crate. `make` builds with Cargo and puts the binary at `build/probe`. From this directory run the following.
+Use a local Metal session with a stable Rust toolchain. The archive contains the probe, shaders, build scripts, Cargo.lock and matching vector math from commit `eb8874e20f3b5807251f3c4a1ed93344cd949a98`. Run these commands from the repository root to unpack the sources in a temporary directory.
 
 ```sh
+work=$(mktemp -d)
+tar -xzf Trials/RayTracing/probe.tar.gz -C "$work"
+cd "$work/Trials/RayTracing"
 make
 ./build/probe
 ./build/probe --scene 0 --sun-mode tiles --size 800x450 --shot survey --frames 6 --png build/survey
@@ -61,4 +64,4 @@ sh compare-frames.sh
 
 A bare probe prints device support. Python 3 uses only the standard library. Omitting `--full` runs one rotation at 800×450. Fresh measurements go under `build/full` or `build/quick`. The optional frame script uses FFmpeg to stack unscaled captures and check the masks under `build/frames`. It reuses existing captures in that directory. Pass `--inspect 4` to the probe for raw sun visibility.
 
-[Metal hierarchy construction](Engine/ray_sun.rs) · [Triangle gathering and intersection](Shaders/RaySun.metal) · [Shading](Shaders/World.metal) · [Command submission](Engine/renderer.rs)
+In the extracted probe, see `Engine/ray_sun.rs` for hierarchy construction, `Shaders/RaySun.metal` for triangle intersection, `Shaders/World.metal` for shading and `Engine/renderer.rs` for command submission.

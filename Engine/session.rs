@@ -27,7 +27,7 @@ pub struct Options {
     pub sun: V3,
     pub output: String, pub raw: String, pub shot: String, pub report: String, pub resume: String, pub save: String,
     pub save_root: PathBuf,
-    pub previous_save_root: PathBuf,
+    pub previous_recipe_root: PathBuf,
 }
 impl Default for Options {
     fn default() -> Options {
@@ -37,7 +37,7 @@ impl Default for Options {
             start: 0., end: 1., look: 3, inspect: 0, island: 1, aa: AA_ULTRA,
             looping: false, study: false, cull: true, hud: false, tools: false, generated: false, explicit_world: false, world_seed: 0,
             sun: V3::ZERO, output: String::new(), raw: String::new(), shot: "walk".into(), report: String::new(), resume: String::new(),
-            save: String::new(), save_root: "Saves".into(), previous_save_root: PathBuf::new(),
+            save: String::new(), save_root: "Saves".into(), previous_recipe_root: PathBuf::new(),
         }
     }
 }
@@ -50,16 +50,6 @@ impl Options {
         text.parse().map_err(|_| Error::new("This seed is too large"))
     }
     pub fn random_seed() -> u64 { RandomState::new().hash_one(std::time::SystemTime::now()) }
-    /// Prefer each new save independently. Writing one landscape must not
-    /// hide earlier saves in other landscapes or overwrite their originals.
-    pub fn for_reading(&self, current: &Path) -> PathBuf {
-        if current.exists() { return current.into(); }
-        let old = if current.extension().is_some_and(|e| e == "hewn") { "subw" } else { "subwrecipes" };
-        let previous = current.with_extension(old);
-        if !self.previous_save_root.as_os_str().is_empty() && !previous.exists()
-            && let Ok(tail) = previous.strip_prefix(&self.save_root) { return self.previous_save_root.join(tail); }
-        previous
-    }
     /// `args` excludes the name of the program.
     pub fn new(args: impl IntoIterator<Item = String>) -> Res<Options> {
         let mut o = Options::default();
@@ -172,7 +162,8 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn worlds(&self) -> PathBuf { self.options.save_root.join("Worlds") }
+    fn save_directory(&self) -> PathBuf { self.options.save_root.join(format!("v{}", archive::VERSION)) }
+    pub fn worlds(&self) -> PathBuf { self.save_directory().join("Worlds") }
     pub fn new_file(&self, seed: u64) -> PathBuf {
         let stem = format!("{}{seed}", if self.options.tools { "tools-" } else { "valley-" });
         (1..).map(|i| self.worlds().join(if i == 1 { format!("{stem}.hewn") } else { format!("{stem}-{i}.hewn") }))
@@ -223,7 +214,7 @@ impl Session {
             s.world.arm.inspecting = true;
             for _ in 0..44 { s.world.step(s.player, 1. / 120.); }
         }
-        let path = s.options.for_reading(&s.library_path());
+        let path = crate::migration::recipe_path(&s.options, &s.library_path());
         if path.exists() {
             let starters = (*s.library).clone();
             match files::read(&path).and_then(|b| files::merged(starters, &b)) {
@@ -309,16 +300,10 @@ impl Session {
         }
         if options.sun.y > 0. { next.sun = options.sun; }
         let mut player = if start != 0 { practice_start(&mut next, start)? } else { next.camera(0.) };
+        if destination==0 {next.party.start=Some(player);}
         let mut time = 0.;
         if let Some(data) = data {
             archive::resume(&mut next, &mut player, &mut time, data)?;
-            if destination == 0 && !options.tools && !options.study && options.native_window() && archive::predates_logbook(data) {
-                let book = crate::logbook::initial();
-                if !next.survival.inv.put(book.clone()) {
-                    let feet = up(player.p.xz(),next.floor(player.p.xz()));
-                    next.survival.drop(feet,book,V2::ZERO);
-                }
-            }
             let trial = PLAY_MODES[destination].powered_trial;
             if !options.tools && ((next.meadow.mower.equipped && !trial) || (next.tool.equipped
                 && (!next.tool.primitive || !next.survival.inv.has(next.actions.held, 1)))) { fail!("Open this save in the tools sandbox"); }
@@ -366,7 +351,7 @@ impl Session {
         if self.world.terrain.is_some() { return self.valley_file.clone(); }
         let o = &self.options;
         let prefix = if o.study { "study".into() } else if o.tools { "tools".into() } else { self.slots.prefix() };
-        o.save_root.join("v17").join(format!("{prefix}-{}.hewn", o.scene))
+        self.save_directory().join(format!("{prefix}-{}.hewn", o.scene))
     }
     pub fn change_world(&mut self, mode: usize, scene: i32) {
         if let Err(e) = self.select(mode, scene) { self.world.actions.flash(e.to_string()); }
@@ -425,15 +410,7 @@ impl Session {
         self.report(result, "Landscape restored");
     }
     fn reload(&mut self) -> Res {
-        let file = self.file();
-        let mut path = file.clone();
-        if self.world.terrain.is_none() {
-            path = self.options.for_reading(&file);
-            for version in ["v16", "v15", "v12"] {
-                if !path.exists() { path = self.options.for_reading(&self.options.save_root.join(version).join(file.file_name().unwrap())); }
-            }
-        }
-        let data = archive::load(&path)?;
+        let data = archive::load(&self.file())?;
         self.load(self.options.scene, Some(&data), 0, self.slots.mode)
     }
     /// The current drawable is authoritative, including during a live

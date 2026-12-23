@@ -202,7 +202,108 @@ fn industry() {
     assert!(w.industry.cart.spin.iter().all(|&s| s != 0.));
     checkpoint(w, eye);
 }
+fn live_estimates() {
+    use std::time::{Duration, Instant};
+    let mut world = landscape();
+    let mut f = FieldRun::new(&mut world);
+    f.first_tools().unwrap();
+    f.equip(Item::Axe).unwrap();
+    f.eye = f.quarry();
+    for target in [Impact::Rock, Impact::Tree, Impact::Soil] {
+        if target == Impact::Tree {
+            f.face_tree(false).unwrap();
+        }
+        if target == Impact::Soil {
+            f.equip(Item::Count).unwrap();
+            f.w.tool.equipped = true;
+            let z = 3.45;
+            let x = f.w.path(z);
+            f.eye = Eye::new(v3(x, f.w.height(x, z) + 1.58, z), 0., -1.02);
+        }
+        let eye = f.eye;
+        let w = &mut *f.w;
+        let before = archive::capture(w, eye, 1.).unwrap();
+        let draw = |w: &mut World, eye| {
+            AimCache::draw(w, eye, 1. / 60.);
+            w.aim.marks.v.iter().filter(|v| v.attrs == RELEASE_PATCH).count()
+        };
+        for _ in 0..6 {
+            assert_eq!(draw(w, eye), 0);
+        }
+        assert!(w.aim.marks.v.iter().any(|v| v.attrs == CONTACT_LINE));
+        assert!(w.aim.estimate.contact.surface == target);
+        assert_eq!(draw(w, eye), 0);
+        let mut largest = draw(w, eye);
+        let now = Instant::now();
+        let mut batches = 0;
+        while w.aim.refining() {
+            assert!(now.elapsed() < Duration::from_secs(5));
+            let n = draw(w, eye);
+            if n > largest {
+                largest = n;
+                batches += 1;
+            }
+            assert!(n <= 3 * 768 && n % 3 == 0);
+            assert!(w.aim.marks.v.iter().all(|v| treeparts::finite(v.pos())));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(largest > 0);
+        let hit = w.aim.estimate.contact.clone();
+        let samples: Vec<_> = w
+            .aim
+            .marks
+            .v
+            .chunks_exact(3)
+            .filter(|t| t[0].attrs == RELEASE_PATCH)
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|k| t[k].pos());
+                (a + b + c) / 3. - face(a, b, c) * 0.0007
+            })
+            .collect();
+        let timer = Instant::now();
+        for _ in 0..100 {
+            assert_eq!(draw(w, eye), largest);
+        }
+        let cached = timer.elapsed() / 100;
+        assert!(before == archive::capture(w, eye, 1.).unwrap());
+        assert_eq!(draw(w, Eye { pitch: 1.15, ..eye }), 0);
+        // Restart and cancel a live request. A late reply cannot repaint it.
+        for _ in 0..8 {
+            draw(w, eye);
+        }
+        w.actions.estimates = false;
+        assert_eq!(draw(w, eye), 0);
+        assert!(w.aim.marks.v.is_empty());
+        w.actions.estimates = true;
+        let matched = match target {
+            Impact::Rock => {
+                f.chop().unwrap();
+                let r = &mut f.w.stone_damage.rocks[0];
+                samples.iter().filter(|&&p| r.removed.binary_search(&r.grid.at(p)).is_ok()).count()
+            }
+            Impact::Tree => {
+                let tree = &w.forest.trees[hit.tree as usize].shape;
+                let uid = tree.limbs[wood::selected_limb(tree, hit.face) as usize].uid;
+                f.chop().unwrap();
+                let tree = &f.w.forest.trees[hit.tree as usize].shape;
+                let g = tree.grids.iter().find(|g| g.uid == uid).unwrap();
+                samples.iter().filter(|&&p| g.removed(g.at(p))).count()
+            }
+            Impact::Soil => {
+                assert!(w.tool.start(&w.bed, eye));
+                f.wait(0.74);
+                let b = &f.w.bed;
+                samples.iter().filter(|p| b.cells[b.at(p.xz()) as usize].offset() < 0.).count()
+            }
+            _ => unreachable!(),
+        };
+        println!("{target:?} preview, {batches} updates, cached draw {cached:?}, {matched}/{} surface samples removed.", samples.len());
+        assert!(matched * 10 >= samples.len() * 9);
+    }
+}
+
 fn main() {
+    live_estimates();
     packing();
     outline();
     industry();

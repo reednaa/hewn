@@ -60,13 +60,16 @@ impl ResourceGeometry {
     /// Coarse rejection on the updated bounds, then exact segment contact
     /// with the same triangles sent to the renderer.
     pub fn trace(&self, mesh: &Mesh, from: V3, to: V3) -> Option<V3> {
+        self.trace_face(mesh, from, to, None).map(|(_, _, p)| p)
+    }
+    pub(crate) fn trace_face(&self, mesh: &Mesh, from: V3, to: V3, extra: Option<usize>) -> Option<(i32, i32, V3)> {
         let (lo, hi, ray) = (vmin(from, to), vmax(from, to), to - from);
         let mut nearest = 1f32;
-        let mut found = false;
-        for &id in &self.solids {
+        let mut found = None;
+        for id in self.solids.iter().copied().chain(extra.filter(|&i| i < self.runs.len())) {
             let s = &self.runs[id];
             if lo.gt(s.hi).any() || hi.lt(s.lo).any() { continue; }
-            for t in mesh.v[s.first..self.end(mesh, id)].chunks_exact(3) {
+            for (i, t) in mesh.v[s.first..self.end(mesh, id)].chunks_exact(3).enumerate() {
                 let a = t[0].pos();
                 let (v, w) = (t[1].pos() - a, t[2].pos() - a);
                 let h = cross(ray, w);
@@ -79,9 +82,9 @@ impl ResourceGeometry {
                 let t = dot(ray, q) / det;
                 if t < 0. || u + t > 1. { continue; }
                 let d = dot(w, q) / det;
-                if d >= 0. && d <= nearest { nearest = d; found = true; }
+                if d >= 0. && d <= nearest { nearest = d; found = Some((id as i32, (s.first + i * 3) as i32)); }
             }
         }
-        found.then(|| from + nearest * ray)
+        found.map(|(id, face)| (id, face, from + nearest * ray))
     }
 }
