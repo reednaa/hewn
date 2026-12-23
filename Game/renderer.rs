@@ -261,6 +261,8 @@ pub struct Renderer {
     shadow_height: f32,
     supports: Option<Buffer>,
     anchors: Option<Buffer>,
+    /// Bounds of each cluster of `anchored` as generated, and its anchors.
+    footing: Vec<(Bounds, Vec<u32>)>,
     last_bed: i32,
     pub frame: Targets,
     previous: Uniforms,
@@ -441,7 +443,7 @@ impl Renderer {
             stems: None, retained: None, last_grass: -1, stem_count: 0,
             edits: (0..PATCH_COUNT).map(|_| Geometry::default()).collect(), horizon: Geometry::default(),
             far_patch: vec![Cluster::default(); PATCH_COUNT], detail: vec![false; PATCH_COUNT],
-            shadow_center: V2::ZERO, shadow_height: 1., supports: None, anchors: None, last_bed: -1,
+            shadow_center: V2::ZERO, shadow_height: 1., supports: None, anchors: None, footing: Vec::new(), last_bed: -1,
             frame: Targets::default(), previous: Uniforms::default(), sequence: 0,
             device,
         })
@@ -591,6 +593,17 @@ impl Renderer {
             let anchor = v.anchor();
             if anchor == 0 { 0 } else if flowers.stem(anchor) >= 0 { -1 } else { 1 }
         })?;
+        self.footing.clear();
+        if let Some(b) = &self.anchored.vertices {
+            // SAFETY: the stream was written above and is only read from here on.
+            let v = unsafe { b.slice::<Vertex>(self.anchored.count as usize) };
+            self.footing.extend(self.anchored.batches.groups.iter().map(|g| {
+                let mut anchors: Vec<u32> = v[g.start as usize..(g.start + g.count) as usize].iter().map(Vertex::anchor).filter(|&a| a != 0).collect();
+                anchors.sort_unstable();
+                anchors.dedup();
+                (g.bounds, anchors)
+            }));
+        }
         self.last_stone = w.stone_damage.revision;
         self.fixed_dirty = true;
         self.shadow_dirty = true;
@@ -728,6 +741,12 @@ impl Renderer {
         self.retained = upload.poses.clone();
         self.supports = upload.supports.clone();
         self.anchors = upload.anchors.clone().or_else(|| self.supports.clone());
+        // A rock follows the ground that carries it. Its bounds take the same
+        // shift as the vertices do, or a sunken rock would lose its shadow.
+        for (group, (rest, anchors)) in self.anchored.batches.groups.iter_mut().zip(&self.footing) {
+            let (lo, hi) = anchors.iter().map(|&a| w.anchor_support(a).x).fold((0f32, 0f32), |(lo, hi), y| (min(lo, y), max(hi, y)));
+            group.bounds = Bounds { lo: rest.lo + Y * lo, hi: rest.hi + Y * hi };
+        }
         if self.last_grass != w.meadow.revision || self.last_bed != w.bed.revision || self.last_structure != w.structure_revision {
             self.last_grass = w.meadow.revision;
             self.last_structure = w.structure_revision;
@@ -762,9 +781,7 @@ impl Renderer {
         self.draw_ground(e, view, flat);
         if flat { e.setRenderPipelineState(if ms { self.ps.ms_surface.as_ref().unwrap() } else { &self.ps.surface }); }
         e.vertex_buffer(self.anchors.as_ref(), 0, 2);
-        // Anchored objects move with excavations and can leave their
-        // original bounds. Keep the entire set for the editable sun map.
-        self.anchored.draw(e, if pass == Pass::Editable { None } else { view });
+        self.anchored.draw(e, view);
         e.vertex_buffer(self.supports.as_ref(), 0, 2);
         if pass == Pass::Opaque {
             self.litter.draw(e, None);
