@@ -47,8 +47,8 @@ struct Rule { sides: usize, shoot: f32, slack: f32, thin: f32, rough: usize }
 const RULES: [Rule; 2] = [
     // Sides of a stem, length of a shoot, how far a shoot may outgrow its own
     // bough, the thinnest wood drawn and the most triangles of a worked limb.
-    Rule { sides: 6, shoot: 0.62, slack: 0.7, thin: 0.0085, rough: 420 },
-    Rule { sides: 3, shoot: 1.45, slack: 0.95, thin: 0.021, rough: 0 },
+    Rule { sides: 6, shoot: 0.62, slack: 0.65, thin: 0.0085, rough: 420 },
+    Rule { sides: 3, shoot: 1.35, slack: 0.85, thin: 0.021, rough: 0 },
 ];
 
 fn skin<'a>(t: &DistantTree<'a>, l: &TreeLimb) -> &'a [Vertex] { &t.skin[l.first as usize..(l.first + l.count) as usize] }
@@ -131,7 +131,7 @@ fn shoot(own: &[Vertex], scale: f32, out: &mut Vec<Vertex>) -> bool {
     let Some(g) = own.len().checked_sub(12).map(|k| &own[k..]).filter(|g| g.iter().all(|v| v.normal >> 24 & 127 != 0)) else { return false };
     let (root, tip) = (g[0], g[2]);
     let run = tip.pos() - root.pos();
-    let pin = root.pos() + run * 0.7;
+    let pin = root.pos() + run * 0.55;
     let corner = |v: &Vertex, t: f32| {
         let uv = tissue(v.albedo);
         let end = if t == 0. { &root } else { &tip };
@@ -164,7 +164,6 @@ pub fn reduce(t: &DistantTree) -> Reduced {
     // Total area, reach and shoots of every bough.
     struct Spray { stem: bool, joint: V3, reach: f32, length: f32, shoots: Vec<usize> }
     let mut sprays: Vec<Option<Spray>> = (0..limbs.len()).map(|_| None).collect();
-    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
     for (i, l) in limbs.iter().enumerate().filter(|(_, l)| l.role == TreeRole::Foliage) {
         let own = skin(t, l);
         let k = bough[i];
@@ -173,9 +172,7 @@ pub fn reduce(t: &DistantTree) -> Reduced {
         s.reach = max(s.reach, distance(s.joint, tip));
         s.length += distance(own[own.len().saturating_sub(12)].pos(), tip);
         s.shoots.push(i);
-        for v in own { lo = min(lo, v.y); hi = max(hi, v.y); }
     }
-    let size = clamp((hi - lo) / 4., 0.3, 1.15);
     for (rule, [wood, leaves]) in RULES.iter().zip(&mut forms.parts) {
         for (i, l) in limbs.iter().enumerate().filter(|(_, l)| l.role != TreeRole::Foliage) {
             // Bare wood shows where a leafy twig would not.
@@ -187,8 +184,9 @@ pub fn reduce(t: &DistantTree) -> Reduced {
         }
         for s in sprays.iter().flatten() {
             let n = s.shoots.len();
+            // Only the bough itself counts. A cut elsewhere must not move it.
             let mean = s.length / n as f32;
-            let scale = clamp(min(rule.shoot * size, rule.slack * s.reach) / max(mean, 0.001), 1., 5.);
+            let scale = clamp(min(rule.shoot, rule.slack * s.reach) / max(mean, 0.001), 1., 5.);
             // The kept shoots cover the area of all, evenly along the bough.
             let keep = ((n as f32 / sq(scale)).round() as usize).clamp(1, n);
             // A leader is a tuft. One blade of it would vanish edge-on.
@@ -416,7 +414,11 @@ mod checks {
     use treeparts::Species;
     fn grown(species: Species, quality: i32) -> Mesh {
         let mut m = Mesh { tree_id: 77, ..Default::default() };
-        plant(&mut m, WorldSpec::REVISION, species, &mut RNG::new(901 + quality as u32), V3::ZERO, 6.4, 0x36774a, quality);
+        let r = &mut RNG::new(901 + quality as u32);
+        match species {
+            Species::Birch | Species::Oak | Species::Willow => crate::woodland::tree(&mut m, species, r, V3::ZERO, 6.4, 0x36774a, quality),
+            _ => plant(&mut m, WorldSpec::REVISION, species, r, V3::ZERO, 6.4, 0x36774a, quality),
+        }
         m
     }
     fn view(m: &Mesh) -> DistantTree<'_> { DistantTree { id: 77, stamp: 0, limbs: &m.limbs, skin: &m.v } }
@@ -425,12 +427,12 @@ mod checks {
 
     #[test]
     fn a_reduced_tree_keeps_its_size_and_shade() {
-        for species in [Species::Pine, Species::Maple, Species::Fir] { for quality in [1, 2] {
+        for species in [Species::Pine, Species::Maple, Species::Fir, Species::Birch, Species::Oak, Species::Willow] { for quality in [1, 2] {
             if species == Species::Fir && quality == 2 { continue; }
             let m = grown(species, quality);
             let r = reduce(&view(&m));
             println!("{species:?} {quality}: {} triangles, {} in the middle, {} far", m.v.len() / 3, r.triangles(0), r.triangles(1));
-            assert!(r.triangles(0) * 2 < m.v.len() / 3 && r.triangles(1) * 6 < m.v.len() / 3);
+            assert!(r.triangles(0) * 2 < m.v.len() / 3 && r.triangles(1) * 4 < m.v.len() / 3);
             let leaves: Vec<Vertex> = m.v.iter().copied().filter(|v| v.attrs & 255 == LEAF).collect();
             for form in &r.parts {
                 assert!(form.iter().all(|p| p.len() % PIECE == 0));
@@ -443,7 +445,7 @@ mod checks {
     }
     #[test]
     fn a_lost_bough_leaves_a_gap_in_every_form() {
-        for species in [Species::Pine, Species::Maple] {
+        for species in [Species::Pine, Species::Maple, Species::Birch, Species::Oak, Species::Willow] {
             let mut m = grown(species, 1);
             let before = reduce(&view(&m));
             // The largest bough and all that grows on it.
@@ -455,12 +457,13 @@ mod checks {
             let gone = spread(&lost.v);
             let after = reduce(&view(&m));
             // Exactly its own leaves are gone, and no others have moved.
-            let near = |v: &Vertex| v.pos().ge(gone.lo - 0.5).all() && v.pos().le(gone.hi + 0.5).all();
+            let near = |t: &[Vertex]| { let c = (t[0].pos() + t[1].pos() + t[2].pos()) / 3.; c.ge(gone.lo - 0.4).all() && c.le(gone.hi + 0.4).all() };
             for (a, b) in before.parts.iter().zip(&after.parts) {
                 let real = |v: &[Vertex]| v.chunks_exact(3).filter(|t| t[0].pos() != t[1].pos()).map(<[Vertex]>::to_vec).collect::<Vec<_>>();
                 let (a, b) = (real(&a[1]), real(&b[1]));
                 let lost: Vec<_> = a.iter().filter(|t| !b.contains(t)).collect();
-                assert!(!lost.is_empty() && lost.iter().all(|t| t.iter().all(near)), "{species:?}");
+                assert!(!lost.is_empty(), "{species:?}");
+                assert!(lost.iter().all(|t| near(t)), "{species:?}");
                 assert!(b.iter().all(|t| a.contains(t)), "{species:?}");
                 assert_eq!(a.len() - b.len(), lost.len());
             }

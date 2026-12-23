@@ -1,21 +1,42 @@
-//! How many trees fit in a frame? Plants an even, artificial wood around the
-//! start of a generated valley and measures it. Normal generation never sees
-//! these trees. See Trees.md.
+//! How many trees fit in a frame? Plants an artificial wood in a generated
+//! valley and measures it, with reduced trees and with every tree in full.
+//! Normal generation never sees these trees.
+//!
+//! `dense_grove TREES_PER_HECTARE [VIEWS] [ROUNDS] [WIDTH] [--species NAME]
+//! [--woods] [--back METRES] [--png DIR]`. `--woods` plants what `Ecology`
+//! places on the whole map instead, and stands where that is densest.
 use hewn::error::Res;
+use hewn::ecology::Ecology;
 use hewn::growth::plant;
 use hewn::metal::{MTLCommandBuffer, finish};
 use hewn::pass_profile;
 use hewn::renderer::*;
+use hewn::valley::WorldGenerator;
+use hewn::woodland;
 use objc2::rc::autoreleasepool;
 use std::collections::BTreeMap;
+use treeparts::Species;
 
 /// Radius of the planted wood. Beyond it the valley keeps its own trees.
 const REACH: f32 = 60.;
 
+fn grow(w: &World, p: V2, key: u32, species: Species, height: f32, r: &mut RNG) -> Tree {
+    let base = up(p, w.ground(p.x, p.y) - 0.034);
+    let mut t = Tree { base, height, radius: height * 0.036, ..Default::default() };
+    treeparts::record(&mut t.shape, specimen_id(0x67f0_11d3, key));
+    match species {
+        Species::Fir => plant(&mut t.shape, w.base.revision, species, r, base, height, 0x31594f, 1),
+        Species::Maple => plant(&mut t.shape, w.base.revision, species, r, base, height, 0x7d9a45, 1),
+        Species::Pine => plant(&mut t.shape, w.base.revision, species, r, base, height, 0x466f47, 1),
+        Species::Hazel | Species::Juniper => woodland::bush(&mut t.shape, species, r, base, height, 0x6b8f3e),
+        _ => woodland::tree(&mut t.shape, species, r, base, height, match species { Species::Birch => 0x7da24a, Species::Oak => 0x54783a, _ => 0x8fa564 }, 1),
+    }
+    t
+}
 /// Replace the trees near the start by `density` trees per hectare.
-fn grove(w: &mut World, density: i32) -> usize {
-    if density <= 0 { return w.forest.trees.len(); }
-    let (centre, revision) = (w.spawn.p.xz(), w.base.revision);
+fn grove(w: &mut World, density: i32, only: Option<Species>) {
+    if density <= 0 { return; }
+    let centre = w.spawn.p.xz();
     w.forest.trees.retain(|t| distance(t.base.xz(), centre) > REACH);
     let pitch = 100. / (density as f32).sqrt();
     let n = (REACH / pitch).ceil() as i32;
@@ -26,20 +47,46 @@ fn grove(w: &mut World, density: i32) -> usize {
         // Keep a small glade, so the view is not one trunk.
         if !(2.2..REACH).contains(&distance(p, centre)) || w.water.height(p) > w.ground(p.x, p.y) { continue; }
         let height = r.range(3.1, 8.6);
-        let base = up(p, w.ground(p.x, p.y) - 0.034);
-        let mut t = Tree { base, height, radius: height * 0.036, ..Default::default() };
-        treeparts::record(&mut t.shape, specimen_id(0x67f0_11d3, key));
-        // Patches of one species, as the next forests will have.
-        let (species, tint) = match (p.x * 0.031).sin() + (p.y * 0.043).cos() + r.range(-0.3, 0.3) {
-            v if v > 0.55 => (treeparts::Species::Fir, 0x31594f),
-            v if v < -0.55 => (treeparts::Species::Maple, 0x7d9a45),
-            _ => (treeparts::Species::Pine, 0x466f47),
-        };
-        plant(&mut t.shape, revision, species, &mut r, base, height, tint, 1);
+        // Patches of one species, as a wood has.
+        let species = only.unwrap_or(match (p.x * 0.031).sin() + (p.y * 0.043).cos() + r.range(-0.3, 0.3) {
+            v if v > 0.55 => Species::Fir,
+            v if v < -0.55 => Species::Maple,
+            _ => Species::Pine,
+        });
+        let t = grow(w, p, key, species, height, &mut r);
         w.forest.trees.push(t);
     } }
     w.forest.rebuild(true);
-    w.forest.trees.len()
+}
+/// Plant every tree `Ecology` places and move the start to the densest wood.
+fn woods(w: &mut World, seed: u64) {
+    let mut g = WorldGenerator::new(seed);
+    g.generate();
+    let stems = Ecology::new(&g).trees();
+    let near = |p: V2, r: f32| stems.iter().filter(|t| distance(t.p, p) < r).count();
+    let centre = stems.iter().map(|t| t.p).max_by_key(|&p| near(p, 30.)).expect("a tree");
+    let mut kinds = BTreeMap::new();
+    for t in stems.iter().filter(|t| distance(t.p, centre) < 30.) { *kinds.entry(format!("{:?}", t.species)).or_insert(0) += 1; }
+    eprintln!("densest wood: {:.0} trees per hectare within 30 m, {:.0} within 15 m, {kinds:?}",
+        near(centre, 30.) as f32 / (PI * 0.09), near(centre, 15.) as f32 / (PI * 0.0225));
+    w.forest.trees = stems.iter().map(|t| grow(w, t.p, t.key as u32, t.species, t.height, &mut RNG::new(t.seed))).collect();
+    w.forest.rebuild(true);
+    // Stand between the trunks nearest to the centre.
+    let gap = |p: V2| stems.iter().map(|t| distance(t.p, p)).fold(f32::INFINITY, f32::min);
+    let p = (0..400).map(|k| centre + v2((k % 20) as f32 - 9.5, (k / 20) as f32 - 9.5) * 0.4).max_by(|a, b| gap(*a).total_cmp(&gap(*b))).unwrap();
+    w.spawn.p = up(p, w.floor(p) + 1.58);
+}
+/// Triangles of one tree in each form, by species.
+fn price(w: &World) {
+    let mut all: BTreeMap<String, (usize, [usize; 4])> = BTreeMap::new();
+    for (t, tree) in w.forest.distant().iter().zip(&w.forest.trees) {
+        let r = reduce(t);
+        let e = all.entry(format!("{:?}", treeparts::species(&tree.shape, &tree.shape.limbs[0]))).or_default();
+        e.0 += 1;
+        for (sum, n) in e.1.iter_mut().zip([t.skin.len() / 3, r.triangles(0), r.triangles(1), r.parts.iter().flatten().map(Vec::len).sum::<usize>() * size_of::<Vertex>()]) { *sum += n; }
+    }
+    println!("species,trees,full,middle,far,reduced_kb");
+    for (name, (n, s)) in all { println!("{name},{n},{},{},{},{}", s[0] / n, s[1] / n, s[2] / n, s[3] / n / 1024); }
 }
 fn argument(args: &[String], i: usize, default: i32) -> i32 { args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default) }
 fn percentile(v: &mut [f64], p: usize) -> f64 {
@@ -58,10 +105,16 @@ fn main() -> Res {
     let mut r = Renderer::new()?;
     r.configure(width, height, AA_MSAA, DisplaySettings::default())?;
     let mut w = Box::<World>::default();
-    w.generate(std::env::var("HEWN_TRIAL_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(7));
+    let seed = std::env::var("HEWN_TRIAL_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(7);
+    w.generate(seed);
     w.build(None)?;
     r.look = 3;
-    let trees = grove(&mut w, density);
+    if args.iter().any(|a| a == "--woods") { woods(&mut w, seed); } else {
+        let kinds = [Species::Pine, Species::Maple, Species::Fir, Species::Birch, Species::Oak, Species::Willow];
+        grove(&mut w, density, flag("--species").and_then(|n| kinds.into_iter().find(|k| format!("{k:?}") == *n)));
+    }
+    let trees = w.forest.trees.len();
+    price(&w);
     let start = w.spawn;
     let ui = Interface::default();
     w.step(start, 1. / 60.);
