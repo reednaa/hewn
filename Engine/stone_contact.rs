@@ -1,4 +1,5 @@
 pub use crate::mesh::*;
+use crate::contact::Swap;
 
 /// The surroundings a loose timber can touch. A test bench supplies just the
 /// ground. The world adds displaced stones and solid buildings.
@@ -40,7 +41,7 @@ const CUTS: i32 = 16;
 #[derive(Clone, Copy, Debug)]
 struct Cell { high: f32, first: u32, end: u32, sub: u32 }
 const EMPTY: Cell = Cell { high: f32::NEG_INFINITY, first: 0, end: 0, sub: 0 };
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Face { normal: V3, start: V2, u: V2, v: V2, lo: V2, hi: V2, y: f32, dy: f32, dz: f32, anchor: u32, high: f32 }
 /// A bark triangle commonly straddles one or two fine cell boundaries.
 /// The second table holds the ordered union of a 2x2 window at each
@@ -57,7 +58,18 @@ impl Default for StoneOverlap { fn default() -> StoneOverlap { StoneOverlap { po
 /// Support displacement is read at contact time, so excavation doesn't
 /// require rebuilding the index or baking the current bed into the mesh.
 #[derive(Clone, Default, Debug)]
-pub struct StoneContact { detail: Vec<Detail>, faces: Vec<Face>, slots: Vec<u32>, cells: Vec<Cell>, lift: f32 }
+pub struct StoneContact {
+    detail: Vec<Detail>, faces: Vec<Face>, slots: Vec<u32>, cells: Vec<Cell>, lift: f32,
+    /// The mesh triangle of every face, and the face of every mesh triangle.
+    source: Vec<u32>, place: Vec<u32>,
+    /// Faces, slots and fine tables that a patch has given up.
+    spare: Vec<u32>, idle: usize, unused: Vec<u32>,
+}
+const NONE: u32 = u32::MAX;
+/// The cells that a triangle lies over.
+#[derive(Clone, Copy)]
+struct Span { x0: i32, x1: i32, z0: i32, z1: i32 }
+impl Span { fn cells(self) -> impl Iterator<Item = u32> { (self.z0..=self.z1).flat_map(move |j| (self.x0..=self.x1).map(move |i| (j * WIDTH + i) as u32)) } }
 
 #[inline(always)] fn cell(x: f32) -> i32 { ((x * SCALE).floor() as i32).wrapping_add(WIDTH / 2) }
 #[inline(always)] fn part(x: f32, i: i32) -> i32 { clamp(((x * SCALE - (i - WIDTH / 2) as f32) * CUTS as f32) as i32, 0, CUTS - 1) }
@@ -66,33 +78,147 @@ pub struct StoneContact { detail: Vec<Detail>, faces: Vec<Face>, slots: Vec<u32>
 
 impl StoneContact {
     pub fn max_lift(&mut self, amount: f32) { self.lift = max(0., amount); }
+    #[inline(always)] fn project(t: &[Vertex]) -> Option<(Face, Span)> {
+        let (a, b, c) = (&t[0], &t[1], &t[2]);
+        if a.attrs & 255 != STONE { return None; }
+        let x0 = max(0, cell(min3(a.x, b.x, c.x)));
+        let x1 = min(WIDTH - 1, cell(max3(a.x, b.x, c.x)));
+        let z0 = max(0, cell(min3(a.z, b.z, c.z)));
+        let z1 = min(WIDTH - 1, cell(max3(a.z, b.z, c.z)));
+        if x1 < x0 || z1 < z0 { return None; }
+        let (v, w) = (v2(b.x - a.x, b.z - a.z), v2(c.x - a.x, c.z - a.z));
+        let determinant = v.x * w.y - v.y * w.x;
+        if determinant.abs() < 1.0e-10 { return None; }
+        let high = max3(a.y, b.y, c.y);
+        let p = v2(a.x, a.z);
+        let (du, dv) = (v2(w.y, -w.x) / determinant, v2(-v.y, v.x) / determinant);
+        let slope = du * (b.y - a.y) + dv * (c.y - a.y);
+        Some((Face { start: p, u: du, v: dv, y: a.y, dy: b.y - a.y, dz: c.y - a.y, anchor: a.attrs >> 16, high,
+            lo: vmin(p, vmin(p + v, p + w)), hi: vmax(p, vmax(p + v, p + w)), normal: unit(v3(-slope.x, 1., -slope.y)) }, Span { x0, x1, z0, z1 }))
+    }
+    /// Follow a few swapped faces. Only the cells below them are visited, and
+    /// they hold the same faces in the same order as after a `build`.
+    pub fn patch(&mut self, mesh: &Mesh, swaps: &[Swap]) {
+        if self.cells.is_empty() { return self.build(mesh); }
+        let mut edits: Vec<(u32, u32, bool)> = Vec::with_capacity(2 * swaps.len());
+        for s in swaps {
+            for (t, now) in [(s.was(), false), (s.new(mesh), true)] {
+                let Some((_, span)) = t.and_then(Self::project) else { continue };
+                edits.extend(span.cells().map(|c| (c, s.face as u32 / 3, now)));
+            }
+        }
+        edits.sort_unstable();
+        // Read every old run before a face changes its number.
+        let mut runs: Vec<(u32, std::ops::Range<usize>)> = vec![];
+        let mut order: Vec<u32> = vec![];
+        for group in edits.chunk_by(|a, b| a.0 == b.0) {
+            let bin = self.cells[group[0].0 as usize];
+            let mut old = self.slots[bin.first as usize..bin.end as usize].iter().map(|&k| self.source[k as usize]).peekable();
+            let first = order.len();
+            for e in group.chunk_by(|a, b| a.1 == b.1) {
+                let triangle = e[0].1;
+                while let Some(t) = old.next_if(|&t| t < triangle) { order.push(t); }
+                old.next_if_eq(&triangle);
+                if e[e.len() - 1].2 { order.push(triangle); }
+            }
+            order.extend(old);
+            runs.push((group[0].0, first..order.len()));
+        }
+        self.place.resize(mesh.v.len().max(3 * self.place.len()) / 3, NONE);
+        for s in swaps {
+            let place = &mut self.place[s.face as usize / 3];
+            if *place != NONE { self.spare.push(*place); *place = NONE; }
+            let Some((face, _)) = s.new(mesh).and_then(Self::project) else { continue };
+            let k = self.spare.pop().unwrap_or(self.faces.len() as u32);
+            if k as usize == self.faces.len() { self.faces.push(face); self.source.push(0); }
+            (self.faces[k as usize], self.source[k as usize], *place) = (face, s.face as u32 / 3, k);
+        }
+        for (at, run) in runs {
+            let old = self.cells[at as usize];
+            self.idle += (old.end - old.first) as usize;
+            if old.sub != 0 { self.unused.push(old.sub); }
+            let first = self.slots.len() as u32;
+            let mut bin = Cell { first, end: first + run.len() as u32, ..EMPTY };
+            for &t in &order[run] {
+                let k = self.place[t as usize];
+                bin.high = max(bin.high, self.faces[k as usize].high);
+                self.slots.push(k);
+            }
+            bin.sub = self.refine(bin, at);
+            self.cells[at as usize] = bin;
+        }
+        if self.idle > 60000.max(self.slots.len() / 2) { self.compact(); }
+    }
+    /// Close the gaps that patches have left between the runs.
+    fn compact(&mut self) {
+        let mut slots = Vec::with_capacity(self.slots.len() - self.idle);
+        for bin in &mut self.cells {
+            let run = bin.first as usize..bin.end as usize;
+            bin.first = slots.len() as u32;
+            slots.extend_from_slice(&self.slots[run]);
+            bin.end = slots.len() as u32;
+        }
+        (self.slots, self.idle) = (slots, 0);
+    }
+    /// Finer tables for a cell that a scar has crowded. Zero if it needs none.
+    fn refine(&mut self, bin: Cell, at: u32) -> u32 {
+        if bin.end - bin.first < 110 { return 0; }
+        let (i, j) = (at as i32 % WIDTH, at as i32 / WIDTH);
+        let slots = &self.slots[bin.first as usize..bin.end as usize];
+        let small = slots.iter().filter(|&&k| {
+            let f = &self.faces[k as usize];
+            (f.hi - f.lo).lt(0.013).all()
+        }).take(48).count();
+        if small < 48 { return 0; }
+        let sub = self.unused.pop().unwrap_or(self.detail.len() as u32 + 1);
+        if sub as usize > self.detail.len() {
+            let empty = vec![vec![]; (CUTS * CUTS) as usize];
+            self.detail.push(Detail { lists: empty.clone(), windows: empty });
+        }
+        let fine = &mut self.detail[sub as usize - 1];
+        for list in fine.lists.iter_mut().chain(&mut fine.windows) { list.clear(); }
+        for &face in slots {
+            let f = &self.faces[face as usize];
+            let pad = (f.hi - f.lo) * 0.000005 + 0.00001;
+            let (x0, x1) = (part(f.lo.x - pad.x, i), part(f.hi.x + pad.x, i));
+            let (z0, z1) = (part(f.lo.y - pad.y, j), part(f.hi.y + pad.y, j));
+            for z in z0..=z1 { for x in x0..=x1 { fine.lists[(z * CUTS + x) as usize].push(face); } }
+            for z in max(0, z0 - 1)..=z1 { for x in max(0, x0 - 1)..=x1 { fine.windows[(z * CUTS + x) as usize].push(face); } }
+        }
+        sub
+    }
+    /// Whether both hold the same faces in the same cells and order.
+    pub fn matches(&self, other: &StoneContact) -> bool {
+        let alike = |p: &[u32], q: &[u32]| p.len() == q.len() && p.iter().zip(q).all(|(&p, &q)|
+            self.source[p as usize] == other.source[q as usize] && self.faces[p as usize] == other.faces[q as usize]);
+        self.cells.len() == other.cells.len() && self.cells.iter().zip(&other.cells).all(|(a, b)| {
+            a.high == b.high && (a.sub != 0) == (b.sub != 0) && alike(&self.slots[a.first as usize..a.end as usize], &other.slots[b.first as usize..b.end as usize]) && (a.sub == 0 || {
+                let (x, y) = (&self.detail[a.sub as usize - 1], &other.detail[b.sub as usize - 1]);
+                x.lists.iter().chain(&x.windows).zip(y.lists.iter().chain(&y.windows)).all(|(p, q)| alike(p, q))
+            })
+        })
+    }
     pub fn build(&mut self, mesh: &Mesh) {
         self.faces.clear();
+        self.source.clear();
+        self.spare.clear();
         self.detail.clear();
+        self.unused.clear();
+        self.idle = 0;
+        self.place.clear();
+        self.place.resize(mesh.v.len() / 3, NONE);
         self.cells.clear();
         self.cells.resize((WIDTH * WIDTH) as usize, EMPTY);
-        struct Span { x0: i32, x1: i32, z0: i32, z1: i32 }
         let mut spans: Vec<Span> = vec![];
-        for t in mesh.v.chunks_exact(3) {
-            let (a, b, c) = (&t[0], &t[1], &t[2]);
-            if a.attrs & 255 != STONE { continue; }
-            let x0 = max(0, cell(min3(a.x, b.x, c.x)));
-            let x1 = min(WIDTH - 1, cell(max3(a.x, b.x, c.x)));
-            let z0 = max(0, cell(min3(a.z, b.z, c.z)));
-            let z1 = min(WIDTH - 1, cell(max3(a.z, b.z, c.z)));
-            if x1 < x0 || z1 < z0 { continue; }
-            let (v, w) = (v2(b.x - a.x, b.z - a.z), v2(c.x - a.x, c.z - a.z));
-            let determinant = v.x * w.y - v.y * w.x;
-            if determinant.abs() < 1.0e-10 { continue; }
-            let high = max3(a.y, b.y, c.y);
-            let p = v2(a.x, a.z);
-            let (du, dv) = (v2(w.y, -w.x) / determinant, v2(-v.y, v.x) / determinant);
-            let slope = du * (b.y - a.y) + dv * (c.y - a.y);
-            self.faces.push(Face { start: p, u: du, v: dv, y: a.y, dy: b.y - a.y, dz: c.y - a.y, anchor: a.attrs >> 16, high,
-                lo: vmin(p, vmin(p + v, p + w)), hi: vmax(p, vmax(p + v, p + w)), normal: unit(v3(-slope.x, 1., -slope.y)) });
-            spans.push(Span { x0, x1, z0, z1 });
-            for j in z0..=z1 {
-                for bin in &mut self.cells[(j * WIDTH + x0) as usize..=(j * WIDTH + x1) as usize] {
+        for (k, t) in mesh.v.chunks_exact(3).enumerate() {
+            let Some((face, span)) = Self::project(t) else { continue };
+            self.place[k] = self.faces.len() as u32;
+            self.source.push(k as u32);
+            let high = face.high;
+            self.faces.push(face);
+            spans.push(span);
+            for j in span.z0..=span.z1 {
+                for bin in &mut self.cells[(j * WIDTH + span.x0) as usize..=(j * WIDTH + span.x1) as usize] {
                     bin.high = max(bin.high, high);
                     bin.end += 1;
                 }
@@ -114,30 +240,7 @@ impl StoneContact {
                 }
             }
         }
-        for j in 0..WIDTH {
-            for i in 0..WIDTH {
-                let bin = &mut self.cells[(j * WIDTH + i) as usize];
-                if bin.end - bin.first < 110 { continue; }
-                let slots = &self.slots[bin.first as usize..bin.end as usize];
-                let small = slots.iter().filter(|&&k| {
-                    let f = &self.faces[k as usize];
-                    (f.hi - f.lo).lt(0.013).all()
-                }).take(48).count();
-                if small < 48 { continue; }
-                let empty = vec![vec![]; (CUTS * CUTS) as usize];
-                let mut fine = Detail { lists: empty.clone(), windows: empty };
-                for &face in slots {
-                    let f = &self.faces[face as usize];
-                    let pad = (f.hi - f.lo) * 0.000005 + 0.00001;
-                    let (x0, x1) = (part(f.lo.x - pad.x, i), part(f.hi.x + pad.x, i));
-                    let (z0, z1) = (part(f.lo.y - pad.y, j), part(f.hi.y + pad.y, j));
-                    for z in z0..=z1 { for x in x0..=x1 { fine.lists[(z * CUTS + x) as usize].push(face); } }
-                    for z in max(0, z0 - 1)..=z1 { for x in max(0, x0 - 1)..=x1 { fine.windows[(z * CUTS + x) as usize].push(face); } }
-                }
-                self.detail.push(fine);
-                bin.sub = self.detail.len() as u32;
-            }
-        }
+        for at in 0..self.cells.len() { self.cells[at].sub = self.refine(self.cells[at], at as u32); }
     }
     pub fn may_touch(&self, p: V3, r: f32) -> bool {
         if self.cells.is_empty() { return false; }

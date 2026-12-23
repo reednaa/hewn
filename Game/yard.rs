@@ -94,7 +94,7 @@ impl World {
     }
     /// After `props` changed: contacts, shadows and the picture follow.
     pub fn scenery_changed(&mut self) {
-        self.stone_damage.revision += 1;
+        self.stone_damage.make_room(&mut self.props);
         self.index_rocks();
         self.update_cover();
     }

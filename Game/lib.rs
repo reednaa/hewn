@@ -7,6 +7,7 @@ pub mod mode;
 pub mod title;
 pub mod ordnance;
 pub mod opened;
+pub mod struck_stone;
 pub mod breach;
 pub mod breaking;
 pub mod actions;

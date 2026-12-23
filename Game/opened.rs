@@ -38,6 +38,8 @@ impl Opened {
     /// Changes with the source and with what is left out of it.
     pub fn stamp(&self, s: Source, revision: i32) -> i32 { revision ^ self.marks[s as usize] << 16 }
     pub fn hides(&self, s: Source, first: i32) -> bool { self.ranges[s as usize].binary_search_by_key(&(first as u32), |r| r.0).is_ok() }
+    /// The vertices of a source that are drawn from here.
+    pub fn ranges(&self, s: Source) -> &[(u32, u32)] { &self.ranges[s as usize] }
     /// How many solids of a source are open.
     pub fn count(&self, s: Source) -> usize { self.ranges[s as usize].len() }
     /// A source without what is drawn from here.

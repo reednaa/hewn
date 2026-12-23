@@ -8,6 +8,7 @@ pub use crate::reflection::*;
 pub use crate::valley_draw::*;
 use crate::error::{Error, Res, fail};
 use crate::opened::{Opened, Source};
+use crate::struck_stone::StruckStone;
 use crate::metal::{Buffer, Commands, CommandsRef, Compute, DepthState, Device, DeviceRef, Draw, EncoderRef, Kernel, Library, Pipeline, Queue,
     Texture, TextureRef, done, function, kernel, ns_string, shader_source, size};
 use crate::work_ranges::{Shared, work_ranges};
@@ -186,7 +187,7 @@ const DEPTH: MTLPixelFormat = MTLPixelFormat::Depth32Float;
 struct Pipelines {
     surface: Lit, pierced: Lit, ground: Lit, meadow: Lit,
     sky: Pipeline, marker: Pipeline, meadow_light: Pipeline,
-    channel: Pipeline, shadow: Pipeline, local: Pipeline, close: Pipeline, direct: Pipeline,
+    channel: Pipeline, far_end: Pipeline, shadow: Pipeline, local: Pipeline, close: Pipeline, direct: Pipeline,
     terrain_depth: Option<Pipeline>,
     bright: Kernel, bright_gas: Kernel,
     water: Option<Kernel>,
@@ -239,9 +240,12 @@ pub struct Renderer {
     parts: Option<Buffer>,
     pub shadow_dirty: bool,
     pub fixed_dirty: bool,
+    /// Places in the fixed and the editable sun map to draw again.
+    patches: [Vec<Bounds>; 2],
     pub culling: bool,
     last_sun: V3,
     less: DepthState,
+    always: DepthState,
     pub terrain: Geometry, pub objects: Geometry, pub anchored: Geometry, pub moving: Geometry, pub litter: Geometry,
     pub fragments: Geometry, pub pickups: Geometry, pub structures: Geometry, pub baskets: Geometry,
     pub forest: TreeBuffers,
@@ -250,7 +254,7 @@ pub struct Renderer {
     pub opened: Geometry,
     pub downwood: TreeBuffers,
     last_structure: i32,
-    last_stone: i32,
+    struck: StruckStone,
     grass_batches: Batches,
     blade_indices: Buffer,
     pub uploads: FrameUploads,
@@ -450,6 +454,7 @@ impl Renderer {
             marker: make("geometry", Some("strikeMarker"), LIT)?,
             ground: both("ground", "groundSurface")?,
             channel: make("waterLevel", None, DEPTH_ONLY)?,
+            far_end: make("farEnd", None, DEPTH_ONLY)?,
             shadow: make("lightSpace", None, DEPTH_ONLY)?,
             local: make("nearSpace", None, DEPTH_ONLY)?,
             close: make("closeSpace", None, DEPTH_ONLY)?,
@@ -475,6 +480,8 @@ impl Renderer {
         let gas = GasDraw::new(&device, &queue, &shaders, make("gasBounds", Some("gasPixel"), FLAT)?, make("gasShade", Some("gasDepth"), FLAT)?,
             texture(&device, GasDraw::VEIL, GasDraw::VEIL, HDR, false)?)?;
         let less = device.newDepthStencilStateWithDescriptor(&ds).ok_or_else(|| Error::new("Depth state unavailable"))?;
+        ds.setDepthCompareFunction(MTLCompareFunction::Always);
+        let always = device.newDepthStencilStateWithDescriptor(&ds).ok_or_else(|| Error::new("Depth state unavailable"))?;
         Ok(Renderer {
             humans, valley_draw: ValleyDraw::default(), gas,
             river_uploads: Default::default(), river_indices, wet_cells: Vec::new(), river_targets: Vec::new(),
@@ -486,12 +493,12 @@ impl Renderer {
             local_shadow: texture(&device, 512, 512, DEPTH, false)?, close_shadow: None, parts: None,
             leaves: draw_leaves(&device, &shaders, &queue)?,
             grid: draw_grid(&device, &shaders, &queue)?,
-            queue, shaders, ps, less,
-            shadow_dirty: true, fixed_dirty: true, culling: true, last_sun: V3::ZERO,
+            queue, shaders, ps, less, always,
+            shadow_dirty: true, fixed_dirty: true, patches: Default::default(), culling: true, last_sun: V3::ZERO,
             flowers:None, marker_count: 0, space: false, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
             litter: Geometry::default(), fragments: Geometry::default(), pickups: Geometry::default(), structures: Geometry::default(),
             baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), opened: Geometry::default(), downwood: TreeBuffers::default(),
-            last_structure: -1, last_stone: -1, grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
+            last_structure: -1, struck: StruckStone::default(), grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
             debris, active, stem_slot: Vec::new(), water: ReflectionWindow::default(), look: 1, inspect: 0,
             stems: None, retained: None, last_grass: -1, stem_count: 0,
             edits: (0..PATCH_COUNT).map(|_| Geometry::default()).collect(), horizon: Geometry::default(),
@@ -639,18 +646,12 @@ impl Renderer {
         Ok(())
     }
     fn sync_mineral(&mut self, w: &World) -> Res {
-        let stamp = w.opened.stamp(Source::Props, w.stone_damage.revision);
-        if self.last_stone == stamp { return Ok(()); }
-        // Each triangle has one material and one anchor ID.
-        let flowers = &w.meadow.flowers;
-        self.objects.group(Some(&mut self.anchored), &self.device, &w.opened.rest(Source::Props, &w.props), |v| {
-            let anchor = v.anchor();
-            if anchor == 0 { 0 } else if flowers.stem(anchor) >= 0 { -1 } else { 1 }
-        })?;
-        self.last_stone = stamp;
-        self.fixed_dirty = true;
-        self.shadow_dirty = true;
-        Ok(())
+        let Renderer { struck, device, objects, anchored, fixed_dirty, shadow_dirty, patches, .. } = self;
+        struck.sync(device, w, objects, anchored, |anchored, region| {
+            let (dirty, patches) = if anchored { (shadow_dirty as &mut bool, &mut patches[1]) } else { (fixed_dirty as &mut bool, &mut patches[0]) };
+            // Beyond a few places a single pass over everything is cheaper.
+            match region { Some(b) if patches.len() < 8 => patches.push(b), _ => *dirty = true }
+        })
     }
     fn base_ground(&mut self, bed: &Bed) -> Res {
         const BANDS: usize = 6;
@@ -742,7 +743,7 @@ impl Renderer {
         }
     }
     pub fn triangles(&self) -> i32 {
-        let mut vertices = self.terrain.count + self.objects.count + self.anchored.count + self.forest.count + self.downwood.count
+        let mut vertices = self.terrain.count + self.objects.count + self.anchored.count + self.struck.vertices() + self.forest.count + self.downwood.count
             + self.fragments.count + self.pickups.count + self.structures.count + self.baskets.count;
         for j in 0..PATCH_COUNT { vertices += if self.detail[j] { self.edits[j].count } else { self.far_patch[j].count }; }
         vertices / 3 + self.stem_count as i32 * 6
@@ -756,7 +757,7 @@ impl Renderer {
             let revision = source.map_or(revision, |s| w.opened.stamp(s, revision));
             if g.revision == revision { return Ok(()); }
             let mesh = &*source.map_or(Cow::Borrowed(mesh), |s| w.opened.rest(s, mesh));
-            if spread { g.group(None, device, mesh, |_| 0)?; }
+            if spread { g.group(None, device, mesh, None, |_, _| 0)?; }
             else { g.batches.groups.clear(); g.set(device, mesh)?; }
             g.revision = revision;
             fixed = true;
@@ -808,7 +809,8 @@ impl Renderer {
         if pass != Pass::Editable {
             let opaque = pass == Pass::Opaque;
             self.terrain.draw(e, view);
-            self.objects.draw(e, view);
+            self.objects.draw_with(e, view, true);
+            self.struck.draw(e, false, view);
             let tissue = if opaque { Tissue::Wood } else { Tissue::All };
             self.forest.draw(e, view, opaque, tissue);
             self.downwood.draw(e, view, opaque, tissue);
@@ -828,7 +830,9 @@ impl Renderer {
         e.vertex_buffer(self.anchors.as_ref(), 0, 2);
         // Anchored objects move with excavations and can leave their
         // original bounds. Keep the entire set for the editable sun map.
-        self.anchored.draw(e, if pass == Pass::Editable { None } else { view });
+        let near = if pass == Pass::Editable { None } else { view };
+        self.anchored.draw_with(e, near, true);
+        self.struck.draw(e, true, near);
         e.vertex_buffer(self.supports.as_ref(), 0, 2);
         if pass == Pass::Opaque {
             self.litter.draw(e, None);
@@ -965,9 +969,9 @@ impl Renderer {
         self.last_structure = -1;
         self.forest.revision = -1;
         self.downwood.revision = -1;
-        for g in [&mut self.fragments, &mut self.pickups, &mut self.structures, &mut self.baskets] { g.revision = -1; }
-        self.terrain.group(None, &self.device, &w.land, |_| 0)?;
-        self.last_stone = -1;
+        for g in [&mut self.fragments, &mut self.pickups, &mut self.structures, &mut self.baskets, &mut self.wounds, &mut self.opened] { g.revision = -1; }
+        self.terrain.group(None, &self.device, &w.land, None, |_, _| 0)?;
+        self.struck.reset();
         self.valley_draw.reset(&self.device, w)?;
         if w.terrain.is_none() { self.base_ground(&w.bed)?; }
         self.focus_ground(w, w.camera(0.).p)?;
@@ -1194,7 +1198,7 @@ impl Renderer {
         if self.humans.count != 0 { u.observer.w = 1.; }
         if u.observer.w == 0. { u.focus = V4::splat(0.); }
         let streams = [&self.objects, &self.anchored, &self.structures, &self.pickups, &self.baskets, &self.litter, &self.fragments];
-        self.humans.warm = u.state.y > 0. || u.veil.w > 0. || u.focus.w > 0. || has_finish(&w.moving.v) || streams.iter().any(|g| g.worked);
+        self.humans.warm = u.state.y > 0. || u.veil.w > 0. || u.focus.w > 0. || has_finish(&w.moving.v) || streams.iter().any(|g| g.worked) || self.struck.worked();
         if self.temporal() {
             let p = &self.previous;
             if self.sequence != 0 && (distance(eye.p, p.eye.xyz()) > 1. || dot(eye.forward(), p.axis.xyz()) < 0.92
@@ -1218,8 +1222,10 @@ impl Renderer {
         let _encode = crate::profile::Phase::Encode.begin();
         let Snapshot { u, sun, valley, bed_revision, hud, .. } = *snapshot;
         if sun != self.last_sun { self.fixed_dirty = true; self.shadow_dirty = true; self.last_sun = sun; }
-        if take(&mut self.fixed_dirty) { self.sun_map(cmd, &u, true); }
-        if take(&mut self.shadow_dirty) { self.sun_map(cmd, &u, false); }
+        let [fixed, fine] = take(&mut self.patches);
+        for (all, fixed, patches) in [(take(&mut self.fixed_dirty), true, fixed), (take(&mut self.shadow_dirty), false, fine)] {
+            if all { self.sun_map(cmd, &u, fixed, &[]); } else if !patches.is_empty() { self.sun_map(cmd, &u, fixed, &patches); }
+        }
         if !self.culling || self.inspect != 0 || self.temporal() || self.ps.water.is_none() { self.water = ReflectionWindow::default(); }
         else if valley { if !self.water.ready { self.reflect_river(&u); } }
         else {
@@ -1348,23 +1354,46 @@ impl Renderer {
         Ok(())
     }
     /// Sun depth of the fixed scenery, or of everything the player can edit.
-    fn sun_map(&self, cmd: &CommandsRef, u: &Uniforms, fixed: bool) {
-        let rp = depth_pass(Some(if fixed { &self.shadow } else { &self.fine }));
+    /// Draw one of the sun maps, or just some places in it if there are any.
+    fn sun_map(&self, cmd: &CommandsRef, u: &Uniforms, fixed: bool, places: &[Bounds]) {
+        let map = if fixed { &self.shadow } else { &self.fine };
+        let rp = depth_pass(Some(map));
+        if !places.is_empty() { rp.depthAttachment().setLoadAction(MTLLoadAction::Load); }
         let e = encoder(cmd, &rp, if fixed { ns_string!("Static sunlight") } else { ns_string!("Editable sunlight") });
-        e.setDepthStencilState(Some(&self.less));
-        e.setRenderPipelineState(&self.ps.shadow);
         let mut light = *u;
         light.quality.z = !fixed as i32 as f32;
-        e.vertex_bytes(&light, 1);
+        let draw = |view: Option<&Frustum>| {
+            e.setDepthStencilState(Some(&self.less));
+            e.setRenderPipelineState(&self.ps.shadow);
+            e.vertex_bytes(&light, 1);
+            self.scene_draw(&e, if fixed { Pass::Static } else { Pass::Editable }, false, view, false);
+        };
         if fixed { e.setDepthBias_slopeScale_clamp(0.000024, 1.15, 0.0015); } else { e.setDepthBias_slopeScale_clamp(0.000005, 0.83, 0.0015); }
         // Mirror lightPos and bedPos. Only the fixed map of a classic
         // landscape is centred on the world origin.
         let center = if fixed && u.hydro.x == 0. { V3::ZERO } else { up(self.shadow_center, self.shadow_height) };
         let scale = if fixed { 1. } else { 39. / 12. };
-        let sunlight = Frustum::sunlight(center, u.light_x.xyz() * scale, u.light_y.xyz() * scale);
-        self.scene_draw(&e, if fixed { Pass::Static } else { Pass::Editable }, false, self.culling.then_some(&sunlight), false);
+        let (x, y) = (u.light_x.xyz() * scale, u.light_y.xyz() * scale);
+        if places.is_empty() { draw(self.culling.then_some(&Frustum::sunlight(center, x, y))); }
+        for b in places {
+            // Where the box falls on the map, with the texels beside it.
+            let (mid, half) = ((b.lo + b.hi) * 0.5, (b.hi - b.lo) * 0.5);
+            let spot = v2(dot(mid - center, x), dot(mid - center, y));
+            let reach = v2(dot(half, vabs(x)), dot(half, vabs(y))) + 4. / map.width() as f32;
+            let texel = |s: f32, up: bool| { let t = (0.5 + 0.5 * s) * map.width() as f32; (if up { t.ceil() } else { t.floor() }).clamp(0., map.width() as f32) as usize };
+            let (x0, x1) = (texel(spot.x - reach.x, false), texel(spot.x + reach.x, true));
+            let (y0, y1) = (texel(-spot.y - reach.y, false), texel(-spot.y + reach.y, true));
+            if x0 >= x1 || y0 >= y1 { continue; }
+            e.setScissorRect(MTLScissorRect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
+            e.setDepthStencilState(Some(&self.always));
+            e.setRenderPipelineState(&self.ps.far_end);
+            e.triangles(0, 3);
+            draw(Some(&Frustum::sunlight(mid, x / reach.x, y / reach.y)));
+        }
         e.endEncoding();
     }
+    /// Sort the scenery and draw both sun maps anew at the next frame.
+    pub fn refresh(&mut self) { self.struck.reset(); self.fixed_dirty = true; self.shadow_dirty = true; }
     /// BGRA pixels of a shared texture whose commands have completed.
     pub fn read(&self, t: &TextureRef) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -1374,6 +1403,7 @@ impl Renderer {
     /// `read` into a buffer that a film can reuse.
     pub fn read_into(&self, t: &TextureRef, bytes: &mut Vec<u8>) {
         assert!([MTLPixelFormat::BGRA8Unorm, MTLPixelFormat::BGRA8Unorm_sRGB].contains(&t.pixelFormat()), "only BGRA8 textures can be read");
+        assert!(t.storageMode() == MTLStorageMode::Shared, "only shared textures can be read");
         let (width, height) = (t.width(), t.height());
         bytes.resize(width * height * 4, 0);
         let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: size(width, height, 1) };

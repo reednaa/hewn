@@ -279,9 +279,18 @@ impl World {
     }
     pub fn index_rocks(&mut self) {
         self.rock_revision += 1;
+        self.stone_damage.swapped();
         self.rock_index.build(&self.props, 0, true);
         self.stone_contact.build(&self.props);
         self.sync_anchors();
+    }
+    /// After a blow only the faces it replaced are indexed again.
+    fn follow_rocks(&mut self) {
+        let Some(swaps) = self.stone_damage.swapped() else { return self.index_rocks() };
+        self.rock_revision += 1;
+        self.rock_index.patch(&self.props, &swaps, true);
+        self.stone_contact.patch(&self.props, &swaps);
+        self.water.rock_changed(&self.props, &swaps, self.rock_revision);
     }
     pub fn strike_stone(&mut self, hit: &StoneStrike) -> StoneEffect {
         let effect = StoneDamage::strike(self, hit);
@@ -294,7 +303,7 @@ impl World {
                 "released_mg":effect.milligrams,"cells":effect.atoms,"fragments":effect.fragments}));
         }
         if effect.changed() {
-            self.index_rocks();
+            self.follow_rocks();
             let mut debris = std::mem::take(&mut self.forest.debris);
             debris.rock_changed(self, effect.low, effect.high);
             self.forest.debris = debris;

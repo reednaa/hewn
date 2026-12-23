@@ -108,6 +108,8 @@ vertex float4 lightSpace(uint id [[vertex_id]],device const Vertex *v [[buffer(0
     if((v[id].attrs&255)==Finish)return float4(lightPos(v[id].p,u),1);
     return float4(lightPos(anchored(v[id],support),u),1);
 }
+// Covers all of a shadow map at its far end, to clear a part of one.
+vertex float4 farEnd(uint id [[vertex_id]]){return float4(id==1?3:-1,id==2?3:-1,1,1);}
 float3 nearPos(float3 p,constant U& u){
     float3 d=p-u.observer.xyz;
     return float3(dot(d,u.lightX.xyz)*11.,dot(d,u.lightY.xyz)*11.,.5-dot(d,u.sun.xyz)/10.);

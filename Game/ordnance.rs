@@ -355,7 +355,7 @@ impl Field<'_> {
         // Small splinters leave marks too fine to carve.
         if energy > 25. && self.scars < 40 {
             self.scars += 1;
-            spent = FreeImpact::transfer(self.w, hit, f.presented, true);
+            spent = FreeImpact::transfer(self.w, hit, f.presented, StoneDriver::Shot);
             self.audit.scenery += spent as f64;
         }
         f.pose.origin = c.point;
@@ -701,7 +701,7 @@ impl Ordnance {
             let mut hit = face(w, point, d, kg, blast.charge.gurney);
             if !hit.valid() { continue; }
             hit.energy = energy;
-            o.audit.scenery += FreeImpact::transfer(w, hit, 4. * PI * r * r / RAYS as f32, false) as f64;
+            o.audit.scenery += FreeImpact::transfer(w, hit, 4. * PI * r * r / RAYS as f32, StoneDriver::Timber) as f64;
         }
     }
     pub fn draw(w: &mut World) {

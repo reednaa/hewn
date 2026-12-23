@@ -445,6 +445,10 @@ path = "Tests/valley_seeds.rs"
 name = "valley_step"
 path = "Trials/Performance/valley_step.rs"
 
+[[example]]
+name = "gunfire"
+path = "Trials/Performance/gunfire.rs"
+
 # Modules re-export what they build on, as their headers once did.
 [lints.rust]
 hidden_glob_reexports = "allow"

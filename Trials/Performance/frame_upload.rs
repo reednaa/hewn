@@ -30,7 +30,7 @@ fn batches() {
     let mut output: [Vec<Vertex>; 2] = Default::default();
     let (fixed, anchored) = ranges.split_at_mut(1);
     let mut slots = output.each_mut().map(Some);
-    Batches::group(&source, &mut fixed[0], Some(&mut anchored[0]), |v| if v.attrs == 2 { -1 } else { v.attrs as i32 }, |kind, count| {
+    Batches::group(&source, &mut fixed[0], Some(&mut anchored[0]), None, |_, v| if v.attrs == 2 { -1 } else { v.attrs as i32 }, |kind, count| {
         let out = slots[kind].take().unwrap();
         out.resize(count, Vertex::default());
         out

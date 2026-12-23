@@ -3,6 +3,17 @@ pub use crate::mesh::*;
 #[derive(Clone, Copy, Debug)]
 pub struct ContactBounds { pub low: V3, pub high: V3, pub anchor: u32 }
 
+/// One face of a mesh that got other corners, and those it had before.
+/// Corners that coincide stand for no face at all.
+#[derive(Clone, Copy, Debug)]
+pub struct Swap { pub face: i32, pub old: [Vertex; 3] }
+impl Swap {
+    #[inline] pub fn empty(t: &[Vertex]) -> bool { t[0].pos() == t[1].pos() && t[1].pos() == t[2].pos() }
+    /// What stands there now.
+    #[inline] pub fn new<'a>(&self, m: &'a Mesh) -> Option<&'a [Vertex]> { m.v.get(self.face as usize..self.face as usize + 3).filter(|t| !Self::empty(t)) }
+    #[inline] pub fn was(&self) -> Option<&[Vertex]> { Some(&self.old[..]).filter(|t| !Self::empty(t)) }
+}
+
 /// A conservative bin of triangle indices per square metre. Only static
 /// solids and trunk wood enter the index. Every hit is tested against the
 /// same triangles the player sees, including empty space between branches.
@@ -59,6 +70,63 @@ impl ContactIndex {
         let edge = (Self::N / 2) as f32;
         lo.x > edge || hi.x < -edge || lo.z > edge || hi.z < -edge
     }
+    /// The range of bins a face lies in, if it is indexed at all.
+    #[inline(always)] pub fn reach(t: &[Vertex], include_anchored_stone: bool) -> Option<[i32; 4]> {
+        let material = t[0].attrs & 255;
+        if material != TIMBER && material != STONE && material != HANDLE && material != PLASTER { return None; }
+        if t[0].anchor() != 0 && !(include_anchored_stone && material == STONE) { return None; }
+        let (a, b, c) = (t[0].pos(), t[1].pos(), t[2].pos());
+        let (lo, hi) = (vmin(a, vmin(b, c)), vmax(a, vmax(b, c)));
+        if Self::beyond(lo, hi) || Swap::empty(t) { return None; }
+        Some([Self::cell(lo.x), Self::cell(hi.x), Self::cell(lo.z), Self::cell(hi.z)])
+    }
+    fn enclose(m: &Mesh, run: &[i32]) -> ContactBounds {
+        let head = &m.v[run[0] as usize];
+        let p = head.pos();
+        let mut cuboid = ContactBounds { low: p, high: p, anchor: head.anchor() };
+        for &k in run {
+            let v = &m.v[k as usize..k as usize + 3];
+            if v[0].anchor() != cuboid.anchor { cuboid.anchor = u32::MAX; }
+            for v in v {
+                cuboid.low = vmin(cuboid.low, v.pos());
+                cuboid.high = vmax(cuboid.high, v.pos());
+            }
+        }
+        // Independently moving anchors share only horizontal bounds.
+        if cuboid.anchor == u32::MAX { cuboid.low.y = f32::NEG_INFINITY; cuboid.high.y = f32::INFINITY; }
+        cuboid
+    }
+    /// Follow a few swapped faces. Every bin ends up just as `build` would
+    /// leave it, and only the bins where something changed are visited.
+    pub fn patch(&mut self, m: &Mesh, swaps: &[Swap], include_anchored_stone: bool) {
+        let mut edits: Vec<(u32, i32, bool)> = Vec::with_capacity(2 * swaps.len());
+        for s in swaps {
+            for (t, now) in [(s.was(), false), (s.new(m), true)] {
+                let Some([x0, x1, z0, z1]) = t.and_then(|t| Self::reach(t, include_anchored_stone)) else { continue };
+                for z in z0..=z1 { for x in x0..=x1 { edits.push(((z * Self::N + x) as u32, s.face, now)); } }
+            }
+        }
+        edits.sort_unstable();
+        for group in edits.chunk_by(|a, b| a.0 == b.0) {
+            let bin = group[0].0 as usize;
+            let old = std::mem::take(&mut self.bins[bin]);
+            let mut now = Vec::with_capacity(old.len() + group.len());
+            let mut i = 0;
+            for e in group.chunk_by(|a, b| a.1 == b.1) {
+                let face = e[0].1;
+                while i < old.len() && old[i] < face { now.push(old[i]); i += 1; }
+                if old.get(i) == Some(&face) { i += 1; }
+                if e[e.len() - 1].2 { now.push(face); }
+            }
+            now.extend_from_slice(&old[i..]);
+            if old.is_empty() && !now.is_empty() { self.occupied.push(bin); }
+            if !old.is_empty() && now.is_empty() { self.occupied.retain(|&k| k != bin); }
+            let groups = &mut self.bounds[bin];
+            groups.clear();
+            if now.len() >= 2 * Self::RUN { groups.extend(now.chunks(Self::RUN).map(|run| Self::enclose(m, run))); }
+            self.bins[bin] = now;
+        }
+    }
     /// Index the vertices from `first` on. Zero rebuilds everything.
     pub fn build(&mut self, m: &Mesh, first: i32, include_anchored_stone: bool) {
         // Vertex runs are appended in increasing order. Replacing only
@@ -76,14 +144,9 @@ impl ContactIndex {
         });
         let start = first as usize;
         for (i, t) in m.v.get(start..).unwrap_or(&[]).chunks_exact(3).enumerate() {
-            let material = t[0].attrs & 255;
-            if material != TIMBER && material != STONE && material != HANDLE && material != PLASTER { continue; }
-            if t[0].anchor() != 0 && !(include_anchored_stone && material == STONE) { continue; }
-            let (a, b, c) = (t[0].pos(), t[1].pos(), t[2].pos());
-            let (lo, hi) = (vmin(a, vmin(b, c)), vmax(a, vmax(b, c)));
-            if Self::beyond(lo, hi) { continue; }
-            for z in Self::cell(lo.z)..=Self::cell(hi.z) {
-                for x in Self::cell(lo.x)..=Self::cell(hi.x) {
+            let Some([x0, x1, z0, z1]) = Self::reach(t, include_anchored_stone) else { continue };
+            for z in z0..=z1 {
+                for x in x0..=x1 {
                     let bin = (z * Self::N + x) as usize;
                     if self.bins[bin].is_empty() { self.occupied.push(bin); }
                     else if *self.bins[bin].last().unwrap() < first {
@@ -100,20 +163,7 @@ impl ContactIndex {
             groups.truncate(b.len() / Self::RUN);
             groups.reserve(b.len().div_ceil(Self::RUN) - groups.len());
             for run in b[groups.len() * Self::RUN..].chunks(Self::RUN) {
-                let head = &m.v[run[0] as usize];
-                let p = head.pos();
-                let mut cuboid = ContactBounds { low: p, high: p, anchor: head.anchor() };
-                for &k in run {
-                    let v = &m.v[k as usize..k as usize + 3];
-                    if v[0].anchor() != cuboid.anchor { cuboid.anchor = u32::MAX; }
-                    for v in v {
-                        cuboid.low = vmin(cuboid.low, v.pos());
-                        cuboid.high = vmax(cuboid.high, v.pos());
-                    }
-                }
-                // Independently moving anchors share only horizontal bounds.
-                if cuboid.anchor == u32::MAX { cuboid.low.y = f32::NEG_INFINITY; cuboid.high.y = f32::INFINITY; }
-                groups.push(cuboid);
+                groups.push(Self::enclose(m, run));
             }
         }
     }

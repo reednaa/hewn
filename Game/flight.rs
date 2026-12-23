@@ -13,7 +13,7 @@ use std::sync::Arc;
 pub struct FreeImpact;
 impl FreeImpact {
     /// Returns the energy taken up by the struck surface.
-    pub fn transfer(w: &mut World, mut hit: WoodImpact, area: f32, hard: bool) -> f32 {
+    pub fn transfer(w: &mut World, mut hit: WoodImpact, area: f32, driver: StoneDriver) -> f32 {
         if !hit.valid() || hit.energy < 0.002 { return 0.; }
         let normal = hit.energy * sq(saturate(-dot(unit(hit.motion), hit.normal)));
         if normal <= 0.001 { return 0.; }
@@ -21,7 +21,6 @@ impl FreeImpact {
         if hit.surface==Impact::Fragment{return crate::fracture::fragment(w,&hit,area)}
         if hit.surface == Impact::Machine { return crate::machines::Machines::struck(w, &hit); }
         if hit.surface == Impact::Rock && hit.material == STONE {
-            let driver = if hard { StoneDriver::Axe } else { StoneDriver::Timber };
             return w.strike_stone(&StoneStrike { face: hit.face, point: hit.point, motion: hit.motion, energy: hit.energy, area, driver }).work;
         }
         if hit.surface == Impact::Soil {
@@ -30,7 +29,7 @@ impl FreeImpact {
             w.bed.update_meshes();
             return normal * 0.45;
         }
-        hit.energy = (if hard { 0.27 } else { 0.086 }) * normal;
+        hit.energy = (if driver == StoneDriver::Timber { 0.086 } else { 0.27 }) * normal;
         hit.stone = true;
         let struck = match hit.surface {
             Impact::House => {
@@ -39,29 +38,33 @@ impl FreeImpact {
                 struck
             }
             Impact::Tree => w.forest.impact(&hit),
-            Impact::Source => Self::strike_source(w, &hit),
+            Impact::Source => Self::strike_source(w, &hit, driver),
             Impact::Basket => Storage::impact(w, &hit, |w, object, pose, joules| Actions::loosen(w, &object, &pose, &hit, joules)),
             _ => false,
         };
         if struck { hit.energy } else { 0. }
     }
-    fn strike_source(w: &mut World, hit: &WoodImpact) -> bool {
+    fn strike_source(w: &mut World, hit: &WoodImpact, driver: StoneDriver) -> bool {
         let mut source = w.survival.contact(hit.source, hit.face);
         let Some(mut object) = source.object.clone() else { return false };
         if (object.item!=Item::Stone || object.matter.iron>0 || object.matter.slag>0 || object.shape.v.len()>12288)
             && crate::fracture::loose(w,&source,&object,&WoodImpact{face:hit.face-source.first,..hit.clone()},(hit.span*hit.thickness).max(0.0001)){return true}
         if matches!(hit.material, STONE | STEEL | FINISH) {
             let local = shaping::inverse_point(&source.pose, hit.point);
-            if let Some(change) = MineralFracture::cut(&object, &source.pose, local, hit.normal, hit.motion, hit.energy * 0.17, StoneDriver::Axe) {
+            if let Some(change) = MineralFracture::cut(&object, &source.pose, local, hit.normal, hit.motion, hit.energy * if driver == StoneDriver::Shot { 0.017 } else { 0.17 }, driver) {
                 object = change.remnant.clone();
                 if !w.survival.replace(&source, Some(object.clone())) { return false; }
                 source.object = Some(object.clone());
                 change.emit(&mut w.forest.debris);
             }
         }
-        let resistance = object.milligrams() as f32 * 1.0e-6 * if source.embedded { 3.8 } else { 0.15 };
+        let kg = object.milligrams() as f32 * 1.0e-6;
+        let resistance = kg * if source.embedded { 3.8 } else { 0.15 };
+        // Something light and fast has little momentum for all its energy.
+        // Even if it bounced straight back, it could give no more than this.
+        let energy = min((hit.energy - resistance) * 0.24, sq(2. * hit.momentum) / (2. * kg));
         if hit.energy > resistance && w.survival.replace(&source, None) {
-            Actions::loosen(w, &object, &source.pose, hit, (hit.energy - resistance) * 0.24);
+            Actions::loosen(w, &object, &source.pose, hit, energy);
         }
         true
     }
@@ -82,7 +85,7 @@ impl FreeImpact {
         let (material, normal) = (hit.material, hit.normal);
         let tipped = shaft.object.item == Item::Arrow;
         let area = if tipped { 0.000018 } else { max(0.000003, PI * sq(work::measure(&shaft.object).tip)) };
-        let spent = Self::transfer(w, hit, area, tipped);
+        let spent = Self::transfer(w, hit, area, if tipped { StoneDriver::Axe } else { StoneDriver::Timber });
         // A dart can tear thin tissue and continue. Losing the struck
         // surface must not pin the arrow to empty air for the next tick.
         if matches!(material, LEAF | GRASS | FOLIAGE | PETAL) && spent > 0. && energy > spent {
@@ -239,7 +242,7 @@ impl Thrown {
             // a worked or broken edge concentrates the blow.
             let round = self.object.form == Form::Hammer || self.object.item == Item::Stone && self.object.form == Form::Raw && self.object.ancestors.is_empty() && self.object.mineral_origin == 0;
             let area = if stone { if round { clamp(sq(self.object.diameter) * 0.02, 0.000045, 0.0019) } else { 0.000045 } } else { clamp(sq(self.object.diameter) * 0.26, 0.00008, 0.0019) };
-            let spent = FreeImpact::transfer(w, hit.clone(), area, stone);
+            let spent = FreeImpact::transfer(w, hit.clone(), area, if stone { StoneDriver::Axe } else { StoneDriver::Timber });
             let left = max(0., normal_energy - spent);
             if stone && hit.material == STONE { self.chip(w, &hit, 0.095 * left); }
             // Rebound is limited by the remaining normal energy.

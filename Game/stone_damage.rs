@@ -6,7 +6,10 @@ use mineral::{Fracture, Grid, Surface};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 #[repr(u8)]
-pub enum StoneDriver { #[default] Pick, Axe, Timber }
+pub enum StoneDriver { #[default] Pick, Axe, Timber,
+    /// A bullet or a flying splinter. Nearly all of its energy goes into its
+    /// own ruin and into dust, and what it breaks out is a shallow dish.
+    Shot }
 
 #[derive(Clone, Copy, Debug)]
 pub struct StoneStrike {
@@ -28,6 +31,10 @@ impl StoneStrike {
             StoneDriver::Timber => (0.12, 0.00042, 0.049),
             StoneDriver::Pick => (0.003, 0.000023, 0.64),
             StoneDriver::Axe => (0.003, 0.000093, 0.254),
+            // 7.95 g of brass and lead at 539 m/s leave a dish 40 mm wide and
+            // 5 mm deep in sandstone of 40 MPa (Campbell et al. 2023,
+            // doi 10.1371/journal.pone.0292351).
+            StoneDriver::Shot => (0.003, 0.000049, 0.0045),
         };
         if distance_squared(p, point) > sq(reach) { return None; }
         let motion = unit(self.motion);
@@ -93,12 +100,16 @@ pub struct StoneRock {
     pub original_milligrams: i64, pub released_nanograms: i64,
     pub grid: Grid,
     pub faces: Vec<Surface>,
+    pub(crate) crust: mineral::Crust,
     pub original: Mesh, pub skin: Mesh,
     /// Remaining triangles of each original face touched by a missing cell.
     pub(crate) patches: Vec<Option<Vec<Vertex>>>,
     /// In the order of `removed`.
     cavity: Vec<Cavity>,
-    first_extra: i32,
+    /// Where its new faces begin in the mesh, and how far they are spread.
+    first_extra: i32, room: usize,
+    /// Changes with every new skin. Zero until there is one.
+    pub(crate) stamp: i32,
     /// Natural rock, as opposed to a worked piece with an edge to keep.
     pub(crate) natural: bool,
     pub(crate) fills: std::sync::Arc<std::sync::RwLock<crate::error::FastMap<[i32; 3], f32>>>,
@@ -106,7 +117,7 @@ pub struct StoneRock {
 }
 impl StoneRock {
     pub(crate) fn preview_copy(&self, local: bool) -> Self {
-        Self { fracture:self.fracture.clone(), scars:self.scars.view(), grid: self.grid.clone(), faces: self.faces.clone(), removed: self.removed.clone(),
+        Self { fracture:self.fracture.clone(), scars:self.scars.view(), grid: self.grid.clone(), faces: self.faces.clone(), crust: self.crust.clone(), removed: self.removed.clone(),
             wear: if local { self.wear.clone() } else { vec![] },
             density: self.density, hardness: self.hardness, fracture_energy: self.fracture_energy,
             source: self.source, anchor: self.anchor, natural: self.natural, ..Default::default() }
@@ -117,9 +128,37 @@ impl StoneRock {
     pub fn contains(&self, atom: i32) -> bool { self.grid.valid(atom) && self.removed.binary_search(&atom).is_err() }
     /// `contains` for an address, which may not have a number yet.
     pub(crate) fn holds(&self, base: V3) -> bool { self.grid.inside(base) && self.removed.binary_search(&self.grid.find(base)).is_err() }
+    /// The faces that a rock has gained, spread over a stretch of the mesh with
+    /// triangles without area in between. Where a face goes follows from where
+    /// it lies on the rock. A new scar then leaves nearly all others in place,
+    /// and a loaded world is laid out like the one that was saved.
+    fn spread(&self) -> Vec<Vertex> {
+        const PLACE: f32 = 0.011;
+        const PAGE: usize = 3 * 256;
+        let extra = &self.skin.v[self.original.v.len()..];
+        if extra.is_empty() { return vec![]; }
+        let mut order: Vec<(u32, u32)> = (0..).zip(extra.chunks_exact(3)).map(|(i, t)| {
+            let p = (t[0].pos() + t[1].pos() + t[2].pos()) * (1. / (3. * PLACE));
+            let [x, y, z] = [p.x, p.y, p.z].map(|x| x.floor() as i32 as u32);
+            (hash32(x.wrapping_mul(0x9e3779b9) ^ hash32(y.wrapping_mul(0x85ebca6b) ^ hash32(z))), i)
+        }).collect();
+        order.sort_unstable();
+        let slots = (order.len() * 3 / 2).next_power_of_two().max(256);
+        let blank = self.original.v[0];
+        let mut out = vec![blank; 3 * slots];
+        let mut next = 0;
+        for (hash, i) in order {
+            let k = next.max((hash as u64 * slots as u64 >> 32) as usize);
+            if out.len() < 3 * k + 3 { out.resize(out.len() + PAGE, blank); }
+            out[3 * k..3 * k + 3].copy_from_slice(&extra[3 * i as usize..3 * i as usize + 3]);
+            next = k + 1;
+        }
+        out
+    }
+    /// Its share of the suffix, counted in triangles.
+    pub(crate) fn extra(&self) -> std::ops::Range<usize> { let k = self.first_extra as usize; k / 3..(k + self.room) / 3 }
     pub fn owns(&self, k: i32) -> bool {
-        let extra = (self.skin.v.len() - self.original.v.len()) as i32;
-        (self.first_extra..self.first_extra + extra).contains(&k) || self.faces.binary_search_by_key(&k, |f| f.face).is_ok()
+        self.extra().contains(&(k as usize / 3)) || self.faces.binary_search_by_key(&k, |f| f.face).is_ok()
     }
 }
 
@@ -132,7 +171,13 @@ pub trait StoneWorld: TimberWorld {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct StoneDamage { pub rocks: Vec<StoneRock>, pub revision: i32, pub(crate) crack_revision: i32, base_size: usize }
+pub struct StoneDamage {
+    pub rocks: Vec<StoneRock>, pub revision: i32, pub(crate) crack_revision: i32, base_size: usize,
+    /// Changes when the scenery itself did, and not just the skin of a rock.
+    pub(crate) scenery: i32,
+    /// The faces replaced since the indexes last followed.
+    swaps: Vec<Swap>,
+}
 impl StoneDamage {
     /// The nearest stone triangle to a point, or -1.
     pub fn closest<W: TimberWorld + ?Sized>(w: &W, props: &Mesh, point: V3, max_distance: f32) -> i32 {
@@ -153,18 +198,51 @@ impl StoneDamage {
         }
         best
     }
-    /// Replace each damaged rock in its existing slots. Additional exposed
+    /// Replace damaged rocks in their existing slots. Additional exposed
     /// surface triangles form a deterministic suffix in first-impact order.
-    fn publish(&mut self, m: &mut Mesh) {
-        m.v.truncate(self.base_size);
-        for r in &mut self.rocks {
-            let (slots, extra) = r.skin.v.split_at(r.original.v.len());
-            for (f, t) in r.faces.iter().zip(slots.chunks_exact(3)) { m.v[f.face as usize..f.face as usize + 3].copy_from_slice(t); }
-            r.first_extra = m.v.len() as i32;
-            m.v.extend_from_slice(extra);
-        }
+    /// Every face that changes is noted.
+    fn publish(&mut self, m: &mut Mesh, fresh: std::ops::Range<usize>) {
         self.revision += 1;
+        let swaps = &mut self.swaps;
+        let mut put = |m: &mut Mesh, k: usize, t: &[Vertex]| {
+            let old = &mut m.v[k..k + 3];
+            if vertex_bytes(old) == vertex_bytes(t) { return; }
+            swaps.push(Swap { face: k as i32, old: [old[0], old[1], old[2]] });
+            old.copy_from_slice(t);
+        };
+        let mut at = self.base_size + self.rocks[..fresh.start].iter().map(|r| r.room).sum::<usize>();
+        for (i, r) in self.rocks.iter_mut().enumerate().skip(fresh.start) {
+            let struck = fresh.contains(&i);
+            // The rocks behind stay where they are unless the stretch grew.
+            if !struck && r.first_extra as usize == at { return; }
+            if struck {
+                r.stamp = self.revision;
+                for (f, t) in r.faces.iter().zip(r.skin.v.chunks_exact(3)) { put(m, f.face as usize, t); }
+            }
+            let extra = r.spread();
+            (r.first_extra, r.room) = (at as i32, extra.len());
+            if m.v.len() < at + extra.len() { m.v.resize(at + extra.len(), r.original.v[0]); }
+            for (k, t) in extra.chunks_exact(3).enumerate() { put(m, at + 3 * k, t); }
+            at += extra.len();
+        }
+        for (k, t) in m.v[at..].chunks_exact(3).enumerate() { swaps.push(Swap { face: (at + 3 * k) as i32, old: [t[0], t[1], t[2]] }); }
+        m.v.truncate(at);
     }
+    /// Scenery was added behind the faces that the rocks have gained. Move
+    /// those faces to the end again, so that no blow takes it for its own.
+    pub fn make_room(&mut self, m: &mut Mesh) {
+        self.scenery += 1;
+        self.revision += 1;
+        let gained: usize = self.rocks.iter().map(|r| r.room).sum();
+        let added = m.v.len().saturating_sub(self.base_size + gained);
+        if self.base_size == 0 || added == 0 { return; }
+        m.v[self.base_size..].rotate_left(gained);
+        self.base_size += added;
+        for r in &mut self.rocks { r.first_extra += added as i32; }
+    }
+    /// The faces replaced since the last call, or None if there are so many
+    /// that it is quicker to read the whole mesh again.
+    pub fn swapped(&mut self) -> Option<Vec<Swap>> { Some(std::mem::take(&mut self.swaps)).filter(|s| s.len() < 30000) }
     /// Reconstruct everything from the persistent state of the rocks.
     pub fn restore<W: StoneWorld + ?Sized>(w: &mut W) -> bool {
         let scene = w.scene();
@@ -198,7 +276,8 @@ impl StoneDamage {
             mineral::rebuild(&mut r, None);
             *saved = r;
         }
-        damage.publish(props);
+        damage.publish(props, 0..damage.rocks.len());
+        damage.scenery += 1;
         true
     }
     pub fn strike<W: StoneWorld + ?Sized>(w: &mut W, hit: &StoneStrike) -> StoneEffect {
@@ -230,7 +309,9 @@ impl StoneDamage {
         if rock.front.is_some() {
             return Some((StoneEffect{source:rock.source,hardness:rock.hardness,normal:aim.normal,..Default::default()},vec![]))
         }
-        if let Some(est)=crate::cleavage::estimate(rock,aim,normal_work,hit.area,||true)
+        // The shock of a bullet has passed before a long crack can follow it.
+        let slow = if hit.driver == StoneDriver::Shot { 0.05 * normal_work } else { normal_work };
+        if let Some(est)=crate::cleavage::estimate(rock,aim,slow,hit.area,||true)
             && (est.work>0. || est.result.failed) {
             let out=StoneEffect{work:est.work,normal:aim.normal,source:rock.source,hardness:rock.hardness,..Default::default()};
             let (state, failed) = (est.state.clone(), est.result.failed);
@@ -247,7 +328,7 @@ impl StoneDamage {
         let result = Self::excavate(rock, w, aim, offset, budget);
         // A new rock is not recorded until some work has been spent on it.
         if known.is_none() && result.as_ref().is_none_or(|(out, _)| out.work <= 0.) { self.rocks.pop(); }
-        if result.as_ref().is_some_and(|(out, _)| out.changed()) { self.publish(mesh); }
+        if result.as_ref().is_some_and(|(out, _)| out.changed()) { self.publish(mesh, index..index + 1); }
         else if result.as_ref().is_some_and(|(out, _)| out.work > 0.) { self.crack_revision += 1; }
         result
     }
@@ -326,7 +407,7 @@ impl StoneDamage {
         chip.pose.origin = Y * offset;
         chip.matter.ore = ((f.ore / 1e6).round() as i64).min(mg as i64);
         debris.launch(chip);
-        damage.publish(mesh);
+        damage.publish(mesh, idx..idx + 1);
         Some(out)
     }
     fn excavate<W: StoneWorld + ?Sized>(rock: &mut StoneRock, w: &W, aim: mineral::Aim, offset: f32, budget: f32) -> Option<(StoneEffect, Vec<WoodChip>)> {
@@ -453,6 +534,44 @@ pub mod mineral {
     #[derive(Clone, Copy, Debug)]
     pub struct Surface { pub face: i32, pub a: V3, pub b: V3, pub c: V3, pub lo: V3, pub hi: V3, pub reverse: bool }
     impl Surface { #[inline(always)] pub(crate) fn touches(&self, lo: V3, hi: V3) -> bool { !self.lo.gt(hi).any() && !self.hi.lt(lo).any() } }
+
+    /// Bounds of runs of neighbouring faces, halved down to a few at a time.
+    /// Faces are visited in their own order, so a search finds just what a
+    /// walk over all of them would.
+    #[derive(Clone, Debug, Default)]
+    pub(crate) struct Crust { runs: Vec<(V3, V3)>, leaves: usize }
+    impl Crust {
+        const RUN: usize = 6;
+        fn new(faces: &[Surface]) -> Crust {
+            let leaves = faces.len().div_ceil(Self::RUN).max(1).next_power_of_two();
+            let mut runs = vec![(V3::splat(f32::INFINITY), V3::splat(f32::NEG_INFINITY)); 2 * leaves];
+            for (run, faces) in runs[leaves..].iter_mut().zip(faces.chunks(Self::RUN)) {
+                for f in faces { *run = (vmin(run.0, f.lo), vmax(run.1, f.hi)); }
+            }
+            for i in (1..leaves).rev() { runs[i] = (vmin(runs[2 * i].0, runs[2 * i + 1].0), vmax(runs[2 * i].1, runs[2 * i + 1].1)); }
+            Crust { runs, leaves }
+        }
+        /// Visit the faces of every run that `may` hold what is looked for,
+        /// until `visit` returns false.
+        #[inline(always)] fn search(&self, faces: &[Surface], may: impl Fn(V3, V3) -> bool, mut visit: impl FnMut(usize, &Surface) -> bool) {
+            let mut open = [0u32; 40];
+            let mut n = 1;
+            open[0] = 1;
+            while n > 0 {
+                n -= 1;
+                let i = open[n] as usize;
+                let (lo, hi) = self.runs[i];
+                if lo.x > hi.x || !may(lo, hi) { continue; }
+                if i < self.leaves { (open[n], open[n + 1]) = (2 * i as u32 + 1, 2 * i as u32); n += 2; continue; }
+                let first = (i - self.leaves) * Self::RUN;
+                for (k, f) in faces[first..min(first + Self::RUN, faces.len())].iter().enumerate() { if !visit(first + k, f) { return; } }
+            }
+        }
+        /// Every face whose own bounds meet the box.
+        #[inline(always)] fn touching(&self, faces: &[Surface], lo: V3, hi: V3, mut visit: impl FnMut(usize, &Surface)) {
+            self.search(faces, |a, b| !a.gt(hi).any() && !b.lt(lo).any(), |i, f| { if f.touches(lo, hi) { visit(i, f); } true });
+        }
+    }
 
     /// A sea cliff can span billions of potential addresses at the same
     /// pitch as a hand flake. Map touched 16^3 tiles only on those outcrops.
@@ -689,6 +808,7 @@ pub mod mineral {
             r.faces.push(Surface { face: (start + i * 3) as i32, a, b, c, lo: vmin(a, vmin(b, c)), hi: vmax(a, vmax(b, c)), reverse: false });
         }
         r.skin = r.original.clone();
+        r.crust = Crust::new(&r.faces);
         Some(r)
     }
 
@@ -701,10 +821,12 @@ pub mod mineral {
             a.z + (p.y - a.y) * ((b.z - a.z) / (b.y - a.y)) > p.z
         };
         let ray = v3(f32::INFINITY, p.y, p.z);
-        r.faces.iter().filter(|f| f.touches(p, ray) && (right(f.a, f.b) ^ right(f.b, f.c) ^ right(f.c, f.a)) && {
+        let mut inside = false;
+        r.crust.touching(&r.faces, p, ray, |_, f| inside ^= (right(f.a, f.b) ^ right(f.b, f.c) ^ right(f.c, f.a)) && {
             let n = cross(f.b - f.a, f.c - f.a);
             f.a.x - (n.y * (p.y - f.a.y) + n.z * (p.z - f.a.z)) / n.x > p.x
-        }).count() & 1 == 1
+        });
+        inside
     }
 
     #[derive(Clone, Copy)]
@@ -734,7 +856,11 @@ pub mod mineral {
         if !upper { for t in &mut out[first..] { t.swap(1, 2); } }
         area
     }
-    pub(crate) fn touching(r: &StoneRock, lo: V3, hi: V3) -> Vec<Surface> { r.faces.iter().filter(|f| f.touches(lo, hi)).copied().collect() }
+    pub(crate) fn touching(r: &StoneRock, lo: V3, hi: V3) -> Vec<Surface> {
+        let mut near = vec![];
+        r.crust.touching(&r.faces, lo, hi, |_, f| near.push(*f));
+        near
+    }
     /// Roughly how much of a cell is rock, from the depth of its site.
     pub(crate) fn occupancy(r: &StoneRock, base: V3) -> f32 {
         let p = r.grid.site(base);
@@ -777,9 +903,18 @@ pub mod mineral {
         if boundary.len() < 2 { return 0.; }
         let (x0, x1) = stops.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &x| (lo.min(x), hi.max(x)));
         let mut shell: Vec<Edge> = vec![];
-        for f in &r.faces {
+        // Leave out runs of faces that lie clear of the plane, or beside the
+        // polygon. The slack covers any rounding in the tests below.
+        let may = |lo: V3, hi: V3| {
+            let (c, h) = ((lo + hi) * 0.5 - origin, (hi - lo) * 0.5);
+            let slack = 0.02 + 1.0e-5 * (reduce_max(vmax(vmax(lo, -lo), vmax(hi, -hi))) + reduce_max(vmax(origin, -origin)));
+            let reach = |axis: V3| dot(h, vmax(axis, -axis)) + slack * (axis.x.abs() + axis.y.abs() + axis.z.abs());
+            let (side, wide) = (dot(c, u), reach(u));
+            dot(c, n).abs() <= reach(n) && side - wide < x1 && side + wide > x0
+        };
+        r.crust.search(&r.faces, may, |_, f| {
             let (da, db, dc) = (dot(f.a - origin, n), dot(f.b - origin, n), dot(f.c - origin, n));
-            if (da <= 0.) == (db <= 0.) && (db <= 0.) == (dc <= 0.) { continue; }
+            if (da <= 0.) == (db <= 0.) && (db <= 0.) == (dc <= 0.) { return true; }
             // Exactly two of the edges cross the plane.
             let mut points = [V2::ZERO; 2];
             let mut count = 0;
@@ -787,7 +922,7 @@ pub mod mineral {
                 if (h <= 0.) != (j <= 0.) { points[count] = flatten(Polygon::crossing(a, b, h, j)); count += 1; }
             }
             let s = Edge::new(points[0], points[1]);
-            if s.a.x >= x1 || s.b.x <= x0 || s.b.x <= s.a.x { continue; }
+            if s.a.x >= x1 || s.b.x <= x0 || s.b.x <= s.a.x { return true; }
             shell.push(s);
             stops.extend([s.a.x, s.b.x].iter().filter(|&&x| x > x0 && x < x1));
             // The order of shell and panel lines can change only at a
@@ -801,7 +936,8 @@ pub mod mineral {
                 let x = (s.a.x as f64 + (s.b.x - s.a.x) as f64 * cross2(e.a - s.a, e.b - e.a) / det) as f32;
                 if x > low && x < high { stops.push(x); }
             }
-        }
+            true
+        });
         if shell.is_empty() { return 0.; }
         stops.sort_unstable_by(f32::total_cmp);
         let mut crossing: Vec<(f64, usize)> = vec![];
@@ -838,13 +974,12 @@ pub mod mineral {
         let g = &r.grid;
         let (lo, hi) = (base - MARGIN, base + 1. + MARGIN);
         let mut grain = None;
-        for (i, f) in r.faces.iter().enumerate() {
-            if !f.touches(lo, hi) { continue; }
+        r.crust.touching(&r.faces, lo, hi, |i, f| {
             let mut p = Polygon::of(&[f.a, f.b, f.c]);
             grain.get_or_insert_with(|| cells::Cell::new(&g.structure.field, base)).exterior(&mut p);
             let p = p.points();
             for j in 2..p.len() { if f.reverse { visit(i, p[0], p[j], p[j - 1]) } else { visit(i, p[0], p[j - 1], p[j]) } }
-        }
+        });
     }
 
     /// Occupied volume in cubic pitches, and the area touching each neighbour.
@@ -865,7 +1000,7 @@ pub mod mineral {
         let mut grain = Grain::default();
         let (lo, hi) = (base - MARGIN - 0.001, base + 1.001 + MARGIN);
         let center = g.site(base);
-        let near: Vec<Surface> = r.faces.iter().filter(|f| f.touches(lo, hi)).copied().collect();
+        let near = touching(r, lo, hi);
         if near.is_empty() && !enclosed(r, center) { return grain; }
         let mut six_volume = 0f64;
         if !near.is_empty() { exterior(r, base, |_, a, b, c| six_volume += dot(a - center, cross(b - a, c - a)) as f64); }
@@ -1100,6 +1235,15 @@ pub mod mineral {
             let base = g.base(id);
             measure_with(self.r, base, |side| self.grains.get(&g.find(g.step(base, side))))
         }
+        /// Measure cells that will probably be asked for, side by side. The
+        /// result of each depends on the rock alone.
+        fn measure_ahead(&mut self, ids: impl Iterator<Item = i32>) {
+            let ids: Vec<i32> = ids.filter(|id| !self.grains.contains_key(id)).take(64).collect();
+            if ids.len() < 8 { return; }
+            let mut batch = vec![Grain::default(); ids.len()];
+            striped(&mut batch, min(8, ids.len() / 2), |i, grain| *grain = self.fresh(ids[i]));
+            self.grains.extend(ids.into_iter().zip(batch));
+        }
         fn atom(&mut self, id: i32) -> &Atom {
             if !self.grains.contains_key(&id) { let grain = self.fresh(id); self.grains.insert(id, grain); }
             &self.grains[&id].atom
@@ -1166,7 +1310,7 @@ pub mod mineral {
             let (g, aim) = (&self.r.grid, &self.aim);
             let d = (g.site_center(base) - aim.point) / g.pitch;
             let z = max(0., -dot(d, aim.normal));
-            let depth = match aim.driver { StoneDriver::Pick => 0.81, StoneDriver::Axe => 1.9, StoneDriver::Timber => 3.25 };
+            let depth = match aim.driver { StoneDriver::Pick => 0.81, StoneDriver::Axe => 1.9, StoneDriver::Timber => 3.25, StoneDriver::Shot => 14. };
             let tangent = d - aim.incoming * max(0., dot(aim.incoming, d));
             (length_squared(tangent) + sq(z) * depth + 0.35 * sq(dot(g.frame.y, d))) * self.strength(base)
         }
@@ -1188,13 +1332,7 @@ pub mod mineral {
                 // Measure immutable geometry for a small batch of candidates
                 // ahead of it. No work, wear or page addresses change here.
                 if !PREVIEW && front.len() >= 16 && !self.grains.contains_key(&id) {
-                    let ahead = front.iter().map(|n| n.0.1).filter(|id| !self.grains.contains_key(id));
-                    let ids: Vec<i32> = std::iter::once(id).chain(ahead).take(64).collect();
-                    if ids.len() >= 8 {
-                        let mut batch = vec![Grain::default(); ids.len()];
-                        striped(&mut batch, min(8, ids.len() / 2), |i, grain| *grain = self.fresh(ids[i]));
-                        self.grains.extend(ids.into_iter().zip(batch));
-                    }
+                    self.measure_ahead(std::iter::once(id).chain(front.iter().map(|n| n.0.1)));
                 }
                 let atom = *self.atom(id);
                 if atom.fill <= CONTACT { continue; }
@@ -1225,77 +1363,103 @@ pub mod mineral {
             self.unsupported();
             self.pieces()
         }
-        /// A fragment can be severed without being crushed. Flood from the
-        /// broken faces and release small islands which have lost every path
-        /// to the bulk stone surrounding the excavation.
+        /// A fragment can be severed without being crushed. Search from every
+        /// cell around the hole at once, the smallest search first. Searches
+        /// that meet have found one piece. One that runs out of cells has
+        /// found an island, which is released. The last one left is the rock,
+        /// and of that only what lies near the hole was looked at.
         fn unsupported(&mut self) {
-            let mut cuboid = shaping::Extents::default();
-            for &id in self.r.removed.iter().chain(&self.freed) { cuboid.add(self.r.grid.base(id)); }
-            let mut held = FastSet::default();
-            let mut seeds = vec![];
+            /// A piece that takes longer to walk over counts as held. That is
+            /// about six kilograms. Larger ones part along a crack instead.
+            const LIMIT: usize = 40000;
+            #[derive(Default)]
+            struct Search { cells: Vec<i32>, open: Vec<i32>, deep: Vec<i32>, done: bool, heavy: bool }
+            fn root(up: &mut [usize], mut i: usize) -> usize { while up[i] != i { up[i] = up[up[i]]; i = up[i]; } i }
+            let mut all: Vec<Search> = vec![];
+            let mut owner: FastMap<i32, usize> = FastMap::default();
             for i in 0..self.freed.len() {
                 let id = self.freed[i];
                 let links = self.atom(id).links;
                 for side in 0..SIDES {
                     if links[side] <= CONTACT { continue; }
                     let next = self.r.grid.neighbor(id, side);
-                    if self.present(next) && !self.bulk(&cuboid, &held, next) { seeds.push(next); }
+                    if !self.present(next) || owner.contains_key(&next) { continue; }
+                    owner.insert(next, all.len());
+                    all.push(Search { cells: vec![next], open: vec![next], ..Search::default() });
                 }
             }
-            for seed in seeds {
-                if !self.present(seed) || self.bulk(&cuboid, &held, seed) || self.supported(&cuboid, &mut held, seed) { continue; }
-                let mut visited = FastSet::from_iter([seed]);
-                let mut open = vec![seed];
-                let mut attached = false;
-                let mut at = 0;
-                'flood: while at < open.len() {
-                    let id = open[at];
-                    at += 1;
-                    let links = self.atom(id).links;
-                    for side in 0..SIDES {
-                        if links[side] <= CONTACT { continue; }
+            let mut up: Vec<usize> = (0..all.len()).collect();
+            loop {
+                let going: Vec<usize> = (0..all.len()).filter(|&i| up[i] == i && !all[i].done).collect();
+                // A search is over when it is the only one. If the rock has
+                // been found already, even the last one has to run its course.
+                let known = (0..all.len()).any(|i| up[i] == i && all[i].heavy);
+                if going.len() + (known as usize) < 2 { break; }
+                let least = going.iter().map(|&i| all[i].cells.len()).min().unwrap();
+                let mut front: Vec<(usize, i32, bool)> = vec![];
+                for i in going {
+                    let s = &mut all[i];
+                    if s.cells.len() > 2 * least { continue; }
+                    if s.cells.len() > LIMIT { (s.done, s.heavy) = (true, true); continue; }
+                    // A deep cell surely holds the six nearest. Whether it
+                    // also holds the others only matters if that leads nowhere.
+                    let (open, late) = (std::mem::take(&mut s.open), !s.deep.is_empty());
+                    if !open.is_empty() { front.extend(open.into_iter().map(|id| (i, id, !self.grains.contains_key(&id) && self.deep(id)))); }
+                    else if late { front.extend(std::mem::take(&mut s.deep).into_iter().map(|id| (i, id, false))); }
+                    else { s.done = true; }
+                }
+                self.measure_ahead(front.iter().filter(|f| !f.2).map(|f| f.1));
+                for (i, id, deep) in front {
+                    let mut i = root(&mut up, i);
+                    let links = if deep { all[i].deep.push(id); None } else { Some(self.atom(id).links) };
+                    for side in 0..if deep { 6 } else { SIDES } {
+                        if links.is_some_and(|l| l[side] <= CONTACT) { continue; }
                         let next = self.r.grid.neighbor(id, side);
                         if !self.present(next) { continue; }
-                        if self.bulk(&cuboid, &held, next) { attached = true; break 'flood; }
-                        if visited.insert(next) { open.push(next); }
+                        let Some(&other) = owner.get(&next) else {
+                            owner.insert(next, i);
+                            all[i].cells.push(next);
+                            all[i].open.push(next);
+                            continue;
+                        };
+                        let j = root(&mut up, other);
+                        if i == j { continue; }
+                        let (keep, gone) = if all[i].cells.len() >= all[j].cells.len() { (i, j) } else { (j, i) };
+                        let g = std::mem::take(&mut all[gone]);
+                        let k = &mut all[keep];
+                        k.cells.extend(g.cells);
+                        k.open.extend(g.open);
+                        k.deep.extend(g.deep);
+                        k.heavy |= g.heavy;
+                        k.done = k.heavy;
+                        up[gone] = keep;
+                        i = keep;
                     }
                 }
-                if attached { held.extend(open); } else { for id in open { if self.atom(id).fill > 0. { self.release(id); } } }
+            }
+            let mut islands: Vec<Vec<i32>> = vec![];
+            let mut rock = false;
+            for (i, s) in all.into_iter().enumerate() {
+                if up[i] != i { continue; }
+                if s.done && !s.heavy { islands.push(s.cells); } else { rock = true; }
+            }
+            // What is left of a small rock can be walked over to the end.
+            if !rock && let Some(k) = (0..islands.len()).max_by_key(|&k| (islands[k].len(), Reverse(k))) { islands.remove(k); }
+            for mut cells in islands {
+                cells.sort_unstable();
+                for id in cells { if self.atom(id).fill > 0. { self.release(id); } }
             }
         }
-        fn bulk(&self, cuboid: &shaping::Extents, held: &FastSet<i32>, id: i32) -> bool {
-            let q = self.r.grid.base(id);
-            q.lt(cuboid.lo).any() || q.gt(cuboid.hi).any() || held.contains(&id)
-        }
-        /// A short chain of intact faces to the bulk proves support.
-        /// Check only the necessary bisectors, avoiding a complete volume
-        /// solve for every interior cell. The island search still decides
-        /// whenever a straight path cannot prove attachment.
-        fn supported(&mut self, cuboid: &shaping::Extents, held: &mut FastSet<i32>, seed: i32) -> bool {
-            for side in 0..SIDES {
-                let next = self.r.grid.neighbor(seed, side);
-                if self.present(next) && self.bulk(cuboid, held, next) && self.connected(seed, side) { held.insert(seed); return true; }
-            }
-            let p = self.r.grid.base(seed);
-            let mut ways = [0, 1, 2, 3, 4, 5].map(|side| (if side & 1 == 0 { p[side / 2] - cuboid.lo[side / 2] } else { cuboid.hi[side / 2] - p[side / 2] } as i32, side));
-            ways.sort_unstable();
-            for (distance, side) in ways {
-                let mut path = vec![seed];
-                for _ in 0..=min(64, distance) {
-                    let id = path[path.len() - 1];
-                    let next = self.r.grid.neighbor(id, side);
-                    if !self.present(next) || !self.connected(id, side) { break; }
-                    if self.bulk(cuboid, held, next) { held.extend(path); return true; }
-                    path.push(next);
-                }
-            }
-            false
-        }
-        fn connected(&self, id: i32, side: usize) -> bool {
-            (match self.grains.get(&id) {
-                Some(grain) => grain.atom.links[side],
-                None => panel(self.r, &self.r.faces, self.r.grid.base(id), side, &mut vec![]),
-            }) > CONTACT
+        /// Whether a cell lies so deep that no skin of the rock passes through
+        /// it. It is whole then, and holds on to all of its neighbours.
+        fn deep(&self, id: i32) -> bool {
+            let base = self.r.grid.base(id);
+            let mut clear = true;
+            self.r.crust.search(&self.r.faces, |a, b| !a.gt(base + 1. + MARGIN).any() && !b.lt(base - MARGIN).any(), |_, f| {
+                clear = !f.touches(base - MARGIN, base + 1. + MARGIN);
+                clear
+            });
+            clear && enclosed(self.r, self.r.grid.site(base))
         }
         /// Connected groups of released cells.
         fn pieces(&self) -> Vec<Vec<i32>> {

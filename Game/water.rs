@@ -393,6 +393,15 @@ impl WaterSystem {
         }
         self.revision += 1;
     }
+    /// Rock that no water has come near can change without a new survey.
+    pub fn rock_changed(&mut self, m: &Mesh, swaps: &[crate::contact::Swap], revision: i32) {
+        if self.stone != Some(revision - 1) || self.inspected.is_empty() { return; }
+        let met = |t: &[Vertex]| ContactIndex::reach(t, true).is_some_and(|[x0, x1, z0, z1]|
+            (z0..=z1).any(|z| (x0..=x1).any(|x| self.inspected[(z * ContactIndex::N + x) as usize])));
+        if swaps.iter().any(|s| s.was().is_some_and(met) || s.new(m).is_some_and(met)) { return; }
+        self.projected.resize(m.v.len() / 3, false);
+        self.stone = Some(revision);
+    }
     pub fn barriers(w: &mut World) {
         let World { water, rock_index: grid, props, housing, rock_revision, .. } = w;
         if water.stone != Some(*rock_revision) {

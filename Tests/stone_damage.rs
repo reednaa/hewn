@@ -11,6 +11,8 @@ struct Outcrop {
     contact: StoneContact,
     index: ContactIndex,
     a: V3, b: V3,
+    /// Blows that the indexes followed face by face.
+    followed: i32,
 }
 impl TimberWorld for Outcrop {
     fn ground(&self, _: f32, _: f32) -> f32 { -0.56 }
@@ -23,7 +25,7 @@ impl StoneWorld for Outcrop {
 impl Outcrop {
     fn new() -> Outcrop {
         let mut w = Outcrop { props: Mesh::default(), debris: WoodDebris::default(), supports: vec![V2::ZERO, v2(0.273, 0.)], damage: StoneDamage::default(),
-            contact: StoneContact::default(), index: ContactIndex::new(), a: v3(-1.142, 0.523, 1.749), b: v3(1.177, 0.309, 1.627) };
+            contact: StoneContact::default(), index: ContactIndex::new(), a: v3(-1.142, 0.523, 1.749), b: v3(1.177, 0.309, 1.627), followed: 0 };
         let mut rng = RNG { seed: 1947 };
         w.props.stone(&mut rng, w.a, v3(0.42, 0.476, 0.446), 0x978485);
         let second = w.props.v.len();
@@ -33,6 +35,7 @@ impl Outcrop {
         w
     }
     fn index_rocks(&mut self) {
+        self.damage.swapped();
         self.contact.build(&self.props);
         self.index.build(&self.props, 0, true);
         self.index.shifts = vec![stone_offset(self, 1)];
@@ -45,7 +48,22 @@ impl Outcrop {
     fn aim(&self, target: V3, outward: V3, joules: f32) -> StoneStrike { self.aim_with(target, outward, joules, StoneDriver::Pick) }
     fn strike(&mut self, hit: &StoneStrike) -> StoneEffect {
         let result = StoneDamage::strike(self, hit);
-        if result.changed() { self.index_rocks(); }
+        if result.changed() {
+            // The indexes follow the replaced faces alone. They have to end
+            // up as if they had read the whole mesh.
+            // Only a huge blow replaces so many that they are read anew.
+            let Some(swaps) = self.damage.swapped() else { self.index_rocks(); return result };
+            assert!(!swaps.is_empty());
+            self.followed += 1;
+            self.index.patch(&self.props, &swaps, true);
+            self.contact.patch(&self.props, &swaps);
+            let (index, contact) = (self.index.clone(), self.contact.clone());
+            self.index_rocks();
+            assert!(index.bins == self.index.bins && format!("{:?}", index.bounds) == format!("{:?}", self.index.bounds), "Face bins differ from a full build");
+            assert!(contact.matches(&self.contact), "Height grid differs from a full build");
+            // Carry on with the patched ones, so that patches pile up.
+            (self.index.bins, self.index.bounds, self.contact) = (index.bins, index.bounds, contact);
+        }
         result
     }
     fn check(&self) {
@@ -164,6 +182,60 @@ fn material() {
         result.milligrams
     });
     assert!(pick > axe && axe > wood);
+    // A rifle bullet at 200 m, 7.95 g at 539 m/s, against the dish that was
+    // measured in sandstone: 40 mm across and 5 mm deep, so 2 to 3 cm3.
+    let mut taken = vec![];
+    for (rock, n) in [(0, Y), (0, X), (0, -Z), (1, Y), (1, X), (1, Z)] {
+        let mut w = Outcrop::new();
+        let at = if rock == 0 { w.a } else { w.b + Y * stone_offset(&w, 1) };
+        let mut hit = StoneStrike { area: 4.9e-5, ..w.aim_with(at, n, 0.5 * 0.00795 * 539. * 539., StoneDriver::Shot) };
+        let [p, q, s] = [0, 1, 2].map(|j| w.props.v[hit.face as usize + j].pos());
+        hit.motion = -face(p, q, s);
+        let result = w.strike(&hit);
+        w.check();
+        let r = &w.damage.rocks[0];
+        assert!(r.source == result.source && !r.propagating(), "One bullet splits no boulder");
+        let shape: Vec<V3> = r.removed.iter().map(|&id| r.grid.center(id) + Y * stone_offset(&w, r.anchor) - hit.point).collect();
+        let wide = shape.iter().map(|&d| length(d - hit.motion * dot(d, hit.motion))).fold(0., max);
+        taken.push((result.milligrams as f32 * 1e-3 / r.density * 1e3, 2000. * wide + 4., 1000. * result.depth, r.hardness * 1e-6));
+    }
+    for (volume, wide, deep, hard) in &taken {
+        println!("  a bullet took {volume:.1} cm3, {wide:.0} mm across and {deep:.0} mm deep, from stone of {hard:.0} MPa");
+        assert!((0.8..6.).contains(volume) && (20. ..70.).contains(wide) && (3. ..16.).contains(deep));
+    }
+}
+/// Scenery that comes later belongs to no rock, whatever the rocks gained.
+fn additions() {
+    let mut w = Outcrop::new();
+    let hit = |w: &Outcrop, n: V3| w.aim_with(w.a, n, 2000., StoneDriver::Shot);
+    for n in [Y, X] { let h = hit(&w, n); assert!(w.strike(&h).changed()); }
+    let mut wall = Mesh::default();
+    wall.stone(&mut RNG { seed: 5 }, v3(3., 0.4, 1.), V3::splat(0.3), 0x909090);
+    w.props.v.extend_from_slice(&wall.v);
+    w.damage.make_room(&mut w.props);
+    w.index_rocks();
+    let there = |w: &Outcrop| w.props.v.windows(wall.v.len()).any(|v| vertex_bytes(v) == vertex_bytes(&wall.v));
+    assert!(there(&w));
+    for n in [-X, unit(X + Y), unit(Y - X)] { let h = hit(&w, n); assert!(w.strike(&h).changed() && there(&w), "A blow took faces that are not its own"); }
+    let h = w.aim_with(v3(3., 0.4, 1.), Y, 2000., StoneDriver::Shot);
+    assert!(w.strike(&h).changed() && w.damage.rocks.len() == 2, "New stone can be struck like any other");
+    w.check();
+}
+/// Marks all around a boulder don't loosen what lies between them.
+fn surrounded() {
+    let mut w = Outcrop::new();
+    let mut struck = 0;
+    for i in 0..40 {
+        // Evenly over the sphere, but for what the ground hides.
+        let y = 1. - 1.5 * (i as f32 + 0.5) / 40.;
+        let n = radial(i as f32 * 2.399963) * (1. - y * y).sqrt() + Y * y;
+        let hit = w.aim_with(w.a, n, 2000., StoneDriver::Shot);
+        struck += w.strike(&hit).changed() as i32;
+    }
+    w.check();
+    let r = &w.damage.rocks[0];
+    println!("  {struck} rounds from all sides took {:.2} of {:.0} kg", r.milligrams as f32 * 1e-6, r.original_milligrams as f32 * 1e-6);
+    assert!(w.damage.rocks.len() == 1 && struck > 30 && r.milligrams < 40 * 30000 && r.remaining() * 50 > 49 * r.original_milligrams);
 }
 
 fn replay() {
@@ -305,6 +377,8 @@ fn irregular_section() {
     w.check();
 }
 fn main() {
+    surrounded();
+    additions();
     irregular_section();
     scored_section();
     wide_grid();

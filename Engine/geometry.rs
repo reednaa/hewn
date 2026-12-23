@@ -87,16 +87,19 @@ impl Geometry {
         Ok(())
     }
     pub fn set(&mut self, device: &DeviceRef, mesh: &Mesh) -> Res {
-        self.count = mesh.v.len() as i32;
+        // Nothing is drawn if the new buffer can't be had.
+        self.count = 0;
         self.worked = has_finish(&mesh.v);
-        if self.count != 0 {
+        if !mesh.v.is_empty() {
             self.vertices = Some(Buffer::with(device, &mesh.v).ok_or_else(|| Error::new("Vertex allocation failed"))?);
         }
+        self.count = mesh.v.len() as i32;
         Ok(())
     }
     /// Publish `mesh` in spatial clusters. With `anchored`, `classify`
     /// divides the triangles between both streams, see `Batches::group`.
-    pub fn group(&mut self, anchored: Option<&mut Geometry>, device: &DeviceRef, mesh: &Mesh, classify: impl Fn(&Vertex) -> i32 + Sync) -> Res {
+    pub fn group(&mut self, anchored: Option<&mut Geometry>, device: &DeviceRef, mesh: &Mesh, places: Option<&mut Vec<i32>>,
+                 classify: impl Fn(usize, &Vertex) -> i32 + Sync) -> Res {
         self.worked = has_finish(&mesh.v);
         let mut failure = None;
         let mut spare = [Vec::new(), Vec::new()];
@@ -104,7 +107,7 @@ impl Geometry {
         let (mut second, mut anchors) = (None, None);
         if let Some(g) = anchored { second = Some((&mut g.vertices, &mut g.count)); anchors = Some(&mut g.batches); }
         let mut streams = [Some((&mut self.vertices, &mut self.count)), second];
-        Batches::group(mesh, &mut self.batches, anchors, classify, |kind, n| {
+        Batches::group(mesh, &mut self.batches, anchors, places, classify, |kind, n| {
             let (vertices, count) = streams[kind].take().unwrap();
             allocate(device, vertices, count, n).unwrap_or_else(|e| {
                 // Finish the sort in memory that is never drawn, then report.
@@ -115,6 +118,13 @@ impl Geometry {
             })
         });
         failure.map_or(Ok(()), Err)
+    }
+    /// Bend the triangles that start at these vertices, besides what is bent
+    /// already.
+    pub fn bend(&mut self, places: impl Iterator<Item = i32>) {
+        self.bent.extend(places.map(|k| (k, k + 3)));
+        self.bent.sort_unstable();
+        self.bent.dedup_by(|next, last| { let joined = next.0 <= last.1; if joined { last.1 = last.1.max(next.1); } joined });
     }
     pub fn draw(&self, e: &EncoderRef, view: Option<&Frustum>) { self.draw_with(e, view, false) }
     /// `draw`, leaving out the bent intervals when `dynamic`.
