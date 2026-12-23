@@ -411,6 +411,8 @@ impl Forest {
         self.feedback = if result.grams==0 {"Fibres tearing".into()}else{format!("Cut   {} g of wood", result.grams)};
         let aim = unit(contact.motion);
         let impulse = aim * contact.momentum;
+        // A light twig leaves the blade no faster than the blade drives it.
+        let incoming = length(contact.motion);
         let mut loose = Downwood::default();
         if result.separated {
             self.last.released = match &mut prepared {
@@ -443,13 +445,13 @@ impl Forest {
         }
         if released {
             if prepared.is_none() { loose.wake(); } else if !loose.leaves.points.is_empty() { loose.leaves.fit(&loose.shape); }
-            loose.motion.bounded_impulse(&pose, contact.point, impulse * 0.45, contact.energy * 0.09);
+            loose.motion.receive_strike(&pose, contact.point, impulse * 0.45, contact.energy * 0.09, incoming);
         }
         // Even when fibres survive, a loose piece can roll or recoil.
         if let Some(b) = &mut body {
             let (push, work) = if released { (0.16, 0.04) } else { (0.37, 0.07) };
             if released { b.id = Self::cut_id(&mut self.cuts, origin); }
-            if b.wake() || released { b.motion.bounded_impulse(&b.pose, contact.point, impulse * push, contact.energy * work); }
+            if b.wake() || released { b.motion.receive_strike(&b.pose, contact.point, impulse * push, contact.energy * work, incoming); }
         }
         if released {
             self.feedback = if !rooted { "Timber separated" } else { "Branch detached" }.into();

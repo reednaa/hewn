@@ -67,8 +67,7 @@ Save before you quit. Use Command-S to save the current landscape and
 Command-O to restore it in the same mode and landscape. The saves for each
 practice are separate from your survival saves.
 
-Hewn reads previous version 12 saves. Saving adds inventory positions
-and quick slots. Use this build to reopen saves with that extra data.
+This build writes version 22 world saves. Recipe books are stored separately.
 Use 7, 8 and 9 to visit the cove, autumn river and tarn.
 Open Field/Growth.html in a browser and step through a cut with the
 arrow keys. Field/Growth.mp4 is the same recording without the readout.

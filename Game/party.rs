@@ -57,6 +57,17 @@ pub struct Party {
     pub aspect: f32,
     pub start: Option<Eye>,
 }
+/// Squared distance from the hips within which wood can touch a person.
+const REACH: f32 = 2.25;
+/// A point of falling material that could meet a person. Only a round of
+/// wood has a radius. Anything else may land on a corner, and spares no skin.
+#[derive(Clone, Copy)]
+struct Bump {
+    p: V3, v: V3, mass: f32, radius: f32, limb: i32,
+    /// Who could meet it, and how fast they move themselves.
+    person: u64, drift: V3,
+}
+
 impl World {
     pub fn join_player(&mut self, host: Eye, id: u64, name: &str, agent: bool) -> Res<usize> {
         if self.study || !self.body.active || self.body.practice || self.arm.active {
@@ -364,7 +375,7 @@ impl World {
             }
             for (k, &sample) in blade.samples.iter().enumerate().step_by(blade.samples.len().div_ceil(96)) {
                 let (p, q) = (a.frame.point(sample), b.frame.point(sample));
-                let velocity = (q - p) / dt;
+                let velocity = (q - p) / dt - body.drift;
                 let speed = length(velocity).min(if driven { 14. } else { 150. });
                 if speed < 0.21 {
                     continue;
@@ -417,6 +428,8 @@ impl World {
         if !self.body.active {
             return;
         }
+        let mut people = vec![];
+        self.each_body(|id, body| people.push((id, body.pose[anatomy::HIPS].origin, body.drift)));
         for i in 0..self.forest.wood.len() {
             let tree = &self.forest.wood[i];
             if !tree.moving() || tree.motion.mass <= 0. {
@@ -432,17 +445,25 @@ impl World {
                     let u = j as f32 / n as f32;
                     let local = blend(l.a, l.b, u);
                     let v = tree.velocity_at(k as i32, local);
-                    if length_squared(v) < 0.5 {
-                        continue;
+                    let radius = blend(l.r0, l.r1, u);
+                    let center = tree.point(k as i32, local);
+                    for &(person, hips, drift) in &people {
+                        let closing = v - drift;
+                        if length_squared(closing) < 0.5 {
+                            continue;
+                        }
+                        let n = unit(closing);
+                        let p = center + n * radius;
+                        if distance_squared(p, hips) <= REACH {
+                            let mass = tree.motion.felt_mass(&tree.pose, k as i32, p, n);
+                            contacts.push(Bump { p, v, mass, radius, limb: k as i32, person, drift });
+                        }
                     }
-                    let p = tree.point(k as i32, local) + unit(v) * blend(l.r0, l.r1, u);
-                    contacts.push((p, v));
                 }
             }
-            let mass = tree.motion.mass;
-            self.debris_hits(dt, &contacts, mass, |w, p, j| {
+            self.debris_hits(dt, &contacts, |w, bump, j| {
                 let tree = &mut w.forest.wood[i];
-                tree.motion.impulse(&tree.pose, p, j);
+                tree.motion.yield_to(&tree.pose, bump.limb, bump.p, j, bump.drift);
             });
         }
         for i in 0..self.housing.release.falling.chips.len() {
@@ -456,63 +477,69 @@ impl World {
                 .v
                 .iter()
                 .step_by(chip.shape.v.len().div_ceil(128).max(1))
-                .map(|a| {
+                .flat_map(|a| {
                     let p = chip.pose.point(a.pos());
-                    (p, chip.velocity + cross(chip.omega, p - chip.pose.origin))
+                    let v = chip.velocity + cross(chip.omega, p - chip.pose.origin);
+                    people.iter().map(move |&(person, _, drift)| Bump { p, v, mass, radius: 0., limb: -1, person, drift })
                 })
                 .collect();
-            self.debris_hits(dt, &contacts, mass, |w, _, j| w.housing.release.falling.chips[i].velocity += j / mass);
+            self.debris_hits(dt, &contacts, |w, _, j| w.housing.release.falling.chips[i].velocity += j / mass);
         }
     }
     /// A splinter of wood or stone in the air is as real as a falling tree.
     pub(crate) fn chip_contact(&mut self, dt: f32) {
         if self.forest.debris.airborne().is_empty() { return; }
         let mut near = vec![];
-        self.each_body(|_, b| near.push(b.pose[anatomy::HIPS].origin));
+        self.each_body(|_, b| near.push((b.pose[anatomy::HIPS].origin, b.drift)));
         if near.is_empty() { return; }
         let mut hits = vec![];
         for &i in self.forest.debris.airborne() {
             let c = &self.forest.debris.chips[i];
             let kg = c.milligrams as f32 * 1e-6;
-            // Too light to mark the skin.
-            if c.foliage || c.settled || c.shape.v.is_empty() || 0.5 * kg * length_squared(c.velocity) < 0.05 { continue; }
+            if c.foliage || c.settled || c.shape.v.is_empty() { continue; }
             // Many chips keep the coordinates of the solid they came from, so
             // the frame says nothing about where they are.
             let p = c.pose.point(shaping::bounds(&c.shape).mid());
             let reach = 1.5 + length(c.velocity) * dt;
-            if near.iter().any(|&q| distance_squared(p, q) < reach * reach) { hits.push((i, p, kg, c.velocity)); }
+            // Too light to mark the skin.
+            let marks = |drift| 0.5 * kg * length_squared(c.velocity - drift) >= 0.05;
+            if near.iter().any(|&(q, drift)| marks(drift) && distance_squared(p, q) < reach * reach) { hits.push((i, p, kg, c.velocity)); }
         }
         for (i, p, kg, v) in hits {
             // Whoever stands first in its way takes the blow.
-            let energy = 0.5 * kg * length_squared(v);
             let mut first: Option<(f32, u64)> = None;
             self.each_body(|id, body| { body.sweep(p, p + v * dt, 1., 0.015, |t| { if first.is_none_or(|f| t < f.0) { first = Some((t, id)); } 0. }); });
             let Some(body) = first.and_then(|(_, id)| self.person_mut(id)) else { continue };
+            let (drift, closing) = (body.drift, v - body.drift);
+            let energy = 0.5 * kg * length_squared(closing);
+            if energy < 0.05 { continue; }
             let path = body.sweep(p, p + v * dt, 1., 0.015, |_| energy);
             if path.initial <= 0. { continue; }
-            body.transfer(&path, v, kg);
-            self.forest.debris.chips[i].velocity = v * (path.energy / path.initial).sqrt();
+            body.transfer(&path, closing, kg);
+            self.forest.debris.chips[i].velocity = drift + closing * (path.energy / path.initial).sqrt();
         }
     }
-    fn debris_hits(&mut self, dt: f32, contacts: &[(V3, V3)], mass: f32, mut recoil: impl FnMut(&mut World, V3, V3)) {
+    fn debris_hits(&mut self, dt: f32, contacts: &[Bump], mut recoil: impl FnMut(&mut World, Bump, V3)) {
         let mut reactions = vec![];
-        self.each_body(|_, body| {
-            for &(p, v) in contacts {
-                if distance_squared(body.pose[anatomy::HIPS].origin, p) > 2.25 || length_squared(v) < 0.5 {
+        self.each_body(|id, body| {
+            for &bump in contacts.iter().filter(|b| b.person == id) {
+                let Bump { p, v, mass, radius, drift, .. } = bump;
+                let closing = v - drift;
+                if distance_squared(body.pose[anatomy::HIPS].origin, p) > REACH || length_squared(closing) < 0.5 {
                     continue;
                 }
                 let kg = mass * 6. / (mass + 6.);
-                let path = body.sweep(p, p + v * dt, 1., 0.015, |_| 0.5 * kg * length_squared(v));
+                let path = body.blow(p, p + v * dt, radius, 0.5 * kg * length_squared(closing));
                 if path.initial <= 0. {
                     continue;
                 }
-                body.transfer(&path, v, kg);
-                reactions.push((p, -v * kg * (1. - (path.energy / path.initial).sqrt())));
+                body.transfer(&path, closing, kg);
+                reactions.push((bump, -closing * kg * (1. - (path.energy / path.initial).sqrt())));
                 break;
             }
         });
-        for (p, j) in reactions {
-            recoil(self, p, j);
+        for (bump, j) in reactions {
+            recoil(self, bump, j);
         }
     }
 }
