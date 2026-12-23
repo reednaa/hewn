@@ -23,10 +23,10 @@ pub struct FarLand {
     ground: Geometry,
     pub blocks: Vec<Cluster>,
     plants: Geometry,
-    /// Trees of each plot, then its bushes and boulders.
-    plots: Vec<[Cluster; 2]>,
-    /// Plots that have grown show the real thing.
-    hidden: Vec<bool>,
+    /// Trees of each plot, its bushes, and its boulders.
+    plots: Vec<[Cluster; 3]>,
+    /// Whether the real plants and the real boulders are there instead.
+    hidden: Vec<[bool; 2]>,
 }
 
 fn leaf(m: &mut Mesh, a: V3, b: V3, c: V3, heart: V3, tint: C, low: f32, high: f32) {
@@ -157,20 +157,20 @@ impl FarLand {
         far.blocks = join(device, &mut far.ground, &sheets)?;
         drop(sheets);
         let e = Ecology::new(g);
-        let mut parts = vec![Mesh::default(); 2 * plots.count()];
-        let mut pairs: Vec<&mut [Mesh]> = parts.chunks_mut(2).collect();
+        let mut parts = vec![Mesh::default(); 3 * plots.count()];
+        let mut pairs: Vec<&mut [Mesh]> = parts.chunks_mut(3).collect();
         work_each(&mut pairs, |k, pair| {
-            let (trees, small) = pair.split_at_mut(1);
+            let [trees, small, stones] = pair else { unreachable!() };
             plots.each(k, |t, bush| {
                 let y = g.height(t.p);
                 let tint = crate::undergrowth::tone(g, t, bush);
-                if bush { lump(&mut small[0], &mut RNG::new(t.seed), up(t.p, y), 0., t.height, 0.5 * t.height, 4, tint); }
-                else if !crate::undergrowth::fallen(t) { tree(&mut trees[0], t, y, tint); }
+                if bush { lump(small, &mut RNG::new(t.seed), up(t.p, y), 0., t.height, 0.5 * t.height, 4, tint); }
+                else if !crate::undergrowth::fallen(t) { tree(trees, t, y, tint); }
             });
-            for (p, size) in plots.boulders(g, &e, k as i32) { if size > 0.6 { boulder(&mut small[0], g, p, size / 1.25); } }
+            for (p, size) in plots.boulders(g, &e, k as i32) { if size > 0.6 { boulder(stones, g, p, size / 1.25); } }
         });
         let runs = join(device, &mut far.plants, &parts)?;
-        far.plots = runs.chunks(2).map(|c| [c[0], c[1]]).collect();
+        far.plots = runs.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
         far.follow(plots);
         Ok(far)
     }
@@ -178,8 +178,8 @@ impl FarLand {
     pub fn vertices(&self) -> (i32, i32) { (self.ground.count, self.plants.count) }
     /// Take away what stands for the plots that have grown since.
     pub fn follow(&mut self, plots: &Plots) {
-        self.hidden.resize(self.plots.len(), false);
-        for &k in &plots.grown { self.hidden[k as usize] = true; }
+        self.hidden.clear();
+        self.hidden.extend((0..self.plots.len()).map(|k| [plots.awake(k), plots.done(k)]));
     }
     /// Draw the blocks that `skip` does not take.
     pub fn draw_ground(&self, e: &EncoderRef, view: Option<&Frustum>, skip: impl Fn(usize) -> bool) {
@@ -190,7 +190,10 @@ impl FarLand {
             let (lo, hi) = (c.bounds.lo.xz(), c.bounds.hi.xz());
             distance_squared(eye, vclamp(eye, lo, hi)) < sq(SMALL)
         };
-        let shown = self.plots.iter().zip(&self.hidden).filter(|(_, h)| !**h).flat_map(|(p, _)| [p[0], if near(&p[0]) || near(&p[1]) { p[1] } else { Cluster::default() }]);
+        let shown = self.plots.iter().zip(&self.hidden).flat_map(|(p, h)| {
+            let keep = |c: Cluster, yes: bool| if yes { c } else { Cluster::default() };
+            [keep(p[0], !h[0]), keep(p[1], !h[0] && near(&p[1])), keep(p[2], !h[1] && near(&p[2]))]
+        });
         Self::draw(&self.plants, e, view, shown);
     }
     fn draw(g: &Geometry, e: &EncoderRef, view: Option<&Frustum>, runs: impl Iterator<Item = Cluster>) {

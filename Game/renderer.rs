@@ -71,7 +71,7 @@ impl TreeBuffers {
         self.count = 0;
         let mut sorted = Vec::new();
         for (((block, spans), crowns), marks) in self.blocks.iter_mut().zip(spans.chunks(Self::SPANS_PER_BLOCK)).zip(&mut self.crowns).zip(&mut self.marks) {
-            self.count += spans[spans.len() - 1].end - spans[0].first;
+            self.count += spans.iter().map(|s| s.end - s.first).sum::<i32>();
             let mark = |s: &ForestSpan| (s.id, s.stamp, s.end - s.first);
             if marks.iter().copied().eq(spans.iter().map(mark)) { continue; }
             sorted.clear();
@@ -87,7 +87,13 @@ impl TreeBuffers {
             marks.clear();
             marks.extend(spans.iter().map(mark));
             block.batches.groups.clear();
-            block.batches.groups.extend(spans.iter().map(|s| Cluster { bounds: Bounds::default(), start: s.first - spans[0].first, count: s.end - s.first }));
+            // Trees stand in the mesh in any order, and here one after another.
+            let mut start = 0;
+            block.batches.groups.extend(spans.iter().map(|s| {
+                let c = Cluster { bounds: Bounds::default(), start, count: s.end - s.first };
+                start += c.count;
+                c
+            }));
         }
         Ok(())
     }
@@ -260,6 +266,8 @@ pub struct Renderer {
     leafy: Vec<bool>,
     last_structure: i32,
     last_stone: i32,
+    /// Corners in the mesh of rocks and flowers when it was last seen.
+    rock_corners: usize,
     grass_batches: Batches,
     blade_indices: Buffer,
     pub uploads: FrameUploads,
@@ -274,7 +282,7 @@ pub struct Renderer {
     last_grass: i32,
     stem_count: usize,
     /// Plots of a wide land that have been handed over.
-    grown: usize,
+    grown: i32,
     edits: Vec<Geometry>,
     horizon: Geometry,
     far_patch: Vec<Cluster>,
@@ -462,7 +470,7 @@ impl Renderer {
             flowers:None, marker_count: 0, space: false, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
             litter: Geometry::default(), fragments: Geometry::default(), pickups: Geometry::default(), structures: Geometry::default(),
             baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), downwood: TreeBuffers::default(), grove: Grove::default(), reduced: true, waits: false, forms: Vec::new(), reach: 1., eye: V3::ZERO, leafy: Vec::new(),
-            last_structure: -1, last_stone: -1, grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
+            last_structure: -1, last_stone: -1, rock_corners: 0, grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
             debris, active, stem_slot: Vec::new(), water: ReflectionWindow::default(), look: 1, inspect: 0,
             stems: None, retained: None, last_grass: -1, stem_count: 0, grown: 0,
             edits: (0..PATCH_COUNT).map(|_| Geometry::default()).collect(), horizon: Geometry::default(),
@@ -930,6 +938,7 @@ impl Renderer {
         (self.reach, self.eye) = (reach, eye);
         self.forms.clear();
         self.forms.extend(w.forest.spans.iter().enumerate().map(|(i, s)| {
+            if s.first == s.end { return (Detail::NONE, f32::INFINITY, false); }
             let d = self.grove.extent(i).map_or(0., |b| distance(eye, vclamp(eye, b.lo, b.hi)));
             let detail = if self.reduced && self.grove.ready(i) { Detail::seen(d / reach) } else { Detail::FULL };
             (detail, d, w.forest.stirring(s))
@@ -939,6 +948,7 @@ impl Renderer {
     /// the pass, from its place in the forest.
     fn stand(&self, view: Option<&Frustum>, form: impl Fn(usize, Detail) -> Detail) -> Stand {
         let mut order: Vec<(f32, usize, Detail)> = self.forms.iter().enumerate()
+            .filter(|(_, f)| f.0 != Detail::NONE)
             .filter(|(i, _)| view.is_none_or(|v| self.grove.extent(*i).is_none_or(|b| v.sees(b))))
             .map(|(i, &(detail, d, _))| (d, i, if self.reduced && self.grove.ready(i) { form(i, detail) } else { form(i, detail).whole() }))
             .collect();
@@ -1097,7 +1107,7 @@ impl Renderer {
             self.stems = Some(next);
         }
         // SAFETY: no command reads past the blades that it was given.
-        let dst = unsafe { self.stems.as_ref().unwrap().slice_mut::<Stem>(total) };
+        let dst = unsafe { std::slice::from_raw_parts_mut(self.stems.as_ref().unwrap().ptr::<Stem>().add(first), total - first) };
         let mut cursor = first;
         let place = |s: &Stem, bound: f32, bounds: &mut Bounds| {
             let drift = bound + length(s.shape.zw());
@@ -1115,7 +1125,7 @@ impl Renderer {
             let start = cursor;
             for root in m.bins[bin].iter().filter(|r| r.id as usize >= first) {
                 let s = &m.stems[root.id as usize];
-                dst[cursor] = *s;
+                dst[cursor - first] = *s;
                 place(s, root.bound, &mut bounds);
                 self.stem_slot[root.id as usize] = cursor as i32;
                 cursor += 1;
@@ -1128,12 +1138,14 @@ impl Renderer {
     }
     /// Follow a land that grew since the last frame.
     fn follow_land(&mut self, w: &World) -> Res {
-        if self.grown == w.plots.grown.len() { return Ok(()); }
-        self.grown = w.plots.grown.len();
-        self.plant_blades(w)?;
+        if self.grown == w.plots.revision { return Ok(()); }
+        self.grown = w.plots.revision;
         self.valley_draw.far.follow(&w.plots);
+        // Rock can come without any grass.
+        if self.rock_corners != w.props.v.len() { (self.rock_corners, self.last_stone) = (w.props.v.len(), -1); }
+        if self.stem_count == w.meadow.stems.len() { return Ok(()); }
+        self.plant_blades(w)?;
         if let Some(f) = &mut self.flowers && f.follow(&self.device, w).is_none() { self.flowers = None; }
-        self.last_stone = -1;
         Ok(())
     }
     /// Publish a new landscape.
@@ -1180,7 +1192,7 @@ impl Renderer {
         self.stem_count = 0;
         self.stems = None;
         self.plant_blades(w)?;
-        self.grown = w.plots.grown.len();
+        self.grown = w.plots.revision;
         self.grove.fill(&self.device, &w.forest.distant())?;
         self.with_upload(None, |r, upload| r.sync(w, upload))
     }

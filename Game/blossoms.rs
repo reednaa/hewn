@@ -51,7 +51,8 @@ impl Blossoms {
             while end < v.len() && kind(&v[end]) == (PETAL, anchor) { end += 3; }
             let (a, b, tip) = (v[i].pos(), v[i + 1].pos(), v[i + 2].pos());
             let p = (a + b) * 0.5;
-            let height = tip.y - w.ground(p.x, p.z) + 0.008;
+            let ground = match &w.bed.terrain { Some(t) if t.shed.is_some() => t.height(p.xz()), _ => w.ground(p.x, p.z) };
+            let height = tip.y - ground + 0.008;
             if !(height > 0.06 && height < 1.1) { i += 3; continue; }
             let side = unit(a - b);
             let width = clamp(0.016 * height, 0.0038, 0.009);

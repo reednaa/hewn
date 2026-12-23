@@ -74,7 +74,157 @@ fn river(seed: u64) {
     let calm = run(&mut w, away, 240, "flooded, 4 min later");
     assert!((calm - depth).abs() < 0.35, "the flood froze on its way");
 }
+fn reload(w: &mut World, seed: u64, eye: Eye) -> Box<World> {
+    let bytes = archive::capture(w, eye, 1.).unwrap();
+    let mut back = world(seed);
+    let (mut e, mut time) = (Eye::default(), 0.);
+    archive::resume(&mut back, &mut e, &mut time, &bytes).unwrap();
+    assert!(archive::capture(&mut back, e, time).unwrap() == bytes, "the save changed when it was loaded");
+    assert!((0..w.plots.count()).all(|k| w.plots.awake(k) == back.plots.awake(k)), "other plots sleep after loading");
+    back
+}
+fn stand(w: &mut World, p: V2, ticks: i32) -> Eye {
+    let eye = Eye::at(up(p, w.ground(p.x, p.y) + 1.58));
+    for _ in 0..ticks { w.step(eye, 1. / 60.); }
+    eye
+}
+fn skin(t: &Tree) -> Vec<u8> { t.shape.v.iter().flat_map(|v| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), v.normal, v.albedo, v.attrs]).flat_map(u32::to_ne_bytes).collect() }
+/// Every face of the index belongs to the tree that it says, and a fresh
+/// index of the same mesh holds the same faces.
+fn tidy(w: &World) {
+    let f = &w.forest;
+    let mut fresh = f.index.clone();
+    fresh.build(&f.standing, 0, false);
+    assert!(fresh.bins == f.index.bins, "the index lost count of the trees");
+    for (i, t) in f.trees.iter().enumerate() {
+        let s = &f.spans[i];
+        assert!((s.end - s.first) as usize == t.shape.v.len() && f.standing.v[s.first as usize..s.end as usize].iter().zip(&t.shape.v).all(|(a, b)| a.pos() == b.pos()), "tree {i} stands elsewhere");
+        if s.first < s.end { assert!(f.span_of(s.first).unwrap().tree == i as i32 && f.span_of(s.end - 1).unwrap().tree == i as i32); }
+    }
+}
+/// How long the trees around the start take to fall, on a land of some size.
+fn falls(revision: i32, seed: u64, ring: f32) {
+    let grow = |at: Option<V2>| { let mut w = Box::new(World::new()); w.revision = revision; w.generate(seed); w.build(None).unwrap(); if let Some(p) = at { w.spawn = stand(&mut w, p, 700); } w };
+    let big = |t: &Tree| t.height > 7. && (0.07..0.2).contains(&t.radius) && t.shape.decay == 0 && !t.shape.limbs.is_empty() && treeparts::species(&t.shape, &t.shape.limbs[0]) == treeparts::Species::Birch;
+    let at = (0..12).map(|k| radial(k as f32 * TAU / 12.).xz() * ring).find(|&p| {
+        let w = grow(Some(p));
+        w.water.height(p) < w.ground(p.x, p.y) && w.forest.trees.iter().filter(|t| big(t) && distance(t.base.xz(), p) < 45.).count() >= 4
+    });
+    if at.is_none() { println!("no big birches {ring} m out"); return; }
+    let mut valley = Box::new(World::new());
+    valley.build(None).unwrap();
+    FieldRun::new(&mut valley).first_tools().unwrap();
+    let w = grow(at);
+    let start = w.spawn;
+    let mut near: Vec<usize> = (0..w.forest.trees.len()).filter(|&i| big(&w.forest.trees[i])).collect();
+    near.sort_by(|&a, &b| distance(w.forest.trees[a].base, start.p).total_cmp(&distance(w.forest.trees[b].base, start.p)));
+    for &i in near.iter().take(4) {
+        let mut w = grow(at);
+        let mut run = FieldRun::new(&mut w);
+        run.eye = start;
+        run.w.survival.inv = valley.survival.inv.clone();
+        run.equip(Item::Axe).unwrap();
+        if let Err(e) = run.weaken(i as i32, 0) { println!("tree {i}: not cut, {}", e.0); continue; }
+        let mut log = String::new();
+        let mut end = None;
+        for k in 0..1500 {
+            w.step(start, 1. / 60.);
+            let t = &w.forest.trees[i];
+            if !t.falling() { end = Some(k); break; }
+            if k % 300 == 299 && let Some(b) = w.forest.wood.iter().find(|b| b.hinge == i as i32) {
+                let c = b.motion.center(&b.pose) - t.base;
+                log += &format!(" [{:.2} {:.2} {:.2} v {:.2} w {:.2}]", c.x, c.y, c.z, length(b.motion.velocity), length(b.motion.omega));
+            }
+        }
+        // Branches that broke off should lie still soon after.
+        log += " | moving";
+        for _ in 0..5 {
+            for _ in 0..600 { w.step(start, 1. / 60.); }
+            log += &format!(" {}", w.forest.wood.iter().filter(|b| !b.resting).count());
+        }
+        log += &format!(" of {}", w.forest.wood.len());
+        let t = &w.forest.trees[i];
+        println!("revision {revision} tree {i} {:?} {:.1} m, {:.0} m from the middle: settled {end:?}{log}", treeparts::species(&t.shape, &t.shape.limbs[0]), t.height, length(t.base));
+    }
+}
+/// Fell a tree, leave, let the land fall asleep, and come back.
+fn absence() {
+    let mut w = world(7);
+    let start = w.spawn;
+    let mut run = FieldRun::new(&mut w);
+    run.eye = start;
+    // The materials for an axe, as if gathered on the way here.
+    let mut valley = Box::new(World::new());
+    valley.build(None).unwrap();
+    FieldRun::new(&mut valley).first_tools().unwrap();
+    run.w.survival.inv = valley.survival.inv.clone();
+    run.equip(Item::Axe).unwrap();
+    let mut near: Vec<i32> = (0..run.w.forest.trees.len() as i32).filter(|&i| {
+        let t = &run.w.forest.trees[i as usize];
+        t.height > 3. && (0.07..0.16).contains(&t.radius) && t.shape.decay == 0 && distance(t.base, start.p) < 45.
+    }).collect();
+    near.sort_by(|&a, &b| distance(run.w.forest.trees[a as usize].base, start.p).total_cmp(&distance(run.w.forest.trees[b as usize].base, start.p)));
+    let felled = *near.iter().take(8).find(|&&i| run.weaken(i, 0).is_ok()).expect("a tree to fell");
+    // Save while it falls.
+    assert!(w.forest.trees[felled as usize].falling());
+    let mut w = reload(&mut w, 7, start);
+    tidy(&w);
+    for _ in 0..1200 { w.step(start, 1. / 60.); if !w.forest.trees[felled as usize].falling() { break; } }
+    assert!(w.forest.trees[felled as usize].cut.felled, "the tree still hangs");
+    let before: Vec<Vec<u8>> = w.forest.trees.iter().map(skin).collect();
+    let settled = w.plots.grown.len();
+    let far = Eye::at(up(-start.p.xz() * 0.6, 0.)).p.xz();
+    let far = if distance(far, start.p.xz()) > 200. { far } else { start.p.xz() + unit(up(v2(0.01, 0.) - start.p.xz(), 0.)).xz() * 260. };
+    stand(&mut w, far, 2400);
+    println!("away: {} plots grown, {} asleep, the first trees keep {} vertices of {}", w.plots.grown.len(), w.plots.sleeping(), w.forest.trees[..before.len()].iter().map(|t| t.shape.v.len()).sum::<usize>(), before.iter().map(|b| b.len() / 24).sum::<usize>());
+    assert!(w.plots.sleeping() * 2 > settled, "{} of {settled} plots fell asleep", w.plots.sleeping());
+    assert!(!w.forest.trees[felled as usize].shape.v.is_empty(), "the stump was forgotten");
+    tidy(&w);
+    let there = Eye::at(up(far, w.ground(far.x, far.y) + 1.58));
+    let mut w = reload(&mut w, 7, there);
+    stand(&mut w, start.p.xz(), 2400);
+    tidy(&w);
+    let mut checked = 0;
+    for (i, old) in before.iter().enumerate() {
+        if distance(w.forest.trees[i].base.xz(), start.p.xz()) > 55. { continue; }
+        assert!(skin(&w.forest.trees[i]) == *old, "tree {i} came back changed");
+        checked += 1;
+    }
+    println!("back: {checked} trees as they were");
+}
+/// Two people at opposite ends, plants cut in land that grew bit by bit.
+fn apart() {
+    let mut w = world(12);
+    let host = w.spawn;
+    w.body.active = true;
+    let i = w.join_player(host, 77, "Far", false).unwrap();
+    let far = clamp_land(-host.p.xz());
+    w.party.players[i].online = true;
+    for _ in 0..1500 {
+        w.party.players[i].eye = Eye::at(up(far, w.ground(far.x, far.y) + 1.58));
+        w.step(host, 1. / 60.);
+    }
+    println!("two people {:.0} m apart: {} plots", distance(far, host.p.xz()), w.plots.grown.len());
+    assert!(w.plots.is_grown(far) && w.plots.is_grown(host.p.xz()), "somebody stands on bare land");
+    // Cut every fifth stem of what grew since the start.
+    let heads: Vec<i32> = w.meadow.flowers.heads.iter().map(|h| h.stem).collect();
+    let cut: Vec<i32> = heads.iter().rev().step_by(5).copied().chain((0..w.meadow.stems.len() as i32).rev().step_by(997)).collect();
+    for &id in &cut {
+        let p = w.meadow.stems[id as usize].base.xyz();
+        w.meadow.sever(id, 0.3, p, p + Y * 0.2, V3::ZERO);
+    }
+    let places: Vec<V3> = cut.iter().map(|&id| w.meadow.stems[id as usize].base.xyz()).collect();
+    let back = reload(&mut w, 12, host);
+    for (&id, &p) in cut.iter().zip(&places) {
+        let q = back.meadow.stems[id as usize].base.xyz();
+        assert!(distance(p, q) < 0.0001 && back.meadow.retained[id as usize] < 0.31, "stem {id} moved from {p:?} to {q:?}");
+    }
+    assert!(back.meadow.flowers.heads.iter().map(|h| h.stem).eq(heads), "the flowers changed their numbers");
+    println!("{} cut plants kept their places", cut.len());
+}
+fn clamp_land(p: V2) -> V2 { v2(clamp(p.x, -400., 400.), clamp(p.y, -400., 400.)) }
 fn main() {
+    if std::env::var_os("HEWN_FALL").is_some() { for ring in [60., 420.] { falls(WorldSpec::WIDE, 7, ring); } return; }
     if let Some(seed) = std::env::args().nth(2).and_then(|a| a.parse().ok()) { return river(seed); }
     if let Some(metres) = std::env::args().nth(1).and_then(|a| a.parse::<f32>().ok()) {
         let mut w = world(7);
@@ -82,6 +232,8 @@ fn main() {
         for _ in 0..(metres / 100.) as i32 { eye = walk(&mut w, eye, 100.); survey(&w, "so far"); }
         return;
     }
+    absence();
+    apart();
     river(7);
     for seed in [7u64, 12] {
         let t = Instant::now();

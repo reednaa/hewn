@@ -33,6 +33,9 @@ pub struct ValleyDraw {
     /// The rest of a wide land, and the blocks of it that pages replace.
     pub far: FarLand,
     ready: Vec<bool>,
+    /// Blocks where somebody moved so much earth that it shows from afar.
+    /// They keep their pages wherever the eye goes.
+    worked: Vec<bool>, surveyed: i32, ticks: u32,
     running: Vec<(usize, Receiver<Res<Vec<(usize, Geometry, Bounds)>>>)>,
 }
 impl ValleyDraw {
@@ -62,8 +65,25 @@ impl ValleyDraw {
         let (block, side) = (block as i32, land.metres / BLOCK);
         (0..N * N).map(|k| ((block / side * N + k / N) * land.side() + block % side * N + k % N) as usize).collect()
     }
+    fn survey(&mut self, b: &Bed) {
+        const SHOWS: f32 = 0.12;
+        self.ticks += 1;
+        if self.surveyed == b.revision || self.surveyed >= 0 && self.ticks < 120 { return; }
+        (self.surveyed, self.ticks) = (b.revision, 0);
+        self.worked.clear();
+        self.worked.resize(self.ready.len(), false);
+        let side = self.land.metres / BLOCK;
+        for &id in &b.modified {
+            let c = &b.cells[b.disturbed(id) as usize];
+            if c.offset().abs() < SHOWS { continue; }
+            let q = (c.site + self.land.half()) / BLOCK as f32;
+            let at = |v: f32| clamp(v.floor() as i32, 0, side - 1);
+            self.worked[(at(q.y) * side + at(q.x)) as usize] = true;
+        }
+    }
     /// Follow the eye through a wide land.
-    fn stream(&mut self, device: &DeviceRef, eye: V2) -> Res {
+    fn stream(&mut self, device: &DeviceRef, b: &Bed, eye: V2) -> Res {
+        self.survey(b);
         let Some(g) = self.manager.generator.clone() else { return Ok(()) };
         let land = self.land;
         for i in (0..self.running.len()).rev() {
@@ -78,7 +98,7 @@ impl ValleyDraw {
             self.ready[block] = true;
         }
         for block in 0..self.ready.len() {
-            if !self.ready[block] || Self::block_distance(land, eye, block) < Self::KEEP { continue; }
+            if !self.ready[block] || self.worked[block] || Self::block_distance(land, eye, block) < Self::KEEP { continue; }
             self.ready[block] = false;
             let gone = Self::pages_of(land, block);
             self.active.retain(|i| !gone.contains(i));
@@ -86,7 +106,7 @@ impl ValleyDraw {
         }
         if self.running.len() >= 2 { return Ok(()); }
         let next = (0..self.ready.len()).filter(|&b| !self.ready[b] && !self.running.iter().any(|r| r.0 == b))
-            .map(|b| (Self::block_distance(land, eye, b), b)).filter(|d| d.0 < Self::BUILD).min_by(|a, b| a.0.total_cmp(&b.0));
+            .map(|b| (Self::block_distance(land, eye, b), b)).filter(|d| d.0 < Self::BUILD || self.worked[d.1]).min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((_, block)) = next else { return Ok(()) };
         let device = objc2::Message::retain(device);
         if let Some(work) = crate::scheduler::try_background(move || objc2::rc::autoreleasepool(|_| {
@@ -97,6 +117,7 @@ impl ValleyDraw {
     pub fn reset(&mut self, device: &DeviceRef, w: &World) -> Res {
         self.pages.clear();
         (self.active, self.ready, self.running, self.far) = Default::default();
+        (self.worked, self.surveyed, self.ticks) = (Vec::new(), -1, 0);
         self.manager = PageManager::default();
         let Some(terrain) = &w.base.terrain else { return Ok(()) };
         if self.fan.is_none() { self.fan = Buffer::with(device, &FAN); }
@@ -130,7 +151,7 @@ impl ValleyDraw {
     pub fn focus(&mut self, device: &DeviceRef, b: &Bed, eye: V2) -> Res {
         self.eye = eye;
         self.center = P::index(b.extent, eye);
-        if self.far.used() { self.stream(device, eye)?; }
+        if self.far.used() { self.stream(device, b, eye)?; }
         let ValleyDraw { manager, pages, center, active, .. } = self;
         manager.prepare(device, eye, |id, full| pages[id].full = full)?;
         let Some(g) = &b.terrain else { return Ok(()) };

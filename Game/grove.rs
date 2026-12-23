@@ -333,7 +333,9 @@ impl Grove {
                 Some(e) if e.stamp == t.stamp => e,
                 prior => {
                     self.retire(prior.and_then(|e| e.runs));
-                    Entry { stamp: t.stamp, runs: None, waiting: true, bounds: Self::bounds(t.skin) }
+                    // A tree that sleeps has nothing to draw.
+                    let bare = t.skin.is_empty();
+                    Entry { stamp: t.stamp, runs: bare.then(Default::default), waiting: !bare, bounds: Self::bounds(t.skin) }
                 }
             };
             self.entries.insert(key, e);

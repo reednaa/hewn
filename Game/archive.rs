@@ -580,6 +580,7 @@ impl<'a> Archive<'a> {
     fn downwood(&mut self, body: &mut Downwood) -> Res {
         let mut carried = body.record.is_some();
         fields!(self; body.id, body.grams, body.hinge, body.resting, carried, body.pose);
+        if self.plots { fields!(self; body.home); }
         if carried {
             self.specimen(&mut body.record)?;
             let record = body.record.as_ref().unwrap();
@@ -1195,7 +1196,13 @@ impl<'a> Archive<'a> {
                 check(side == 128 || *row >> side == 0)?;
                 for x in 0..side {
                     let calm = &mut f.calm[z * side + x];
-                    if *row >> x & 1 != 0 { fields!(self; *calm); } else { *calm = 0; }
+                    let slept = &mut f.slept[z * side + x];
+                    if *row >> x & 1 != 0 { fields!(self; *calm); *slept = [0., WaterSystem::NEVER]; continue; }
+                    *calm = 0;
+                    // Nothing flows through water that was never touched.
+                    if moved[(z * side + x) / 8] >> ((z * side + x) % 8) & 1 == 0 { *slept = [0., WaterSystem::NEVER]; continue; }
+                    fields!(self; slept[0], slept[1]);
+                    check(positive(&*slept))?;
                 }
             }
         }
@@ -1235,6 +1242,9 @@ impl<'a> Archive<'a> {
             let mut grown = w.plots.grown.clone();
             self.list(&mut grown, w.plots.count(), |ar, k| { fields!(ar; *k); Ok(()) })?;
             if self.reading { crate::plots::Plots::replay(w, &grown)?; }
+            let mut naps: Vec<bool> = grown.iter().map(|&k| !w.plots.awake(k as usize)).collect();
+            for nap in &mut naps { fields!(self; *nap); }
+            if self.reading { crate::plots::Plots::nap(w, &grown, &naps); }
         }
         fields!(self; *eye, *clock);
         check(length(eye.p) < REACH && eye.pitch.abs() <= 1.58 && lens(eye) && *clock >= 0.)?;
@@ -1268,7 +1278,8 @@ impl<'a> Archive<'a> {
             w.forest.now = w.age;
         }
         self.expect(0x53574245)?;
-        check(!self.reading || self.cursor == self.src.len())
+        check(!self.reading || self.cursor == self.src.len())?;
+        Ok(())
     }
 }
 /// FNV-1a.

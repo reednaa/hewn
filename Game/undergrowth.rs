@@ -65,47 +65,49 @@ fn grow(m: &mut Mesh, species: Species, r: &mut RNG, base: V3, height: f32, tint
 /// by the untouched ground.
 fn soil(w: &World, g: &WorldGenerator, p: V2) -> f32 { if g.shed.is_some() { g.height(p) } else { w.ground(p.x, p.y) } }
 
+/// Limbs, bark and leaves of one plant. The same record always gives the
+/// same wood, so a plant nobody touched can lose it and get it back.
+pub(crate) fn wood(g: &WorldGenerator, t: &Sprout, bush: bool, tree: &mut Tree) {
+    let mut r = RNG::new(t.seed);
+    let m = &mut tree.shape;
+    if bush {
+        treeparts::record(m, specimen_id(g.seed ^ BUSHES, t.key as u32));
+        let tint = foliage(t.species, g.warmth, &mut r, 0.5);
+        woodland::bush(m, t.species, &mut r, tree.base, t.height, tint);
+        // The stool is small, but nobody walks straight through the stems.
+        tree.radius = 0.05 + 0.045 * t.height;
+        return;
+    }
+    let down = fallen(t);
+    treeparts::record(m, specimen_id(g.seed ^ if down { STUMPS } else { TREES }, t.key as u32));
+    if t.dead { m.decay = rot(t); }
+    if down {
+        let wide = t.height * 0.026;
+        let bark = 0x6a5b49;
+        let limb = treeparts::rod(m, -1, TreeRole::Trunk, tree.base - Y * 0.3, tree.base + Y * r.range(0.22, 0.5), wide * 1.15, wide, 9, bark, t.species);
+        roots(m, &mut r, limb, tree.base, wide, 4, bark, t.species);
+    } else {
+        let tint = foliage(t.species, g.warmth, &mut r, g.field(t.p * 0.038, 83));
+        grow(m, t.species, &mut r, tree.base, t.height, tint, if t.height < 2.4 { 0 } else { 1 });
+        if t.dead { bare(m, 0.012); }
+    }
+    tree.radius = m.limbs[0].r0;
+}
+
 /// Plant the standing trees, the stumps and the bushes.
 pub fn plants(w: &mut World, g: &WorldGenerator, stems: &[Sprout], bushes: &[Sprout]) {
     let first = w.forest.trees.len();
-    let stands: Vec<_> = stems.iter().map(|t| {
+    for t in stems {
         let base = up(t.p, soil(w, g, t.p) - 0.034);
         w.forest.trees.push(Tree { base, height: if fallen(t) { 0.4 } else { t.height }, ..Default::default() });
-        g.field(t.p * 0.038, 83)
-    }).collect();
-    work_each(&mut w.forest.trees[first..], |i, tree| {
-        let t = &stems[i];
-        let mut r = RNG::new(t.seed);
-        let m = &mut tree.shape;
-        let down = fallen(t);
-        treeparts::record(m, specimen_id(g.seed ^ if down { STUMPS } else { TREES }, t.key as u32));
-        if t.dead { m.decay = rot(t); }
-        if down {
-            let wide = t.height * 0.026;
-            let bark = 0x6a5b49;
-            let limb = treeparts::rod(m, -1, TreeRole::Trunk, tree.base - Y * 0.3, tree.base + Y * r.range(0.22, 0.5), wide * 1.15, wide, 9, bark, t.species);
-            roots(m, &mut r, limb, tree.base, wide, 4, bark, t.species);
-        } else {
-            let tint = foliage(t.species, g.warmth, &mut r, stands[i]);
-            grow(m, t.species, &mut r, tree.base, t.height, tint, if t.height < 2.4 { 0 } else { 1 });
-            if t.dead { bare(m, 0.012); }
-        }
-        tree.radius = m.limbs[0].r0;
-    });
-    let begin = w.forest.trees.len();
+    }
     for b in bushes {
         let base = up(b.p, soil(w, g, b.p) - 0.02);
         w.forest.trees.push(Tree { base, height: b.height, ..Default::default() });
     }
-    work_each(&mut w.forest.trees[begin..], |i, tree| {
-        let b = &bushes[i];
-        let mut r = RNG::new(b.seed);
-        let m = &mut tree.shape;
-        treeparts::record(m, specimen_id(g.seed ^ BUSHES, b.key as u32));
-        let tint = foliage(b.species, g.warmth, &mut r, 0.5);
-        woodland::bush(m, b.species, &mut r, tree.base, b.height, tint);
-        // The stool is small, but nobody walks straight through the stems.
-        tree.radius = 0.05 + 0.045 * b.height;
+    work_each(&mut w.forest.trees[first..], |i, tree| match stems.get(i) {
+        Some(t) => wood(g, t, false, tree),
+        None => wood(g, &bushes[i - stems.len()], true, tree),
     });
     for (i, t) in w.forest.trees.iter().enumerate().skip(first) {
         w.trunks.push(Support { p: t.base.xz(), radius: t.radius, tree: i as i32 });

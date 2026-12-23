@@ -73,14 +73,31 @@ pub struct Downwood {
     /// A handled section still owns its exact immutable record. No repeated
     /// recentering or rebuilding the grain when it is picked up and set down.
     pub record: Option<ArtifactRef>,
+    /// What to add to a place in the shape to find it in the tree it grew on.
+    pub home: V3,
 }
 impl Default for Downwood {
     fn default() -> Self {
         Downwood { id: 0, shape: Mesh::default(), pose: Frame::default(), grams: 0, hinge: -1, motion: Default::default(),
-            bridge: Default::default(), leaves: Default::default(), resting: false, stir: 0., record: None }
+            bridge: Default::default(), leaves: Default::default(), resting: false, stir: 0., record: None, home: V3::ZERO }
     }
 }
 impl Downwood {
+    /// Wood cut from a tree still has the coordinates of the map. Far from
+    /// the middle they are too coarse for a body that turns: rounding alone
+    /// would keep it from ever lying still. There it gets an origin of its own.
+    fn rehome(&mut self) {
+        let p = self.shape.limbs.first().map_or(V3::ZERO, |l| (l.a + l.b) * 0.5);
+        // No tree of a small land stands this far out.
+        if max(p.x.abs(), p.z.abs()) < 125. { return; }
+        let shift = v3(p.x.round(), p.y.round(), p.z.round());
+        for v in &mut self.shape.v { (v.x, v.y, v.z) = (v.x - shift.x, v.y - shift.y, v.z - shift.z); }
+        for l in &mut self.shape.limbs { (l.a, l.b) = (l.a - shift, l.b - shift); }
+        for g in &mut self.shape.grids { g.origin -= shift; }
+        // Grain and scars are kept along the limb, and move with it.
+        self.pose.origin = self.pose.point(shift);
+        self.home += shift;
+    }
     pub fn weigh(shape: &Mesh) -> i32 { (treeparts::milligrams(shape) / 1000) as i32 }
     #[inline] pub fn moving(&self) -> bool { !self.resting || self.hinge >= 0 }
     pub fn point(&self, limb: i32, material: V3) -> V3 { self.motion.branches.frame(&self.pose, limb).point(material) }
@@ -191,6 +208,7 @@ impl Windup {
             Pass::Skin => { work.skin(m, hit); if work.result.separated { Pass::Separate } else { Pass::Ready } }
             Pass::Separate => {
                 self.detached = wood::detach(m, &work.result, &mut self.loose.shape);
+                if self.detached { self.loose.rehome(); }
                 if self.detached { Pass::Fit } else { Pass::Ready }
             }
             Pass::Fit => { self.loose.wake(); Pass::Ready }
@@ -223,13 +241,17 @@ pub struct Forest {
     /// Wounds of all wood at rest, drawn over `standing`.
     pub wounds: Mesh,
     islands: crate::islands::Islands,
+    /// Standing trees that have a mesh, in the order of `standing`.
+    order: Vec<i32>,
+    /// Trees come and go one by one, each in a stretch of `standing` of its own.
+    pub loose: bool,
 }
 impl Default for Forest {
     fn default() -> Self {
         Forest { trees: vec![], wood: vec![], spans: vec![], standing: Mesh::default(), index: ContactIndex::default(),
             revision: 0, active: 0, bed_revision: 0, root_revision: 0, root_vertices: 0, root_spans: 0, support_revision: -1, house_revision: -1,
             cuts: 0, debris: WoodDebris::default(), chips: RNG::new(187043), returned: [0; 2], last: Default::default(), landing: Default::default(),
-            feedback: String::new(), windup: None, now: 0, wounds: Mesh::default(), islands: Default::default() }
+            feedback: String::new(), windup: None, now: 0, wounds: Mesh::default(), islands: Default::default(), order: Vec::new(), loose: false }
     }
 }
 
@@ -265,7 +287,7 @@ impl Forest {
         // Where the first changed vertex is. The index stays valid before it.
         let mut same_until = 0;
         let rooted = spans.partition_point(|s| s.tree >= 0);
-        let tail = spans.get(rooted).map_or(standing.v.len(), |s| s.first as usize);
+        let tail = if self.loose { self.root_vertices as usize } else { spans.get(rooted).map_or(standing.v.len(), |s| s.first as usize) };
         let same = |a: &[Vertex], b: &[Vertex]| vertex_bytes(a) == vertex_bytes(b);
         let extent = |v: &[Vertex]| {
             let mut foliage = shaping::Extents::default();
@@ -284,6 +306,9 @@ impl Forest {
                 work_each(&mut kept, |i, kept| *kept = spans.get(i).is_some_and(|s| s.id == trees[i].shape.tree_id && same(&v[s.first as usize..s.end as usize], &trees[i].shape.v)));
                 kept
             };
+            if self.loose {
+                same_until = Self::place(standing, spans, &mut self.index, &self.trees, &kept, revision, extent);
+            } else {
             let steady = kept.iter().position(|k| !k).unwrap_or(kept.len());
             same_until = steady.checked_sub(1).map_or(0, |i| spans[i].end);
             standing.v.truncate(same_until as usize);
@@ -297,6 +322,10 @@ impl Forest {
                     _ => ForestSpan { tree: i as i32, body: -1, foliage: extent(&t.shape.v), id: t.shape.tree_id, stamp: revision, ..place },
                 });
             }
+            }
+            self.order.clear();
+            self.order.extend((0..spans.len() as i32).filter(|&i| { let s = &spans[i as usize]; s.first < s.end }));
+            if self.loose { self.order.sort_unstable_by_key(|&i| spans[i as usize].first); }
             self.root_revision += 1;
             self.root_vertices = standing.v.len() as i32;
             self.root_spans = self.trees.len() as i32;
@@ -327,6 +356,53 @@ impl Forest {
         self.revision += 1;
         self.date();
     }
+    /// Give every changed tree a stretch of the mesh that fits it, and leave
+    /// all others where they are. Returns where the first new vertex at the
+    /// end is. Only trees are in the mesh now.
+    fn place(standing: &mut Mesh, spans: &mut Vec<ForestSpan>, index: &mut ContactIndex, trees: &[Tree], kept: &[bool], stamp: i32,
+        extent: impl Fn(&[Vertex]) -> shaping::Extents) -> i32 {
+        // The bodies that lay behind the trees go first.
+        index.build(standing, standing.v.len() as i32, false);
+        spans.resize(trees.len(), ForestSpan::default());
+        let changed: Vec<usize> = (0..trees.len()).filter(|&i| !kept[i]).collect();
+        for &i in &changed {
+            let s = spans[i];
+            if s.first == s.end { continue; }
+            index.exchange(standing, s.first, s.end, false);
+            standing.v[s.first as usize..s.end as usize].fill(Vertex::default());
+            (spans[i].first, spans[i].end) = (0, 0);
+        }
+        // What lies free between the trees that stay.
+        let mut used: Vec<(i32, i32)> = spans.iter().filter(|s| s.first < s.end).map(|s| (s.first, s.end)).collect();
+        used.sort_unstable();
+        let mut free = Vec::new();
+        let mut at = 0;
+        for (first, end) in used {
+            if first > at { free.push((at, first)); }
+            at = end;
+        }
+        standing.v.truncate(at as usize);
+        let mut late = Vec::new();
+        for &i in &changed {
+            let v = &trees[i].shape.v;
+            let n = v.len() as i32;
+            spans[i] = ForestSpan { tree: i as i32, body: -1, foliage: extent(v), id: trees[i].shape.tree_id, stamp, ..Default::default() };
+            if n == 0 { continue; }
+            let Some(gap) = free.iter_mut().find(|g| g.1 - g.0 >= n) else { late.push(i); continue };
+            let first = gap.0;
+            gap.0 += n;
+            standing.v[first as usize..(first + n) as usize].copy_from_slice(v);
+            index.exchange(standing, first, first + n, true);
+            (spans[i].first, spans[i].end) = (first, first + n);
+        }
+        let end = standing.v.len() as i32;
+        for i in late {
+            spans[i].first = standing.v.len() as i32;
+            standing.v.extend_from_slice(&trees[i].shape.v);
+            spans[i].end = standing.v.len() as i32;
+        }
+        end
+    }
     /// Date new wounds and draw all of them again.
     pub fn date(&mut self) {
         let now = self.now;
@@ -344,7 +420,14 @@ impl Forest {
         }).collect()
     }
     /// The owner of a face of `standing`.
-    pub fn span_of(&self, face: i32) -> Option<&ForestSpan> { self.spans.get(self.spans.partition_point(|r| r.end <= face)) }
+    pub fn span_of(&self, face: i32) -> Option<&ForestSpan> {
+        if face >= self.root_vertices {
+            let bodies = self.spans.get(self.root_spans as usize..)?;
+            return bodies.get(bodies.partition_point(|r| r.end <= face));
+        }
+        let i = self.order.partition_point(|&i| self.spans[i as usize].end <= face);
+        self.order.get(i).map(|&i| &self.spans[i as usize]).filter(|s| s.first <= face)
+    }
     pub fn sight(&self, eye: Eye) -> ForestHit {
         let (mut location, mut face) = (V3::ZERO, -1);
         if !self.index.trace_face(&self.standing, eye.p, eye.p + eye.forward() * 2.93, &mut location, &mut face) { return ForestHit::default(); }
@@ -463,14 +546,17 @@ impl Forest {
         if result.separated {
             self.last.released = match &mut prepared {
                 Some(w) => { loose = take(&mut w.loose); w.detached }
-                None => wood::detach(source, &result, &mut loose.shape),
+                None => { let cut = wood::detach(source, &result, &mut loose.shape); if cut { loose.rehome(); } cut }
             };
         }
         let released = self.last.released;
+        let mut shift = V3::ZERO;
         if released {
-            loose.pose = pose;
+            shift = loose.pose.origin;
+            loose.pose = Frame { origin: pose.point(shift), ..pose };
             loose.id = Self::cut_id(&mut self.cuts, origin);
         }
+        if let Some(b) = &body { loose.home = b.home; }
         // Each surviving shoot carries its prior bend and velocity
         // onto the separated limb, matched by source and shoot uid.
         if let Some(b) = &mut body {
@@ -491,7 +577,7 @@ impl Forest {
         }
         if released {
             if prepared.is_none() { loose.wake(); } else if !loose.leaves.points.is_empty() { loose.leaves.fit(&loose.shape); }
-            loose.motion.receive_strike(&pose, contact.point, impulse * 0.45, contact.energy * 0.09, incoming);
+            loose.motion.receive_strike(&loose.pose, contact.point, impulse * 0.45, contact.energy * 0.09, incoming);
         }
         // Even when fibres survive, a loose piece can roll or recoil.
         if let Some(b) = &mut body {
@@ -506,7 +592,7 @@ impl Forest {
                 (t.cut.pivot, t.cut.radius, t.cut.moving) = (s.p, s.radius, loose.id);
                 loose.hinge = contact.tree;
                 if let Some(g) = t.shape.grids.iter().find(|g| g.uid == uid).filter(|_| !s.fibres.is_empty()) {
-                    loose.bridge.setup(s, g, &pose, &loose.motion, impulse);
+                    loose.bridge.setup(s, g, shift, &loose.pose, &loose.motion, impulse);
                 }
                 self.feedback = "Wood tearing   Stand clear".into();
             }
@@ -528,6 +614,7 @@ impl Forest {
                 let mut loose = Downwood::default();
                 if wood::detach(&mut t.shape, &broken.cut, &mut loose.shape) {
                     loose.id = Self::cut_id(&mut self.cuts, t.shape.tree_id);
+                    loose.rehome();
                     loose.grams = Downwood::weigh(&loose.shape);
                     if !t.leaves.points.is_empty() { t.leaves.fit(&t.shape); }
                     if t.leaves.points.is_empty() { t.stir = 0.; }
@@ -591,7 +678,7 @@ impl Forest {
         let m = &p.motion;
         let (origin, velocity, omega) = (m.center(&p.pose), m.velocity, m.omega);
         let spin = m.inertia(&p.pose, omega);
-        let mut branch = Downwood { pose: m.branches.frame(&p.pose, limb), ..Default::default() };
+        let mut branch = Downwood { pose: m.branches.frame(&p.pose, limb), home: p.home, ..Default::default() };
         let rolling = p.pose.direction(m.branches.axis_rate(limb));
         if !wood::detach(&mut p.shape, result, &mut branch.shape) { return false; }
         branch.id = self.next_id(p.shape.tree_id);
@@ -833,8 +920,9 @@ impl Forest {
         let _pairs = crate::profile::Phase::Pairs.begin();
         if moving.is_empty() { return; }
         let rod = |l: &TreeLimb, limb: usize| TimberAxis { a: l.a, b: l.b, start: l.r0, end: l.r1, limb: limb as i32 };
-        let mut meet = |shape: &Mesh, frame: &dyn Fn(i32) -> Frame, trunks: bool, pose: Frame, resting: bool, index: i32| {
+        let mut meet = |shape: &Mesh, home: V3, frame: &dyn Fn(i32) -> Frame, trunks: bool, pose: Frame, resting: bool, index: i32| {
             let common = shape.tree_id != 0 && shape.tree_id == body.shape.tree_id;
+            let home = home - body.home;
             for (j, l) in shape.limbs.iter().enumerate() {
                 if !Self::solid_limb(l) || (trunks && l.role != TreeRole::Trunk) { continue; }
                 let axis = rod(l, j).world(&frame(j as i32));
@@ -847,7 +935,7 @@ impl Forest {
                     if distance_squared(a.world.at(uv.x), axis.at(uv.y)) > sq(a.margin + r) { continue; }
                     // Forks overlap at birth. A newly severed joint is
                     // not an impact between two nested cylinders.
-                    if common && distance_squared(a.local.at(uv.x), blend(l.a, l.b, uv.y)) < sq(a.local.radius(uv.x) + axis.radius(uv.y) + 0.001) { continue; }
+                    if common && distance_squared(a.local.at(uv.x), blend(l.a, l.b, uv.y) + home) < sq(a.local.radius(uv.x) + axis.radius(uv.y) + 0.001) { continue; }
                     result.push(TimberNeighbor { own: a.local, peer: axis, pose, resting, body: index });
                 }
             }
@@ -855,12 +943,12 @@ impl Forest {
         for (i, o) in wood.iter().enumerate() {
             if i == own || mask.is_some_and(|bits| bits[i/32] & (1<<(i%32)) == 0) { continue; }
             if let Some(b) = boxes.get(i) && (b.lo.gt(bounds.hi).any() || b.hi.lt(bounds.lo).any()) { continue; }
-            meet(&o.shape, &|j| o.motion.branches.frame(&o.pose, j), false, o.pose, o.resting, i as i32);
+            meet(&o.shape, o.home, &|j| o.motion.branches.frame(&o.pose, j), false, o.pose, o.resting, i as i32);
         }
         for tree in trees.iter().filter(|t| t.shape.tree_id != body.shape.tree_id) {
             let range = tree.radius + tree.height * 0.25 + 0.1;
             if tree.base.xz().gt(bounds.hi.xz() + range).any() || tree.base.xz().lt(bounds.lo.xz() - range).any() { continue; }
-            meet(&tree.shape, &|_| Frame::default(), true, Frame::default(), true, -1);
+            meet(&tree.shape, V3::ZERO, &|_| Frame::default(), true, Frame::default(), true, -1);
         }
     }
     /// Is a sleeping body borne by something fixed? `on` receives the other

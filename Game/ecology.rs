@@ -87,7 +87,12 @@ pub struct Stand { pub seed: u32, pub age: f32, pub open: f32 }
 
 pub struct Ecology<'a> { g: &'a WorldGenerator, seed: u32, sun: V2,
     /// A wide land climbs higher before trees give up, and its biomes are larger.
-    rise: f32, breadth: f32 }
+    rise: f32, breadth: f32,
+    /// Room between crowns that just touch would be 1. About 200 grown trees
+    /// to the hectare is what a frame has time for.
+    room: f32,
+    /// Share of the guests that find a place.
+    guests: f32 }
 
 /// Metres between candidates for a tree.
 const PACE: f32 = 1.7;
@@ -95,14 +100,12 @@ const PACE: f32 = 1.7;
 const STAND: f32 = 38.;
 /// The widest crown. A place further away than two of these cannot compete.
 const WIDEST: f32 = 4.4;
-/// Room between crowns that just touch would be 1. About 200 grown trees to
-/// the hectare is what a frame has time for.
-const ROOM: f32 = 1.5;
 
 impl<'a> Ecology<'a> {
     pub fn new(g: &'a WorldGenerator) -> Self {
         let wide = g.shed.is_some();
-        Ecology { g, seed: g.stream(211), sun: v2(-0.82, 0.57), rise: if wide { 0.42 } else { 1. }, breadth: if wide { 2.1 } else { 1. } }
+        Ecology { g, seed: g.stream(211), sun: v2(-0.82, 0.57), rise: if wide { 0.42 } else { 1. }, breadth: if wide { 2.1 } else { 1. },
+            room: if wide { 1.5 } else { 1.12 }, guests: if wide { 0.85 } else { 1. } }
     }
     fn field(&self, p: V2, metres: f32, kind: u32) -> f32 { noise(p.x / metres, p.y / metres, self.seed.wrapping_add(kind.wrapping_mul(7919))) }
 
@@ -274,7 +277,7 @@ impl<'a> Ecology<'a> {
         if !r.chance(biome.cover() * open) { return None; }
         let leader = self.leader(p, biome);
         let (other, some) = biome.guest();
-        let guest = r.chance(0.85 * some);
+        let guest = r.chance(self.guests * some);
         let species = if guest { other } else { leader };
         // Saplings wait in every stand. They live where the crowns leave room.
         let mut age = if r.chance(0.16) { r.range(0.02, 0.22) } else { clamp(stand.age * r.range(0.72, 1.18), 0.05, 1.) };
@@ -289,10 +292,10 @@ impl<'a> Ecology<'a> {
     /// Whether `a` takes the light from `b`. The order is total, so any part
     /// of a wood settles the same way whichever tree is asked first.
     fn above(a: &Stem, b: &Stem) -> bool { (a.height, a.key) > (b.height, b.key) }
-    fn crowd(a: &Stem, b: &Stem) -> bool {
+    fn crowd(&self, a: &Stem, b: &Stem) -> bool {
         // Two leaders keep their crowns apart. A sapling bears some shade.
         let shade = if b.age < 0.23 || a.age < 0.23 { 0.62 } else { 0.86 };
-        distance_squared(a.p, b.p) < sq(max(0.75, (a.crown + b.crown) * shade * ROOM))
+        distance_squared(a.p, b.p) < sq(max(0.75, (a.crown + b.crown) * shade * self.room))
     }
     /// All trees of the map, in the order of their keys.
     pub fn trees(&self) -> Vec<Stem> {
@@ -302,14 +305,14 @@ impl<'a> Ecology<'a> {
         let all: Vec<Option<Stem>> = rows.into_iter().flatten().collect();
         let mut order: Vec<usize> = (0..all.len()).filter(|&k| all[k].is_some()).collect();
         order.sort_by(|&a, &b| { let (a, b) = (all[a].as_ref().unwrap(), all[b].as_ref().unwrap()); b.height.total_cmp(&a.height).then(b.key.cmp(&a.key)) });
-        let reach = (2. * WIDEST * 0.86 * ROOM / PACE).ceil() as i32 + 1;
+        let reach = (2. * WIDEST * 0.86 * self.room / PACE).ceil() as i32 + 1;
         let mut stands = vec![false; all.len()];
         for k in order {
             let b = all[k].as_ref().unwrap();
             let (i, j) = (k as i32 % n, k as i32 / n);
             let free = (max(0, j - reach)..=min(n - 1, j + reach)).all(|z| (max(0, i - reach)..=min(n - 1, i + reach)).all(|x| {
                 let q = (z * n + x) as usize;
-                !stands[q] || !Self::crowd(all[q].as_ref().unwrap(), b)
+                !stands[q] || !self.crowd(all[q].as_ref().unwrap(), b)
             }));
             stands[k] = free;
         }
@@ -340,7 +343,7 @@ mod checks {
                 if let Some((_, b)) = next && distance(a.p, b.p) < 8. {
                     pairs += 1;
                     alike += (a.species == b.species) as usize;
-                    assert!(!Ecology::crowd(a, b), "two trees share one place");
+                    assert!(!e.crowd(a, b), "two trees share one place");
                 }
             }
         }

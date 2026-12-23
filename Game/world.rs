@@ -140,8 +140,7 @@ impl StrokeWorld for World {
         self.storage.in_reach(lo, hi, |id, first, end| add(&self.storage.mesh, first, end, Impact::Basket, id));
     }
     fn tree_span(&self, face: i32) -> Option<(i32, i32, i32)> {
-        let spans = &self.forest.spans;
-        let s = spans[..spans.partition_point(|s| s.first <= face)].last().filter(|s| face < s.end)?;
+        let s = self.forest.span_of(face).filter(|s| s.first <= face)?;
         Some((s.first, s.tree, s.body))
     }
     fn soil_cell(&self, p: V2) -> Option<i32> { Some(self.bed.at(p)) }
@@ -341,13 +340,15 @@ impl World {
             }
             Survival::restore_world(self);
         }
-        if structure || self.support_revision != self.bed.revision {
+        // New land adds columns without disturbing any.
+        let longer = !self.covered.is_empty() && self.support_mask.len() != self.bed.supports.len();
+        if structure || longer || self.support_revision != self.bed.revision {
             self.sync_anchors();
             if self.covered.is_empty() {
                 self.support_mask.clear();
             } else {
                 if self.bed.terrain.is_some() {
-                    let reset = structure || self.support_mask.is_empty();
+                    let reset = structure || longer || self.support_mask.is_empty();
                     self.support_mask.resize(self.bed.supports.len(), V2::ZERO);
                     self.bed.sync_supports(&mut self.support_mask, if reset { -1 } else { self.support_revision });
                 } else {
@@ -359,6 +360,8 @@ impl World {
             self.support_revision = self.bed.revision;
         }
     }
+    /// A vertex has 16 bits for the number of its anchor.
+    pub(crate) const ANCHORS: usize = 65535;
     pub fn anchor(&mut self, start: usize, p: V2) -> Res {
         self.place_anchor(start, p)?;
         let mut props = std::mem::take(&mut self.props);
@@ -371,11 +374,15 @@ impl World {
     pub(crate) fn place_anchor(&mut self, start: usize, p: V2) -> Res {
         let id = self.bed.at(p);
         if id < 0 || start == self.props.v.len() { return Ok(()); }
-        if self.anchor_cells.len() >= 65535 { fail!("Too many anchored objects"); }
+        if self.anchor_cells.len() >= Self::ANCHORS {
+            // Stones of a land walked from end to end just stay where they are.
+            if self.plots.used() { return Ok(()); }
+            fail!("Too many anchored objects");
+        }
         self.anchor_cells.push(id);
         self.anchor_stone.push(self.props.v[start].attrs & 255 == STONE);
         let anchor = (self.anchor_cells.len() as u32) << 16;
-        let dy = self.bed.sample(id, p) - self.height(p.x, p.y);
+        let dy = self.bed.native(id, p) - self.height(p.x, p.y);
         for v in &mut self.props.v[start..] {
             *v = v.plain();
             v.attrs |= anchor;
@@ -575,7 +582,7 @@ impl World {
     fn advance_frame(&mut self, eye: Eye, dt: f64, defer:bool, publish:bool) {
         let _simulation = crate::profile::Phase::Simulation.begin();
         self.guest_steps(dt,publish);
-        crate::plots::Plots::advance(self, eye);
+        crate::plots::Plots::advance(self, eye, dt as f32);
         crate::aid::advance(self,eye,dt as f32);
         crate::logbook::weather(self, eye, dt as f32);
         crate::handcraft::Carving::advance(self, eye, dt as f32);

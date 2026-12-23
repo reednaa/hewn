@@ -629,6 +629,12 @@ impl Bed {
         }
     }
     pub fn rim_height(&self, cell: &Column, rim: &Rim) -> f32 { self.rim_height_at(cell, rim, cell.offset()) }
+    /// Height at which something that grows now takes root. A wide land grows
+    /// while people dig in it, and again when it is loaded, so there it goes
+    /// by the ground as it was. Support offsets then carry it with the soil.
+    pub(crate) fn native(&self, id: i32, p: V2) -> f32 {
+        match &self.terrain { Some(t) if t.shed.is_some() => t.height(p), _ => self.sample(id, p) }
+    }
     pub fn sample(&self, id: i32, p: V2) -> f32 {
         let cell = &self.cells[id as usize];
         let delta = if cell.volume() == cell.initial { 0. } else { cell.offset() };

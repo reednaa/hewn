@@ -113,23 +113,58 @@ impl ContactIndex {
             if b.len() < 2 * Self::RUN { groups.clear(); continue; }
             if groups.len() * Self::RUN >= b.len() && b.last().is_some_and(|&k| k < first) { continue; }
             groups.truncate(b.len() / Self::RUN);
-            groups.reserve(b.len().div_ceil(Self::RUN) - groups.len());
-            for run in b[groups.len() * Self::RUN..].chunks(Self::RUN) {
-                let head = &m.v[run[0] as usize];
-                let p = head.pos();
-                let mut cuboid = ContactBounds { low: p, high: p, anchor: head.anchor() };
-                for &k in run {
-                    let v = &m.v[k as usize..k as usize + 3];
-                    if v[0].anchor() != cuboid.anchor { cuboid.anchor = u32::MAX; }
-                    for v in v {
-                        cuboid.low = vmin(cuboid.low, v.pos());
-                        cuboid.high = vmax(cuboid.high, v.pos());
-                    }
+            Self::bound(m, b, groups);
+        }
+    }
+    /// Bins that the faces of `v` touch.
+    fn touched(&self, v: &[Vertex]) -> Vec<(usize, i32)> {
+        let mut out = Vec::new();
+        for (i, t) in v.chunks_exact(3).enumerate() {
+            let material = t[0].attrs & 255;
+            if t[0].anchor() != 0 || ![TIMBER, STONE, HANDLE, PLASTER].contains(&material) { continue; }
+            let (a, b, c) = (t[0].pos(), t[1].pos(), t[2].pos());
+            let (lo, hi) = (vmin(a, vmin(b, c)), vmax(a, vmax(b, c)));
+            if self.beyond(lo, hi) { continue; }
+            for z in self.cells(lo.z, hi.z) { for x in self.cells(lo.x, hi.x) { out.push((Self::slot(x, z), (i * 3) as i32)); } }
+        }
+        out.sort_unstable();
+        out
+    }
+    /// Take the faces of `first..end` out, or put them in. `m` holds their
+    /// vertices in both cases. All other faces keep their numbers, so one
+    /// tree can come and go without a word to the rest.
+    pub fn exchange(&mut self, m: &Mesh, first: i32, end: i32, add: bool) {
+        for run in self.touched(&m.v[first as usize..end as usize]).chunk_by(|a, b| a.0 == b.0) {
+            let i = run[0].0;
+            let (b, groups) = (&mut self.bins[i], &mut self.bounds[i]);
+            let at = b.partition_point(|&k| k < first);
+            if add {
+                if b.is_empty() { self.occupied.push(i); }
+                b.splice(at..at, run.iter().map(|r| r.1 + first));
+            } else { b.drain(at..at + b[at..].partition_point(|&k| k < end)); }
+            groups.truncate(at / Self::RUN);
+            if b.len() < 2 * Self::RUN { groups.clear(); } else { Self::bound(m, b, groups); }
+        }
+        if !add { let bins = &self.bins; self.occupied.retain(|&i| !bins[i].is_empty()); }
+    }
+    /// Boxes around the runs of a bin that have none yet.
+    fn bound(m: &Mesh, b: &[i32], groups: &mut Vec<ContactBounds>) {
+        groups.reserve(b.len().div_ceil(Self::RUN) - groups.len());
+        for run in b[groups.len() * Self::RUN..].chunks(Self::RUN) {
+            let head = &m.v[run[0] as usize];
+            let p = head.pos();
+            let mut cuboid = ContactBounds { low: p, high: p, anchor: head.anchor() };
+            for &k in run {
+                let v = &m.v[k as usize..k as usize + 3];
+                if v[0].anchor() != cuboid.anchor { cuboid.anchor = u32::MAX; }
+                for v in v {
+                    cuboid.low = vmin(cuboid.low, v.pos());
+                    cuboid.high = vmax(cuboid.high, v.pos());
                 }
-                // Independently moving anchors share only horizontal bounds.
-                if cuboid.anchor == u32::MAX { cuboid.low.y = f32::NEG_INFINITY; cuboid.high.y = f32::INFINITY; }
-                groups.push(cuboid);
             }
+            // Independently moving anchors share only horizontal bounds.
+            if cuboid.anchor == u32::MAX { cuboid.low.y = f32::NEG_INFINITY; cuboid.high.y = f32::INFINITY; }
+            groups.push(cuboid);
         }
     }
     /// Visit every face index binned near the box.

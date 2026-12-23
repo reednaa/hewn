@@ -772,8 +772,9 @@ pub mod wood {
     pub struct Bridge { pub ties: Vec<Tie>, pub local: V3, pub anchor: V3, pub axis: V3, pub angle: f32 }
     impl Bridge {
         pub fn capacity(&self) -> f32 { self.ties.iter().map(|t| t.lever * t.force).sum() }
-        pub fn setup(&mut self, s: &Slice, g: &WoodGrid, pose: &shaping::Frame, motion: &TimberDynamics, impulse: V3) {
-            self.local = s.center;
+        /// `shift` is the origin of the loose piece in the coordinates of the slice.
+        pub fn setup(&mut self, s: &Slice, g: &WoodGrid, shift: V3, pose: &shaping::Frame, motion: &TimberDynamics, impulse: V3) {
+            self.local = s.center - shift;
             self.anchor = pose.point(self.local);
             let grain = pose.direction(g.y);
             let mut torque = cross(motion.center(pose) - self.anchor, -Y * (9.81 * motion.mass));

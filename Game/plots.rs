@@ -4,15 +4,19 @@
 //! Everything is appended, so every index that is held elsewhere stays valid,
 //! and a save only names the plots in the order in which they grew.
 use crate::ecology::{Biome, Ecology, Stem};
-use crate::error::{fail, Res};
+use crate::error::{fail, FastMap, Res};
+use crate::world::shaping::Extents;
 use crate::undergrowth;
 use crate::valley::{boulders, buried, rocks, Area};
+use crate::work_ranges::work_each;
 use crate::world::*;
 
 /// Side of a plot in metres.
 pub const SIDE: i32 = 20;
 /// Land is grown this far around a person.
 pub const REACH: f32 = 60.;
+/// Beyond this from everybody, plants that nobody touched give up their wood.
+pub const REST: f32 = 100.;
 /// Stones that one plot keeps in its soil.
 const STONES: usize = 31;
 
@@ -34,6 +38,14 @@ pub struct Plots {
     /// Plots in the order in which they grew.
     pub grown: Vec<i32>,
     done: Vec<bool>,
+    /// The first tree of every grown plot, and whether its plants are asleep.
+    /// The trees keep their places in the forest, so nothing has to follow.
+    first: Vec<u32>,
+    asleep: Vec<bool>,
+    /// Where the trunks lay that came with the land.
+    logs: FastMap<u64, V3>,
+    /// Counts everything that grew, fell asleep or woke.
+    pub revision: i32,
     across: i32,
     half: f32,
 }
@@ -41,6 +53,9 @@ impl Plots {
     /// Whether the land is grown in plots at all.
     pub fn used(&self) -> bool { self.across > 0 }
     pub fn count(&self) -> usize { self.done.len() }
+    pub fn done(&self, k: usize) -> bool { self.done[k] }
+    pub fn awake(&self, k: usize) -> bool { self.done[k] && !self.asleep[k] }
+    pub fn sleeping(&self) -> usize { self.asleep.iter().filter(|a| **a).count() }
     pub fn known(&self) -> (usize, usize) { (self.stems.len(), self.bushes.len()) }
     fn low(&self, k: i32) -> V2 { v2((k % self.across * SIDE) as f32, (k / self.across * SIDE) as f32) - self.half }
     fn at(&self, p: V2) -> usize {
@@ -49,9 +64,11 @@ impl Plots {
         (i(q.y) * self.across + i(q.x)) as usize
     }
     pub fn is_grown(&self, p: V2) -> bool { !self.used() || self.done[self.at(p)] }
-    /// Bare plots that a circle touches, the nearest first.
+    /// Bare and sleeping plots that a circle touches, the nearest first.
     fn missing(&self, p: V2, reach: f32) -> Vec<i32> {
-        let mut out: Vec<(f32, i32)> = (0..self.done.len() as i32).filter(|&k| !self.done[k as usize]).filter_map(|k| {
+        let i = |v: f32| (((v + self.half) / SIDE as f32).floor() as i32).clamp(0, self.across - 1);
+        let (x, z) = (i(p.x - reach)..=i(p.x + reach), i(p.y - reach)..=i(p.y + reach));
+        let mut out: Vec<(f32, i32)> = z.flat_map(|z| x.clone().map(move |x| z * self.across + x)).filter(|&k| !self.awake(k as usize)).filter_map(|k| {
             let lo = self.low(k);
             let d = distance(p, vclamp(p, lo, lo + SIDE as f32));
             (d < reach).then_some((d, k))
@@ -66,7 +83,7 @@ impl Plots {
         let extent = g.extent();
         let across = (extent.metres + SIDE - 1) / SIDE;
         let count = (across * across) as usize;
-        let mut plots = Plots { across, half: extent.half(), done: vec![false; count], held: vec![Default::default(); count], ..Default::default() };
+        let mut plots = Plots { across, half: extent.half(), done: vec![false; count], asleep: vec![false; count], first: vec![0; count], held: vec![Default::default(); count], ..Default::default() };
         plots.stems = e.trees();
         plots.bushes = e.bushes(&plots.stems);
         for (i, t) in plots.stems.iter().enumerate() { let k = plots.at(t.p); plots.held[k].0.push(i as u32); }
@@ -75,6 +92,7 @@ impl Plots {
         w.rock_index.reach = extent.half();
         w.forest.index.reach = extent.half();
         w.stone_contact.wide = true;
+        w.forest.loose = true;
         w.forest.rebuild(true);
         w.index_rocks();
         Survival::restore_world(w);
@@ -111,39 +129,148 @@ impl Plots {
         out.into_iter().map(|x| x.1).collect()
     }
 
-    /// Grow the nearest bare plot around the people, one in a tick.
-    pub fn advance(w: &mut World, eye: Eye) {
-        if !w.plots.used() || w.age % 12 != 0 { return; }
-        let mut people = vec![eye.p.xz()];
-        people.extend(w.party.players.iter().map(|p| p.eye.p.xz()));
+    /// Grow the nearest bare plot around the people, one in a few ticks, and
+    /// at once whatever something in motion is about to meet.
+    pub fn advance(w: &mut World, eye: Eye, dt: f32) {
+        if !w.plots.used() { return; }
+        let moving = Self::moving(w, dt);
+        let mut urgent: Vec<i32> = moving.iter().flat_map(|&(p, reach)| w.plots.missing(p, reach)).collect();
+        if !urgent.is_empty() {
+            urgent.sort_unstable();
+            urgent.dedup();
+            if let Err(e) = Self::grow(w, &urgent) { eprintln!("A plot stayed bare: {}", e.0); }
+        }
+        if w.age % 12 != 0 { return; }
+        let people: Vec<V2> = std::iter::once(eye.p.xz()).chain(w.party.players.iter().filter(|p| p.present()).map(|p| p.eye.p.xz())).collect();
         // Several people far apart share the work of a frame.
-        let next = people.iter().filter_map(|&p| w.plots.missing(p, REACH).first().map(|&k| {
-            let lo = w.plots.low(k);
-            (distance(p, vclamp(p, lo, lo + SIDE as f32)), k)
-        })).min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, k)) = next && let Err(e) = Self::grow(w, &[k]) { eprintln!("A plot stayed bare: {}", e.0); }
+        let next = people.iter().filter_map(|&p| w.plots.missing(p, REACH).first().map(|&k| (w.plots.gap(k, p), k))).min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, k)) = next { if let Err(e) = Self::grow(w, &[k]) { eprintln!("A plot stayed bare: {}", e.0); } return; }
+        // Sleep a few plots at a time, so that one rebuild serves them all.
+        let plots = &w.plots;
+        let mut far: Vec<i32> = plots.grown.iter().copied().filter(|&k| plots.awake(k as usize)
+            && people.iter().all(|&p| plots.gap(k, p) > REST) && moving.iter().all(|&(p, reach)| plots.gap(k, p) > reach + 6.)
+            && plots.range(k as usize).all(|i| Self::untouched(&w.forest.trees[i]))).collect();
+        if far.len() < 6 { return; }
+        let leaning = Self::leaning(w);
+        far.retain(|&k| leaning.iter().all(|&(p, reach)| w.plots.gap(k, p) > reach));
+        if far.len() >= 6 { Self::rest(w, &far[..far.len().min(12)]); }
+    }
+    /// Metres from a place to a plot.
+    fn gap(&self, k: i32, p: V2) -> f32 {
+        let lo = self.low(k);
+        distance(p, vclamp(p, lo, lo + SIDE as f32))
+    }
+    /// Whatever falls, floats or flies meets the same trees as a person. A
+    /// fast thing needs them before it gets there.
+    fn moving(w: &World, dt: f32) -> Vec<(V2, f32)> {
+        let ahead = |v: V3| 2. * dt * length(v);
+        let mut out: Vec<(V2, f32)> = w.forest.wood.iter().filter(|b| b.moving()).map(|b| (b.motion.center(&b.pose).xz(), 14.)).collect();
+        out.extend(w.actions.bow.shafts.iter().filter(|s| s.impact == Impact::Flight).map(|s| (s.point.xz(), 6. + ahead(s.velocity))));
+        out.extend(w.ordnance.munitions.iter().map(|m| (m.pose.origin.xz(), 6. + ahead(m.v))));
+        out.extend(w.ordnance.swarm.all.iter().filter(|f| f.flying()).map(|f| (f.pose.origin.xz(), 6. + ahead(f.v))));
+        out
+    }
+    /// Things at rest that a tree may be holding: arrows in its wood, and
+    /// timber that did not lie there from the start.
+    fn leaning(w: &World) -> Vec<(V2, f32)> {
+        let mut out: Vec<(V2, f32)> = w.actions.bow.shafts.iter().filter(|s| !matches!(s.impact, Impact::Flight | Impact::Arm | Impact::Person))
+            .map(|s| (s.point.xz(), 3.)).collect();
+        for b in w.forest.wood.iter().filter(|b| !b.moving()) {
+            if w.plots.logs.get(&b.id).is_some_and(|&p| distance(p, b.pose.origin) < 0.5) { continue; }
+            let mut e = Extents::default();
+            for l in &b.shape.limbs { e.add(b.pose.point(l.a)); e.add(b.pose.point(l.b)); }
+            // A crown reaches out from its trunk.
+            if e.lo.x <= e.hi.x { out.push((e.mid().xz(), 0.5 * length(e.size().xz()) + 4.)); }
+        }
+        out
+    }
+    fn range(&self, k: usize) -> std::ops::Range<usize> {
+        let first = self.first[k] as usize;
+        first..first + self.held[k].0.len() + self.held[k].1.len()
+    }
+    /// The same test by which a save leaves a tree out.
+    fn untouched(t: &Tree) -> bool { !t.cut.changed && t.stir == 0. }
+    /// The plant that stands in place `i` of the forest.
+    fn plant(&self, k: usize, i: usize) -> (&Stem, bool) {
+        let (stems, bushes) = &self.held[k];
+        let j = i - self.first[k] as usize;
+        stems.get(j).map_or_else(|| (&self.bushes[bushes[j - stems.len()] as usize], true), |&s| (&self.stems[s as usize], false))
+    }
+    fn thin(t: &mut Tree) {
+        t.shape = Mesh { tree_id: t.shape.tree_id, decay: t.shape.decay, ..Default::default() };
+        t.leaves = Default::default();
+    }
+    fn rest(w: &mut World, list: &[i32]) {
+        for &k in list {
+            for i in w.plots.range(k as usize) { Self::thin(&mut w.forest.trees[i]); }
+            w.plots.asleep[k as usize] = true;
+        }
+        w.plots.revision += 1;
+        w.forest.rebuild(true);
+    }
+    /// Give sleeping plants their wood back. The caller rebuilds the forest.
+    fn wake(w: &mut World, g: &WorldGenerator, list: &[i32]) {
+        for &k in list {
+            let (plots, range) = (&w.plots, w.plots.range(k as usize));
+            work_each(&mut w.forest.trees[range.clone()], |i, t| if t.shape.v.is_empty() {
+                let (stem, bush) = plots.plant(k as usize, range.start + i);
+                undergrowth::wood(g, stem, bush, t);
+            });
+            w.plots.asleep[k as usize] = false;
+        }
+    }
+    /// Put the same plots to sleep as in a saved world.
+    pub(crate) fn nap(w: &mut World, grown: &[i32], naps: &[bool]) {
+        let Some(terrain) = w.base.terrain.clone() else { return };
+        let change = |nap: bool| -> Vec<i32> {
+            grown.iter().zip(naps).filter(|&(&k, &n)| n == nap && w.plots.asleep[k as usize] != nap).map(|x| *x.0).collect()
+        };
+        let (rest, wake) = (change(true), change(false));
+        Self::wake(w, &terrain, &wake);
+        Self::rest(w, &rest);
     }
     /// Append everything that belongs to some plots.
     pub fn grow(w: &mut World, list: &[i32]) -> Res {
-        let list: Vec<i32> = list.iter().copied().filter(|&k| w.plots.done.get(k as usize) == Some(&false)).collect();
-        if list.is_empty() { return Ok(()); }
         let Some(terrain) = w.base.terrain.clone() else { fail!("The land has no terrain") };
         let g = &*terrain;
-        let e = Ecology::new(g);
-        let begin = w.stone_damage.open_end(&mut w.props);
-        let mut grown = Ok(());
-        for &k in &list {
-            w.plots.done[k as usize] = true;
-            w.plots.grown.push(k);
-            grown = Self::one(w, g, &e, k);
-            if grown.is_err() { break; }
+        let known = |k: &i32| (0..w.plots.done.len() as i32).contains(k);
+        let (old, list): (Vec<i32>, Vec<i32>) = list.iter().copied().filter(known).partition(|&k| w.plots.done[k as usize]);
+        let old: Vec<i32> = old.into_iter().filter(|&k| w.plots.asleep[k as usize]).collect();
+        w.plots.revision += 1;
+        if !old.is_empty() {
+            Self::wake(w, g, &old);
+            if list.is_empty() { w.forest.rebuild(true); }
         }
-        Blossoms::grow_from(w, begin);
+        if list.is_empty() { return Ok(()); }
+        Self::fresh(w, g, &list, false)
+    }
+    /// Append plots that never grew before. `asleep` leaves out their wood.
+    fn fresh(w: &mut World, g: &WorldGenerator, list: &[i32], asleep: bool) -> Res {
+        let e = Ecology::new(g);
+        w.stone_damage.open_end(&mut w.props);
+        let mut grown = Ok(());
+        for &k in list {
+            w.plots.done[k as usize] = true;
+            w.plots.first[k as usize] = w.forest.trees.len() as u32;
+            w.plots.grown.push(k);
+            // Flowers are numbered plot by plot, so that they get the same
+            // numbers whether the plots grew one by one or all at once.
+            let (begin, logs) = (w.props.v.len(), w.forest.wood.len());
+            grown = Self::one(w, g, &e, k);
+            Blossoms::grow_from(w, begin);
+            let World { plots, forest, .. } = &mut *w;
+            plots.logs.extend(forest.wood[logs..].iter().map(|b| (b.id, b.pose.origin)));
+            if grown.is_err() { break; }
+            if asleep {
+                for i in w.plots.range(k as usize) { Self::thin(&mut w.forest.trees[i]); }
+                w.plots.asleep[k as usize] = true;
+            }
+        }
         w.stone_damage.close_end(&mut w.props);
         w.meadow.revision += 1;
         w.forest.rebuild(true);
         let (mut lo, mut hi) = (V2::splat(f32::INFINITY), V2::splat(f32::NEG_INFINITY));
-        for &k in &list { lo = vmin(lo, w.plots.low(k)); hi = vmax(hi, w.plots.low(k) + SIDE as f32); }
+        for &k in list { lo = vmin(lo, w.plots.low(k)); hi = vmax(hi, w.plots.low(k) + SIDE as f32); }
         // A rock may lean over the edge of its plot.
         w.index_rocks_near(lo - 5., hi + 5.);
         w.update_cover();
@@ -191,6 +318,8 @@ impl Plots {
         w.survival.adopt(first);
         undergrowth::trunks(w, &area, &stems);
         undergrowth::carpet(w, &area, e);
+        // A flower needs an anchor to be more than a picture.
+        if w.anchor_cells.len() + 400 > World::ANCHORS { return Ok(()); }
         undergrowth::flowers(w, &area, e)
     }
     /// Grow the same plots in the same order as a saved world did.
@@ -202,6 +331,8 @@ impl Plots {
         for &k in rest {
             if usize::try_from(k).ok().and_then(|k| seen.get_mut(k)).is_none_or(|s| std::mem::replace(s, true)) { fail!("The save names a plot that is not there"); }
         }
-        Self::grow(w, rest)
+        if rest.is_empty() { return Ok(()); }
+        let Some(terrain) = w.base.terrain.clone() else { fail!("The land has no terrain") };
+        Self::fresh(w, &terrain, rest, true)
     }
 }

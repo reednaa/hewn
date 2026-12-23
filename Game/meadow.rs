@@ -162,7 +162,7 @@ impl Meadow {
     pub(crate) fn plant_stem(&mut self, bed: &Bed, mut stem: Stem) -> bool {
         stem.cell = bed.at(stem.base.xyz().xz());
         if stem.cell < 0 { return false; }
-        stem.base.y = bed.sample(stem.cell, stem.base.xyz().xz()) - 0.008;
+        stem.base.y = bed.native(stem.cell, stem.base.xyz().xz()) - 0.008;
         self.register(bed, &stem);
         self.stems.push(stem);
         true
@@ -175,7 +175,7 @@ impl Meadow {
         bed.plant_sites(field.iter_mut().map(|s| (s.base.xyz().xz(), &mut s.cell)));
         let mut blocks: Vec<_> = field.chunks_mut(512).collect();
         work_each(&mut blocks, |_, block| {
-            for s in block.iter_mut() { s.base.y = bed.sample(s.cell, s.base.xyz().xz()) - 0.008; }
+            for s in block.iter_mut() { s.base.y = bed.native(s.cell, s.base.xyz().xz()) - 0.008; }
         });
         self.retained.reserve(field.len());
         self.flex.slot.reserve(field.len());

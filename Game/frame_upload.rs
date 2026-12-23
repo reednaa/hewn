@@ -19,6 +19,7 @@ pub struct FrameUpload {
     pub cuts: i32, pub grown: i32,
     pub bed_revision: i32,
     pub support_count: usize,
+    anchor_count: usize,
     pub structure_revision: i32,
     pub patches: [i32; PATCHES],
     pub fractions: Vec<f32>,
@@ -28,7 +29,7 @@ impl Default for FrameUpload {
     fn default() -> FrameUpload {
         FrameUpload {
             submitted: None, people: None, moving: None, flowers: None, poses: None, supports: None, anchors: None,
-            grass_revision: -1, cuts: -1, grown: -1, bed_revision: -1, support_count: 0, structure_revision: -1,
+            grass_revision: -1, cuts: -1, grown: -1, bed_revision: -1, support_count: 0, anchor_count: 0, structure_revision: -1,
             patches: [0; PATCHES], fractions: Vec::new(), bent: Vec::new(),
         }
     }
@@ -119,7 +120,11 @@ impl FrameUpload {
     }
 
     pub fn ground(&mut self, device: &DeviceRef, w: &World) -> Res {
-        if self.bed_revision == w.bed.revision && self.structure_revision == w.structure_revision { return Ok(()); }
+        let held = |b: &Option<Buffer>, n: usize| n == 0 || b.as_ref().is_some_and(|b| b.size() >= n * size_of::<V2>());
+        // Land that grows adds columns and anchors without disturbing any.
+        let grown = self.support_count != w.bed.supports.len() || self.anchor_count != w.anchor_cells.len()
+            || !held(&self.supports, w.bed.supports.len()) || !held(&self.anchors, w.anchor_cells.len());
+        if !grown && self.bed_revision == w.bed.revision && self.structure_revision == w.structure_revision { return Ok(()); }
         let (mask, bed) = (&w.support_mask, &w.bed.supports);
         let count = if mask.is_empty() { bed.len() } else { mask.len() };
         let bytes = count * size_of::<V2>();
@@ -154,6 +159,7 @@ impl FrameUpload {
         } else { self.anchors = None; }
         self.structure_revision = w.structure_revision;
         self.support_count = count;
+        self.anchor_count = w.anchor_cells.len();
         self.bed_revision = w.bed.revision;
         Ok(())
     }
