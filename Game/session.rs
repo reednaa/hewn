@@ -27,6 +27,8 @@ pub struct Options {
     pub sun: V3,
     pub output: String, pub raw: String, pub shot: String, pub report: String, pub resume: String, pub save: String,
     pub save_root: PathBuf,
+    /// The generator that grows new worlds.
+    pub revision: i32,
     pub previous_recipe_root: PathBuf,
 }
 impl Default for Options {
@@ -37,7 +39,7 @@ impl Default for Options {
             start: 0., end: 1., look: 2, inspect: 0, island: 1, aa: AA_ULTRA,
             looping: false, study: false, cull: true, hud: false, tools: false, generated: false, explicit_world: false, world_seed: 0,
             sun: V3::ZERO, output: String::new(), raw: String::new(), shot: "walk".into(), report: String::new(), resume: String::new(),
-            save: String::new(), save_root: "Saves".into(), previous_recipe_root: PathBuf::new(),
+            save: String::new(), save_root: "Saves".into(), revision: WorldSpec::REVISION, previous_recipe_root: PathBuf::new(),
         }
     }
 }
@@ -63,7 +65,7 @@ impl Options {
                 "--tools" => { o.tools = true; continue; }
                 "--hud" => { o.hud = true; continue; }
                 "--no-cull" => { o.cull = false; continue; }
-                "--size" | "--aa" | "--render-scale" | "--ui-scale" | "--sun" | "--shot" | "--scene" | "--seed" | "--world-mode" | "--world-size"
+                "--size" | "--aa" | "--render-scale" | "--ui-scale" | "--sun" | "--shot" | "--scene" | "--seed" | "--world-revision" | "--world-mode" | "--world-size"
                     | "--look" | "--inspect" | "--island" | "--style" | "--time" | "--end" | "--frames" | "--fps" | "--png" | "--raw" | "--resume"
                     | "--save" | "--save-dir" | "--bench" | "--window-test" | "--report" => {}
                 _ => fail!("Unrecognised option {a}"),
@@ -99,6 +101,10 @@ impl Options {
                 "--world-mode" => {
                     if v != "generated" && v != "classic" { fail!("Choose generated or classic"); }
                     (o.generated, o.explicit_world) = (v == "generated", true);
+                }
+                "--world-revision" => {
+                    o.revision = number(a, v)?;
+                    if !(WorldSpec::FACETED..=WorldSpec::NEWEST).contains(&o.revision) { fail!("Choose world revision 1 to {}", WorldSpec::NEWEST); }
                 }
                 "--world-size" => if v != "240" { fail!("This build supports 240 metres"); },
                 "--look" => o.look = number(a, v)?,
@@ -282,7 +288,7 @@ impl Session {
         let (mut scene, mut seed) = (scene, options.world_seed);
         let data = data.filter(|d| !d.is_empty());
         if let Some(found) = data.and_then(|d| archive::world_seed(d)) { scene = 3; seed = found; }
-        if let Some((_, revision)) = data.and_then(|d| archive::vintage(d)) { next.revision = revision; }
+        next.revision = data.and_then(|d| archive::vintage(d)).map_or(options.revision, |v| v.1);
         if scene == 3 {
             if start != 0 { fail!("Open a valley in survival"); }
             next.generate(seed);

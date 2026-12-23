@@ -9,6 +9,10 @@ impl WorldSpec {
     pub const REVISION: i32 = 2;
     /// The faceted world of saves up to version 22.
     pub const FACETED: i32 = 1;
+    /// The first world with biomes. Ask for it with `--world-revision 3`.
+    pub const WOODS: i32 = 3;
+    /// The newest generator this build can grow or reopen.
+    pub const NEWEST: i32 = Self::WOODS;
     pub const EXTENT: i32 = 240;
     pub const HALF: i32 = Self::EXTENT / 2;
     pub const PAGE: i32 = 10;
@@ -57,10 +61,13 @@ pub struct WorldGenerator {
     pub phase: f32, pub bend: f32, pub rain: f32, pub warmth: f32, pub flow: f32, pub shore: f32,
     pub east: V2, pub north: V2,
     pub elevation: Vec<f32>,
+    /// Biome and colour of the ground on a two metre grid, from revision 3.
+    pub cover: Vec<(crate::ecology::Biome, V3)>,
 }
 impl std::ops::Deref for WorldGenerator { type Target = WorldSpec; fn deref(&self) -> &WorldSpec { &self.base } }
 impl WorldGenerator {
     pub const N: usize = WorldSpec::EXTENT as usize * 2 + 1;
+    const PLOTS: usize = WorldSpec::EXTENT as usize / 2 + 1;
     pub fn new(seed: u64) -> WorldGenerator { Self::revised(seed, WorldSpec::REVISION) }
     pub fn revised(seed: u64, revision: i32) -> WorldGenerator {
         let base = WorldSpec { seed, revision };
@@ -76,7 +83,7 @@ impl WorldGenerator {
         let a = r.range(-0.62, 0.62);
         let east = v2(a.cos(), a.sin());
         WorldGenerator { base, region, key_seed: base.stream(37), phase, bend, rain, warmth, flow, shore, east,
-            north: v2(-east.y, east.x), elevation: Vec::new() }
+            north: v2(-east.y, east.x), elevation: Vec::new(), cover: Vec::new() }
     }
     #[inline] pub fn field(&self, p: V2, kind: i32) -> f32 {
         noise(p.x, p.y, self.key_seed.wrapping_add((kind as u32).wrapping_mul(7937)))
@@ -142,6 +149,29 @@ impl WorldGenerator {
             }
         });
         self.elevation = out;
+        if self.revision >= WorldSpec::WOODS {
+            let mut rows = vec![Vec::new(); Self::PLOTS];
+            let e = crate::ecology::Ecology::new(self);
+            crate::work_ranges::work_each(&mut rows, |j, row: &mut Vec<_>| {
+                row.extend((0..Self::PLOTS).map(|i| {
+                    let p = v2(i as f32, j as f32) * 2. - WorldSpec::HALF as f32;
+                    let s = e.site(p);
+                    (e.biome(p, &s), e.floor(p, &s))
+                }));
+            });
+            let mut cover = rows.concat();
+            // Roots and litter spread past the line where a biome begins.
+            for _ in 0..2 {
+                let old: Vec<V3> = cover.iter().map(|c| c.1).collect();
+                let n = Self::PLOTS as i32;
+                for (k, c) in cover.iter_mut().enumerate() {
+                    let (x, z) = (k as i32 % n, k as i32 / n);
+                    let near = |i: i32, j: i32| old[(clamp(z + j, 0, n - 1) * n + clamp(x + i, 0, n - 1)) as usize];
+                    c.1 = old[k] * 0.36 + (near(1, 0) + near(-1, 0) + near(0, 1) + near(0, -1)) * 0.16;
+                }
+            }
+            self.cover = cover;
+        }
     }
     #[inline] pub fn height(&self, p: V2) -> f32 {
         let q = (p + WorldSpec::HALF as f32) * 2.;
@@ -178,9 +208,38 @@ impl WorldGenerator {
         use crate::matter::*;
         if self.stratum(p, h) > 0.8 { GRAVEL } else if h < level + 0.55 { SAND } else { LOAM }
     }
+    /// The colour that plants and litter give the ground at a place.
+    fn floor(&self, p: V2) -> V3 {
+        // Ragged edges, at the size of a clump and of a single tuft.
+        let stray = |kind: i32| self.field(p * 0.45, kind) - 0.5 + 0.45 * (self.field(p * 1.7, kind) - 0.5);
+        let p = p + v2(stray(61), stray(62)) * 3.6;
+        let q = (p + WorldSpec::HALF as f32) * 0.5;
+        let n = Self::PLOTS;
+        if self.cover.is_empty() || q.lt(0.).any() || q.ge((n - 1) as f32).any() {
+            let e = crate::ecology::Ecology::new(self);
+            return e.floor(p, &e.site(p));
+        }
+        let (i, j) = (q.x as usize, q.y as usize);
+        let c = |x: usize, z: usize| self.cover[z * n + x].1;
+        let (u, v) = (q.x - i as f32, q.y - j as f32);
+        blend(blend(c(i, j), c(i + 1, j), u), blend(c(i, j + 1), c(i + 1, j + 1), u), v)
+    }
+    /// The biome of the nearest sampled place, if the land has been sampled.
+    pub(crate) fn sampled(&self, p: V2) -> Option<crate::ecology::Biome> {
+        let q = (p + WorldSpec::HALF as f32) * 0.5 + 0.5;
+        let q = v2(q.x.floor(), q.y.floor());
+        let n = Self::PLOTS as f32;
+        if self.cover.is_empty() || q.lt(0.).any() || q.ge(n).any() { return None; }
+        Some(self.cover[q.y as usize * Self::PLOTS + q.x as usize].0)
+    }
     /// Reuse the height above the water profile when sampling a column.
     pub(crate) fn tint_at(&self, p: V2, h: f32, dry: f32) -> C {
         let (r, f) = (self.field(p * 0.31, 21), self.field(p * 0.058, 22));
+        if self.revision >= WorldSpec::WOODS {
+            let floor = shade(hex(self.floor(p)), 0.84 + 0.2 * r + 0.14 * f);
+            let pale = mix_color(0xc99564, 0xffedb2, 0.43 * r + 0.55 * f);
+            return mix_color(pale, floor, smooth(0.05, 0.5, dry + 0.3 * (r - 0.5)));
+        }
         let shade_forest = smooth(0.49, 0.82, self.forest(p));
         let mut turf = mix_color(if self.region == Region::Heath { 0xa98040 } else { 0x699442 },
             if self.region == Region::Highlands { 0x95ba62 } else { 0xccce58 }, 0.47 * r + 0.48 * f);

@@ -1,5 +1,7 @@
 use crate::boulders::{rock, Rock, RIVER, WEATHERED};
+use crate::ecology::{Biome, Ecology};
 use crate::growth::plant;
+use crate::undergrowth;
 pub use crate::world_generator::*;
 use crate::error::{fail, Res};
 use crate::hauling::Surroundings;
@@ -33,6 +35,11 @@ impl SpawnResolver {
                 Self::safe(w, q) && distance(w.constrain(q, last, 0.), q) <= 0.01
             });
             if !walk { continue; }
+            // Do not wake up inside a bush or behind a bough.
+            if w.base.revision >= WorldSpec::WOODS && [-0.35, 0., 0.35].iter().any(|turn| {
+                let to = e.p + Eye::new(e.p, e.yaw + turn, -0.05).forward() * 2.4;
+                solids.iter().any(|(index, mesh)| index.trace(mesh, e.p, to, &mut { V3::ZERO }))
+            }) { continue; }
             let mut score = 0.;
             for j in -1..=1 {
                 let view = Eye::new(e.p, e.yaw + j as f32 * 0.46, -0.035).forward();
@@ -68,7 +75,7 @@ impl SpawnResolver {
 
 /// One candidate of a jittered grid over the valley. `dry` is its height
 /// above the water level.
-struct Site { r: RNG, p: V2, h: f32, dry: f32, key: i32 }
+pub(crate) struct Site { pub r: RNG, pub p: V2, pub h: f32, pub dry: f32, pub key: i32 }
 /// Independent per-site streams make a plant's shape independent of
 /// streaming order and of the number of other plants that succeeded.
 fn site(g: &WorldGenerator, n: i32, stream: u32, key: i32) -> Site {
@@ -78,14 +85,14 @@ fn site(g: &WorldGenerator, n: i32, stream: u32, key: i32) -> Site {
     let h = g.height(p);
     Site { r, p, h, dry: h - g.level(p), key }
 }
-fn scatter(g: &WorldGenerator, n: i32, kind: u32, mut visit: impl FnMut(Site) -> Res) -> Res {
+pub(crate) fn scatter(g: &WorldGenerator, n: i32, kind: u32, mut visit: impl FnMut(Site) -> Res) -> Res {
     let stream = g.stream(kind);
     for key in 0..n * n { visit(site(g, n, stream, key))?; }
     Ok(())
 }
 /// Rows can grow independently once rocks have been placed. Merge them in
 /// scatter order so resource and blade IDs are stable across worker counts.
-fn gather<T: Send>(g: &WorldGenerator, n: i32, kind: u32, visit: impl Fn(Site, &mut Vec<T>) + Sync) -> Vec<T> {
+pub(crate) fn gather<T: Send>(g: &WorldGenerator, n: i32, kind: u32, visit: impl Fn(Site, &mut Vec<T>) + Sync) -> Vec<T> {
     let stream = g.stream(kind);
     let mut rows: Vec<_> = (0..n).map(|_| Vec::new()).collect();
     work_each(&mut rows, |i, row| {
@@ -95,7 +102,7 @@ fn gather<T: Send>(g: &WorldGenerator, n: i32, kind: u32, visit: impl Fn(Site, &
     for mut row in rows { out.append(&mut row); }
     out
 }
-fn clear(trunks: &[Support], p: V2, margin: f32) -> bool { trunks.iter().all(|t| distance_squared(p, t.p) >= sq(margin + t.radius)) }
+pub(crate) fn clear(trunks: &[Support], p: V2, margin: f32) -> bool { trunks.iter().all(|t| distance_squared(p, t.p) >= sq(margin + t.radius)) }
 
 /// Grow a complete generated world.
 pub fn valley(w: &mut World) -> Res {
@@ -122,10 +129,13 @@ pub fn valley(w: &mut World) -> Res {
         }
         near = far;
     }
+    let woods = (revision >= WorldSpec::WOODS).then(|| Ecology::new(g));
+    let stems = woods.as_ref().map_or(Vec::new(), Ecology::trees);
+    if let Some(e) = &woods { undergrowth::plants(w, g, e, &stems); }
     // Assign tree IDs in scatter order, then grow the independent crowns.
     let first_tree = w.forest.trees.len();
     let mut crowns = Vec::new();
-    scatter(g, 48, 2, |Site { mut r, p, h, dry, key }| {
+    if woods.is_none() { scatter(g, 48, 2, |Site { mut r, p, h, dry, key }| {
         let f = g.forest(p);
         if dry < 0.31 || h > 32. || !r.chance(0.013 + smooth(0.51, 0.87, f) * 0.47) { return Ok(()); }
         let tall = r.range(3.1, 8.6);
@@ -146,17 +156,28 @@ pub fn valley(w: &mut World) -> Res {
         };
         crowns.push((r, broad, tint, detail));
         Ok(())
-    })?;
-    work_each(&mut w.forest.trees[first_tree..], |i, tree| {
+    })?; }
+    if woods.is_none() { work_each(&mut w.forest.trees[first_tree..], |i, tree| {
         let (mut r, broad, tint, detail) = crowns[i];
         // Firs take over from pines on the high slopes.
         let species = if broad { treeparts::Species::Maple } else if revision != WorldSpec::FACETED && tree.base.y > 13.5 { treeparts::Species::Fir } else { treeparts::Species::Pine };
         plant(&mut tree.shape, revision, species, &mut r, tree.base, tree.height, tint, detail);
-    });
+    }); }
     let stones = w.props.v.len();
     scatter(g, 65, 3, |Site { mut r, p, h, dry, .. }| {
-        if !r.chance(0.12 + 0.5 * smooth(0.53, 1., g.stratum(p, h))) { return Ok(()); }
-        let size = r.range(0.18, 0.8) * if h > 10. { 2.9 } else { 1. };
+        let strata = smooth(0.53, 1., g.stratum(p, h));
+        // Outcrops follow their bed of rock. Deep soil hides it.
+        let (share, scale) = match woods.as_ref().map(|e| e.quick(p)) {
+            None => (0.12 + 0.5 * strata, if h > 10. { 2.9 } else { 1. }),
+            Some(Biome::Crag) => (0.34 + 0.5 * strata, 2.6),
+            Some(Biome::Firwood) => (0.14 + 0.34 * strata, 1.8),
+            Some(Biome::Heath | Biome::Pinewood) => (0.06 + 0.34 * strata, 1.5),
+            Some(Biome::Shore) => (0.16, 0.9),
+            Some(Biome::Marsh | Biome::Meadow) => (0.012, 0.8),
+            Some(_) => (0.04 + 0.22 * strata, 1.1),
+        };
+        if !r.chance(share) { return Ok(()); }
+        let size = r.range(0.18, 0.8) * scale;
         if !clear(&w.trunks, p, size) { return Ok(()); }
         let base = up(p, h - 0.28 * size);
         let c = mix_color(0x6d7173, 0xf2d8ad, r.f());
@@ -184,7 +205,7 @@ pub fn valley(w: &mut World) -> Res {
     w.forest.rebuild(false);
     w.index_rocks();
     let surroundings = Surroundings::new(w);
-    let nodes = gather(g, 59, 4, |Site { mut r, p, h, dry, key }, row| {
+    let nodes = if woods.is_some() { Vec::new() } else { gather(g, 59, 4, |Site { mut r, p, h, dry, key }, row| {
         if dry < 0.045 || !clear(&w.trunks, p, 0.41) || w.stone_contact.height(&surroundings, p, h) > h + 0.01 { return; }
         let (wet, f) = (g.moisture_at(p, h, dry), g.forest(p));
         let stratum = g.stratum(p, h);
@@ -211,10 +232,14 @@ pub fn valley(w: &mut World) -> Res {
             node.objects.push(a);
         }
         row.push(node);
-    });
+    }) };
     w.survival.nodes.extend(nodes);
+    if let Some(e) = &woods {
+        undergrowth::finds(w, g, e);
+        undergrowth::trunks(w, g, &stems);
+    }
     // Stormfall keeps its crown. A bare building pole should come from a cut.
-    scatter(g, 23, 8, |Site { mut r, p, h, dry, key }| {
+    if woods.is_none() { scatter(g, 23, 8, |Site { mut r, p, h, dry, key }| {
         if dry < 0.15 || h > 22. || g.forest(p) < 0.58 || !r.chance(0.23) || !clear(&w.trunks, p, 1.85) { return Ok(()); }
         let id = specimen_id(g.seed ^ 0xda2a6721d857, key as u32);
         let direction = radial(r.f() * TAU);
@@ -222,42 +247,18 @@ pub fn valley(w: &mut World) -> Res {
         treeparts::record(&mut shape, id);
         let height = r.range(2.6, 4.3);
         plant(&mut shape, revision, treeparts::Species::Pine, &mut r, -Y * (height * 0.5), height, 0x526743, 1);
-        let mut pose = shaping::along_ref(up(p, h), direction, Y);
-        let laid = revision > WorldSpec::FACETED;
-        if laid {
-            // Lie along the slope rather than across it.
-            let end = direction * (height * 0.5);
-            let (a, b) = (p - end.xz(), p + end.xz());
-            if !WorldSpec::inside(a, 0.) || !WorldSpec::inside(b, 0.) { return Ok(()); }
-            let (a, b) = (up(a, w.ground(a.x, a.y)), up(b, w.ground(b.x, b.y)));
-            pose = lay(w, &shape, a, b);
-            crush(w, &mut shape, &pose);
-        }
-        let mut lift = f32::NEG_INFINITY;
-        for v in &shape.v {
-            let q = pose.point(v.pos());
-            if !WorldSpec::inside(q.xz(), 0.) { return Ok(()); }
-            let floor = w.ground(q.x, q.z);
-            if (floor - h).abs() > 0.34 || w.stone_contact.height(w, q.xz(), floor) > floor + 0.015 { return Ok(()); }
-            if v.attrs & 255 != LEAF { lift = max(lift, floor - q.y); }
-        }
-        if !lift.is_finite() { return Ok(()); }
-        pose.origin.y += lift;
-        let mut body = Downwood { id, grams: Downwood::weigh(&shape), shape, pose, ..Default::default() };
-        body.resting = !body.wake();
-        if laid {
-            for _ in 0..4 { Forest::settle_leaves(w, &mut body, 1. / 120., true); }
-            // Both halves of the stem have found ground, so it has long been at rest.
-            let gap = under(w, &body.shape, &body.pose);
-            body.resting = gap.iter().all(|g| g.0 < 0.03);
-        }
-        w.forest.wood.push(body);
+        fall(w, shape, p, direction, height, revision > WorldSpec::FACETED);
         Ok(())
-    })?;
+    })?; }
     w.forest.now = w.age;
     if !w.forest.wood.is_empty() { w.forest.rebuild(false); }
     w.survival.remember();
     Survival::restore_world(w);
+    if let Some(e) = &woods {
+        undergrowth::carpet(w, g, e);
+        undergrowth::flowers(w, g, e)?;
+        return finish(w, g, revision);
+    }
     let surroundings = Surroundings::new(w);
     let field = gather(g, 415, 6, |Site { mut r, p, h, dry, .. }, row| {
         if dry < 0.125 || h > 23. { return; }
@@ -282,6 +283,9 @@ pub fn valley(w: &mut World) -> Res {
         }
         Ok(())
     })?;
+    finish(w, g, revision)
+}
+fn finish(w: &mut World, g: &WorldGenerator, revision: i32) -> Res {
     Blossoms::grow(w);
     if revision > WorldSpec::FACETED { bury_stones(w, g); }
     w.update_cover();
@@ -327,6 +331,41 @@ fn bury_stones(w: &mut World, g: &WorldGenerator) {
     w.survival.nodes.extend(nodes);
     w.survival.remember();
     Survival::restore_world(w);
+}
+/// Lay a fallen crown on the ground around `p`. Reports whether it found a rest.
+pub(crate) fn fall(w: &mut World, mut shape: Mesh, p: V2, direction: V3, height: f32, laid: bool) -> bool {
+    let id = shape.tree_id;
+    let h = w.ground(p.x, p.y);
+    let mut pose = shaping::along_ref(up(p, h), direction, Y);
+    if laid {
+        // Lie along the slope rather than across it.
+        let end = direction * (height * 0.5);
+        let (a, b) = (p - end.xz(), p + end.xz());
+        if !WorldSpec::inside(a, 0.) || !WorldSpec::inside(b, 0.) { return false; }
+        let (a, b) = (up(a, w.ground(a.x, a.y)), up(b, w.ground(b.x, b.y)));
+        pose = lay(w, &shape, a, b);
+        crush(w, &mut shape, &pose);
+    }
+    let mut lift = f32::NEG_INFINITY;
+    for v in &shape.v {
+        let q = pose.point(v.pos());
+        if !WorldSpec::inside(q.xz(), 0.) { return false; }
+        let floor = w.ground(q.x, q.z);
+        if (floor - h).abs() > 0.34 || w.stone_contact.height(w, q.xz(), floor) > floor + 0.015 { return false; }
+        if v.attrs & 255 != LEAF { lift = max(lift, floor - q.y); }
+    }
+    if !lift.is_finite() { return false; }
+    pose.origin.y += lift;
+    let mut body = Downwood { id, grams: Downwood::weigh(&shape), shape, pose, ..Default::default() };
+    body.resting = !body.wake();
+    if laid {
+        for _ in 0..4 { Forest::settle_leaves(w, &mut body, 1. / 120., true); }
+        // Both halves of the stem have found ground, so it has long been at rest.
+        let gap = under(w, &body.shape, &body.pose);
+        body.resting = gap.iter().all(|g| g.0 < 0.03);
+    }
+    w.forest.wood.push(body);
+    true
 }
 /// The space under the bark of each half of a stem, and how far along it is.
 fn under(w: &World, shape: &Mesh, pose: &shaping::Frame) -> [(f32, f32); 2] {

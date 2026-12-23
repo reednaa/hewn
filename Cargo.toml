@@ -84,6 +84,11 @@ path = "Tests/scars.rs"
 harness = false
 
 [[test]]
+name = "woods"
+path = "Tests/woods.rs"
+harness = false
+
+[[test]]
 name = "breaking"
 path = "Tests/breaking.rs"
 harness = false

@@ -1158,7 +1158,7 @@ impl<'a> Archive<'a> {
         fields!(self; version);
         if version != self.import.unwrap_or(VERSION) { return Err(Error(format!("World save version {version} is unsupported. Expected version {VERSION}."))); }
         // The caller grows the world first, with the generators named by `vintage`.
-        if !(WorldSpec::FACETED..=WorldSpec::REVISION).contains(&w.revision) { return Err(Error(format!("This world was grown by a newer version of the game (generator {}).", w.revision))); }
+        if !(WorldSpec::FACETED..=WorldSpec::NEWEST).contains(&w.revision) { return Err(Error(format!("This world was grown by a newer version of the game (generator {}).", w.revision))); }
         if self.unrevised() { check(w.revision == WorldSpec::FACETED)?; } else { self.expect(w.revision)?; }
         for reference in [(WOOD_PITCH * 1.0e6).round() as i32, (mineral::PITCH * 1.0e6).round() as i32, w.scene, w.island, w.style as i32, w.study as i32] {
             self.expect(reference)?;

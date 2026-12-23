@@ -238,6 +238,61 @@ pub fn flax(a: &mut Artifact, r: &mut RNG) {
     a.grams = max(3, ((PI * radius * radius * h) as f64 * 154000. + shaping::area(m) * 24.).round() as i32);
 }
 
+/// A tall hollow cane from the edge of still water. Longer than flax, and stiff.
+pub fn reed(id: u64, slot: i32) -> ArtifactRef {
+    cane(id, slot, |a, r| {
+        let (h, radius) = (r.range(1.05, 1.62), r.range(0.0042, 0.0062));
+        (a.length, a.diameter, a.flex, a.curve) = (h, 2. * radius, r.range(0.55, 0.75), r.range(-0.03, 0.03));
+        let curve = a.curve;
+        let stem = |t: f32| v3(curve * (PI * t).sin(), h * (t - 0.5), 0.);
+        let straw = mix_color(0xb7a455, 0x7f9348, r.f());
+        for i in 0..4 { let i = i as f32; a.shape.rod(stem(i * 0.25), stem((i + 1.) * 0.25), radius * (1. - 0.1 * i), radius * (0.9 - 0.1 * i), 4, straw, GRASS); }
+        for j in 0..4 {
+            let d = radial(j as f32 * 2.4 + r.f());
+            let base = stem(0.15 + 0.17 * j as f32);
+            let (mid, tip) = (base + (d * 0.5 + Y) * 0.17, base + (d + Y * 0.9) * r.range(0.24, 0.36));
+            let w = cross(Y, d) * 0.009;
+            let hue = shade(straw, r.range(0.8, 1.05));
+            a.shape.tri_n(base, mid + w, mid - w, hue, GRASS, unit(Y - d));
+            a.shape.tri_n(tip, mid - w, mid + w, hue, GRASS, unit(Y + d));
+        }
+        // Half of them are cattails. The others carry a loose plume.
+        let top = stem(1.);
+        if a.seed & 32 != 0 { a.shape.rod(top - Y * 0.17, top - Y * 0.03, 0.013, 0.012, 6, 0x6b4025, GRASS); }
+        else { a.shape.rod(top - Y * 0.05, top + Y * 0.12, 0.012, 0.002, 4, 0xa98a63, GRASS); }
+        radius
+    })
+}
+/// A thorny shoot that arches back to the ground. Its bark is strong fibre.
+pub fn bramble(id: u64, slot: i32) -> ArtifactRef {
+    cane(id, slot, |a, r| {
+        let (h, radius) = (r.range(0.75, 1.25), r.range(0.0034, 0.0052));
+        (a.length, a.diameter, a.flex, a.curve) = (h, 2. * radius, r.range(0.8, 0.95), r.range(0.10, 0.22));
+        let curve = a.curve;
+        let stem = |t: f32| v3(curve * (PI * t).sin(), h * (t - 0.5), 0.);
+        let bark = mix_color(0x6e3b35, 0x5d6a34, r.f());
+        for i in 0..5 { let i = i as f32; a.shape.rod(stem(i * 0.2), stem((i + 1.) * 0.2), radius * (1. - 0.13 * i), radius * (0.87 - 0.13 * i), 4, bark, GRASS); }
+        for j in 0..7 {
+            let d = unit(radial(j as f32 * 2.4 + r.f()) + Y * 0.35);
+            let base = stem(0.12 + 0.12 * j as f32);
+            let tip = base + d * r.range(0.07, 0.11);
+            let w = unit(cross(d, Y)) * 0.026;
+            let mid = blend(base, tip, 0.45);
+            let hue = mix_color(0x3f6b33, 0x7d8a3b, r.f());
+            a.shape.tri_n(base, mid + w, mid - w, hue, GRASS, unit(Y - d * 0.4));
+            a.shape.tri_n(tip, mid - w, mid + w, hue, GRASS, unit(Y + d * 0.4));
+        }
+        radius
+    })
+}
+fn cane(id: u64, slot: i32, shape: impl FnOnce(&mut Artifact, &mut RNG) -> f32) -> ArtifactRef {
+    let seed = (hash32(id as u32 ^ (id >> 32) as u32) & !31) | (slot & 31) as u32;
+    let mut a = Artifact { id, item: Item::Fibre, seed, ..Default::default() };
+    let radius = shape(&mut a, &mut RNG::new(seed));
+    a.grams = max(3, ((PI * radius * radius * a.length) as f64 * 210000. + shaping::area(&a.shape) * 24.).round() as i32);
+    ArtifactRef::new(a)
+}
+
 /// Grow a stick, log, stone or fibre specimen. No other item grows.
 pub fn grow(item: Item, id: u64, slot: i32, embedded: bool, starter: bool) -> ArtifactRef {
     let seed = (hash32(id as u32 ^ (id >> 32) as u32) & !31) | (slot & 31) as u32;

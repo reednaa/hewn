@@ -160,6 +160,70 @@ impl<'a> Ecology<'a> {
         let q = self.suits(p, s).map(|v| v * (1. + 0.16 * (r.f() - 0.5)));
         Biome::ALL[(0..Biome::COUNT).max_by(|&a, &b| q[a].total_cmp(&q[b])).unwrap()]
     }
+    /// The biome of the nearest sampled place, for grass and other small things.
+    pub fn quick(&self, p: V2) -> Biome { self.g.sampled(p).unwrap_or_else(|| self.biome(p, &self.site(p))) }
+    /// What leaves, needles, moss and bare soil make of the ground's colour.
+    pub fn floor(&self, p: V2, s: &Site) -> V3 {
+        const TONE: [C; Biome::COUNT] = [0x77803e, 0x8fa24b, 0x8a7f43, 0x5a6d3c, 0x64803f, 0x5c723c, 0x80a844, 0x86834f, 0x948f7a, 0xdcc48f];
+        let q = self.suits(p, s);
+        let best = q.iter().fold(0.001f32, |a, &b| a.max(b));
+        let (mut sum, mut total) = (V3::ZERO, 0.);
+        for (k, &v) in q.iter().enumerate() {
+            let share = max(0., v / best - 0.80).powi(2);
+            sum += rgb(TONE[k]) * share;
+            total += share;
+        }
+        sum / total
+    }
+    /// The species that sheds its branches at a place.
+    pub fn leader(&self, p: V2, biome: Biome) -> Species {
+        let mut share = (hash32(self.stand(p).seed ^ biome as u32) >> 8) as f32 / 16777216.;
+        let mut leader = biome.leaders()[0].0;
+        for &(species, part) in biome.leaders() { leader = species; if share < part { break; } share -= part; }
+        leader
+    }
+    /// Bushes in the gaps and along the edges of a wood.
+    pub fn bushes(&self, trees: &[Stem]) -> Vec<Stem> {
+        const PITCH: f32 = 2.9;
+        let n = (WorldSpec::EXTENT as f32 / PITCH) as i32;
+        // Trees near each square of eight metres.
+        let side = WorldSpec::EXTENT / 8 + 1;
+        let square = |p: V2| { let q = (p + WorldSpec::HALF as f32) / 8.; v2(q.x.floor(), q.y.floor()) };
+        let mut near = vec![Vec::new(); (side * side) as usize];
+        for (k, t) in trees.iter().enumerate() { let q = square(t.p); near[(q.y as i32 * side + q.x as i32) as usize].push(k); }
+        let mut rows: Vec<Vec<Stem>> = vec![Vec::new(); n as usize];
+        crate::work_ranges::work_each(&mut rows, |j, row| for i in 0..n {
+            let key = j as i32 * n + i;
+            let mut r = RNG::new(hash32(self.seed ^ hash32(key as u32 ^ 0xb05)));
+            let p = (v2(i as f32, j as f32) + v2(r.range(0.1, 0.9), r.range(0.1, 0.9))) * PITCH - WorldSpec::HALF as f32;
+            if !WorldSpec::inside(p, 1.) { continue; }
+            let s = self.site(p);
+            if s.dry < 0.25 || s.slope > 0.8 || s.height > 32. { continue; }
+            let (species, share, tall) = match self.drawn(p, &s, &mut r) {
+                Biome::Oakwood => (Species::Hazel, 0.10, 2.3), Biome::Birchwood => (Species::Hazel, 0.05, 1.8),
+                Biome::Pinewood => (Species::Juniper, 0.05, 1.5), Biome::Firwood => (Species::Juniper, 0.015, 1.1),
+                Biome::Carr => (Species::Willow, 0.26, 2.2), Biome::Marsh => (Species::Willow, 0.03, 1.5),
+                Biome::Meadow => (Species::Hazel, 0.025, 2.1), Biome::Heath => (Species::Juniper, 0.11, 1.4),
+                Biome::Crag => (Species::Juniper, 0.04, 0.9), Biome::Shore => (Species::Willow, 0.012, 1.1),
+            };
+            // They gather in thickets rather than an even sprinkle.
+            if !r.chance(share * 2.2 * smooth(0.35, 0.75, self.field(p, 17., 31))) { continue; }
+            let q = square(p);
+            let mut shade = 0.;
+            let mut free = true;
+            for z in max(0, q.y as i32 - 1)..=min(side - 1, q.y as i32 + 1) { for x in max(0, q.x as i32 - 1)..=min(side - 1, q.x as i32 + 1) {
+                for &k in &near[(z * side + x) as usize] {
+                    let d = distance(trees[k].p, p);
+                    free &= d > 0.8;
+                    if d < trees[k].crown { shade += 1.; }
+                }
+            } }
+            if !free || (shade > 1. && r.chance(0.7)) { continue; }
+            let height = tall * r.range(0.55, 1.15);
+            row.push(Stem { key, seed: r.seed, p, species, height, age: 0.5, crown: height * 0.4, dead: false });
+        });
+        rows.concat()
+    }
     pub fn stand(&self, p: V2) -> Stand {
         // Crooked edges, since no gap in a wood is a polygon.
         let q = (p + v2(self.field(p, 13., 5) - 0.5, self.field(p, 13., 6) - 0.5) * 13.) / STAND;
@@ -199,9 +263,7 @@ impl<'a> Ecology<'a> {
         let (biome, stand) = (self.drawn(p, &s, &mut r), self.stand(p));
         let open = if biome.cover() > 0.2 { stand.open } else { 1. };
         if !r.chance(biome.cover() * open) { return None; }
-        let mut leader = biome.leaders()[0].0;
-        let mut share = (hash32(stand.seed ^ biome as u32) >> 8) as f32 / 16777216.;
-        for &(species, part) in biome.leaders() { leader = species; if share < part { break; } share -= part; }
+        let leader = self.leader(p, biome);
         let (other, some) = biome.guest();
         let guest = r.chance(some);
         let species = if guest { other } else { leader };
