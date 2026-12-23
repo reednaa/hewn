@@ -34,7 +34,7 @@ def main():
     parser.add_argument("reference", type=Path, help="Folder with a reference checkout of the Rust engine")
     parser.add_argument("--runs", type=int, default=5)
     args = parser.parse_args()
-    if args.runs < 1 or not (args.reference / "Engine/world.rs").is_file():
+    if args.runs < 1 or not any((args.reference / p).is_file() for p in ("Game/world.rs", "Engine/world.rs")):
         parser.error("Expected a reference source tree and a positive run count")
     root = Path(__file__).resolve().parents[2]
     out = root / "build/physics-replay"

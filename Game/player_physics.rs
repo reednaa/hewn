@@ -13,7 +13,7 @@ pub type Frames = [Frame; PARTS];
 #[derive(Clone, Default)]
 pub struct PlayerPhysics { pub segments: Vec<Segment>, pub falling: bool }
 
-const GRAMS: [i32; PARTS] = [4600, 1100, 17400, 9500, 9700, 1880, 1880, 1220, 1220, 490, 490, 7600, 7600, 3600, 3600, 1040, 1040];
+pub(crate) const GRAMS: [i32; PARTS] = [4600, 1100, 17400, 9500, 9700, 1880, 1880, 1220, 1220, 490, 490, 7600, 7600, 3600, 3600, 1040, 1040];
 
 fn relative(base: &Frame, f: &Frame) -> Frame {
     let local = |v: V3| v3(dot(base.x, v), dot(base.y, v), dot(base.z, v));

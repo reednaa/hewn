@@ -53,8 +53,8 @@ APP := Output/Hewn.app
 app: all
 	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources/Shaders
 	cp $(BIN) $(APP)/Contents/MacOS/hewn
-	cp Engine/Info.plist $(APP)/Contents/Info.plist
-	cp Engine/Hewn.icns $(APP)/Contents/Resources/
+	cp Game/Info.plist $(APP)/Contents/Info.plist
+	cp Game/Hewn.icns $(APP)/Contents/Resources/
 	cp Shaders/*.metal $(APP)/Contents/Resources/Shaders/
 	codesign --force --sign - $(APP)
 	codesign --verify --strict $(APP)

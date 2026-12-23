@@ -61,6 +61,9 @@ pub struct World {
     /// Additional poses in the crowd trial.
     pub figures: Vec<anatomy::Human>,
     pub actions: Actions,
+    pub ordnance: crate::ordnance::Ordnance,
+    pub room: Option<crate::ordnance::Room>,
+    pub drill: Option<crate::breach::Drill>,
     pub book_clock: f32,
     pub limbing: Option<crate::limbing::Limbing>,
     pub carving: crate::handcraft::Carving,
@@ -92,7 +95,7 @@ impl std::ops::DerefMut for World { #[inline(always)] fn deref_mut(&mut self) ->
 impl Default for World { fn default() -> World { World::new() } }
 impl ContactWorld for World {
     #[inline] fn height_at(&self, x: f32, z: f32) -> f32 { World::ground(self, x, z) }
-    fn soil_ceiling(&self, centre: V2, radius: f32) -> Option<f32> { self.bed.ceiling(centre, radius) }
+    fn soil_ceiling(&self, centre: V2, radius: f32) -> Option<f32> { if let Some(r) = self.room { return Some(r.deck.y); } self.bed.ceiling(centre, radius) }
     fn trace_fragments(&self, from: V3, to: V3, hit: &mut V3) -> bool {
         let mut limit = 1.00001;
         let ray = to - from;
@@ -108,7 +111,12 @@ impl ContactWorld for World {
     }
     #[inline] fn rocks(&self) -> (&Mesh, &ContactIndex) { (&self.props, &self.rock_index) }
     #[inline] fn trees(&self) -> (&Mesh, &ContactIndex) { (&self.forest.standing, &self.forest.index) }
-    fn trace_housing(&self, from: V3, to: V3, hit: &mut V3) -> bool { found(self.housing.trace(from, to), hit) }
+    fn trace_housing(&self, from: V3, to: V3, hit: &mut V3) -> bool {
+        // Steel sheet stops arrows, blood and reaching hands like any wall.
+        let sheet = self.ordnance.plates.iter().filter_map(|p| p.shell.trace(from, to, 0., f32::INFINITY, f32::INFINITY)).map(|t| t.t).reduce(f32::min).map(|t| blend(from, to, t));
+        let wall = self.housing.trace(from, to);
+        found(match (sheet, wall) { (Some(a), Some(b)) if distance_squared(from, b) < distance_squared(from, a) => Some(b), (None, b) => b, (a, _) => a }, hit)
+    }
     fn trace_sources(&self, from: V3, to: V3, hit: &mut V3) -> bool { self.survival.trace(from, to, hit) }
     fn trace_storage(&self, from: V3, to: V3, hit: &mut V3) -> bool { found(self.storage.trace(from, to), hit) }
 }
@@ -144,11 +152,24 @@ impl World {
             bed: Bed::default(), tool: Shovel::default(), meadow: Meadow::default(), litter: Litter::default(), forest: Forest::default(),
             wildlife: Wildlife::default(), rock_index: ContactIndex::new(), stone_contact: StoneContact::default(), stone_damage: StoneDamage::default(),
             survival: Survival::default(), housing: Housing::default(), home: Home::default(), industry: Industry::default(), storage: Storage::default(),
-            arm: Forearm::default(), body: anatomy::Human::default(), figures: Vec::new(), actions: Actions::default(), notebook: work::Notebook::default(), book_clock: 0., limbing: None, carving: Default::default(),
+            arm: Forearm::default(), body: anatomy::Human::default(), figures: Vec::new(), actions: Actions::default(), ordnance: Default::default(), room: None, drill: None, notebook: work::Notebook::default(), book_clock: 0., limbing: None, carving: Default::default(),
             structure_revision: 0, built: RefCell::default(), built_stamp: Cell::new(None), frame_hit: WoodImpact::default(), support_mask: Vec::new(),
             anchor_cells: Vec::new(), anchor_stone: Vec::new(), trunks: Vec::new(), support_revision: -1, covered: Vec::new(), aim: AimCache::default(),
             rock_revision: 0, deferred_heads:None, moving: Mesh::default(), style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),
         }
+    }
+    /// The eye of the picture. The view around a body stays inside its room.
+    pub fn viewpoint(&self, player: Eye) -> Eye {
+        if !self.body.active || !self.body.inspect { return player; }
+        let mut e = self.body.camera();
+        if let Some(r) = self.room {
+            let (lo, hi) = (r.deck - v3(r.size.x, 0., r.size.z) + 0.12, r.deck + r.size - 0.12);
+            let aim = e.p + e.forward() * 2.;
+            e.p = vmin(vmax(e.p, lo), hi);
+            e.look_at(aim);
+            e.fov = 62.;
+        }
+        e
     }
     pub fn water_depth(&self, p: V2) -> f32 { max(0., if self.terrain.is_some() { self.water.height(p) } else { 0. } - self.ground(p.x, p.y)) }
     /// Triangles of the standing structure, refreshed when the housing changed.
@@ -392,7 +413,33 @@ impl World {
         }
         p
     }
+    /// Walk along a sheet of steel, never through it. An opening must fit
+    /// the whole person.
+    fn slide_steel(&self, p: V2, previous: V2, floor: f32) -> V2 {
+        if self.ordnance.plates.is_empty() { return p; }
+        let blocked = |p: V2| {
+            let d = p - previous;
+            if length_squared(d) < 1e-12 { return None; }
+            let ahead = p + normalize(d) * PLAYER;
+            let side = v2(-d.y, d.x) / d.len() * (0.8 * PLAYER);
+            [0.25, 0.9, 1.55].iter().find_map(|&h| [0., 1., -1.].iter().find_map(|&k| {
+                let (a, b) = (previous + side * k, ahead + side * k);
+                self.ordnance.plates.iter().find_map(|s| s.shell.trace(v3(a.x, floor + h, a.y), v3(b.x, floor + h, b.y), 0.2, f32::INFINITY, f32::INFINITY))
+            }))
+        };
+        let Some(touch) = blocked(p) else { return p };
+        let n = touch.normal.xz();
+        if length_squared(n) < 1e-6 { return previous; }
+        let n = normalize(n);
+        let along = previous + (p - previous) - n * dot(p - previous, n);
+        if blocked(along).is_some() { previous } else { along }
+    }
     pub fn constrain(&self, mut p: V2, previous: V2, lift: f32) -> V2 {
+        if let Some(r) = self.room {
+            let reach = r.size.xz() - V2::splat(PLAYER + 0.05);
+            let q = p - r.deck.xz();
+            return r.deck.xz() + v2(clamp(q.x, -reach.x, reach.x), clamp(q.y, -reach.y, reach.y));
+        }
         for obj in self.trunks.iter().filter(|obj| obj.tree != -2) {
             let d = p - obj.p;
             let radius = 0.206 + obj.radius;
@@ -413,9 +460,12 @@ impl World {
             if (q.y-previous_height).abs()<1.9 && length_squared(d)<sq(2.*PLAYER) && length_squared(d)<distance_squared(previous,q.xz()) {return previous;}
         }
         p = self.housing.constrain(p, previous);
+        p = self.slide_steel(p, previous, previous_height);
         if self.floor(p) > previous_height + 0.435 { previous } else { p }
     }
-    pub fn floor(&self, p: V2) -> f32 { self.housing.floor(p, wood_support(self, p.x, p.y)) }
+    pub fn floor(&self, p: V2) -> f32 {
+        if let Some(room) = self.room { return room.deck.y; }
+        self.housing.floor(p, wood_support(self, p.x, p.y)) }
     /// Everything loose or growing that a moving solid passes through.
     fn brush(&mut self, sweep: &mut PlantSweep, solid: Option<&mut WoodImpact>) {
         self.forest.debris.brush(sweep);
@@ -466,7 +516,7 @@ impl World {
         self.meadow.kick(&mut sweep);
     }
     pub fn step_on_soil(&mut self, p: V2, ahead: V2, pace: f32, landing: f32) {
-        if !self.bed.contains(p) { return; }
+        if self.room.is_some() || !self.bed.contains(p) { return; }
         let y = self.ground(p.x, p.y);
         if self.floor(p) > y + 0.003 || wood_support(self, p.x, p.y) > y + 0.012 { return; }
         let inv = &self.survival.inv;
@@ -512,6 +562,7 @@ impl World {
         Storage::update(self);
         Survival::update_world(self);
         Actions::update(self, eye, dt);
+        if self.ordnance.pace != 1. { crate::ordnance::Ordnance::step(self, dt as f32); }
         let mut release = std::mem::take(&mut self.housing.release);
         release.advance(self, dt as f32);
         self.housing.release = release;
@@ -535,6 +586,7 @@ impl World {
             self.forest.draw(&mut self.moving);
             Home::draw(self);
             self.housing.falling.draw(&mut self.moving);
+            crate::ordnance::Ordnance::draw(self);
         }
         if !self.study { Wildlife::step(self, eye, dt); }
         self.deferred_heads=None;
@@ -549,6 +601,7 @@ impl World {
     }
     pub fn ground(&self, x: f32, z: f32) -> f32 {
         let p = v2(x, z);
+        if let Some(room) = self.room { return room.deck.y; }
         if self.terrain.is_some() { return self.bed.ground(p); }
         let k = self.bed.at(p);
         if k < 0 { self.height(x, z) } else { self.bed.sample(k, p) }

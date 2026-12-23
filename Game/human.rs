@@ -43,7 +43,9 @@ pub struct Human {
     pub target: i32, pub orbit: f32, pub zoom: f32, pub vascular: bool,
     pub fluid: Blood, pub circuit: Circulation, pub physics: PlayerPhysics,
     pub view: Eye, pub pose: Pose, pub previous: Pose,
-    pub stride: f32, pub moving: f32, pub crouch: f32, pub reach: f32, pub breath: f32, pub blood: f32, pub internal: f32, pub effort: f32,
+    pub stride: f32, pub moving: f32, pub crouch: f32, pub reach: f32, pub breath: f32,
+    /// Share of ordinary air pressure that is missing around the head.
+    pub thin: f32, pub blood: f32, pub internal: f32, pub effort: f32,
     /// Tissue damage is local and persistent. The same fibre can only
     /// lose its remaining strength once, even across multiple sections.
     pub wounds: BTreeMap<i32, f32>, pub fibres: BTreeMap<i32, f32>, pub lost: [[f64; TISSUES]; PARTS],
@@ -55,7 +57,7 @@ impl Default for Human {
             care:Default::default(), active: false, practice: false, inspect: false, inside: false, target: 0, orbit: 0.22, zoom: 1., vascular: false,
             fluid: Default::default(), circuit: Default::default(), physics: Default::default(),
             view: Default::default(), pose: Default::default(), previous: Default::default(),
-            stride: 0., moving: 0., crouch: 0., reach: 0., breath: 1., blood: 1., internal: 0., effort: 0.,
+            stride: 0., moving: 0., crouch: 0., reach: 0., breath: 1., thin: 0., blood: 1., internal: 0., effort: 0.,
             wounds: BTreeMap::new(), fibres: BTreeMap::new(), lost: [[0.; TISSUES]; PARTS],
             last_part: -1, last_tissue: AIR as i32, priority: -1,
         }
@@ -172,7 +174,9 @@ impl Human {
             self.internal = self.fluid.inside as f32 / cells;
         }
         if self.active {self.convalesce(dt);}
-        let oxygen = self.lungs() * self.pump() * self.blood;
+        // Below about half an atmosphere the lungs begin to starve.
+        let air = min(1., (1. - self.thin) / 0.55);
+        let oxygen = self.lungs() * self.pump() * self.blood * air;
         let demand = 0.066 * self.effort + if pulling { 0.073 } else { 0. };
         self.breath = saturate(self.breath + dt * (0.32 * (oxygen - self.breath) - demand * (1. - oxygen)));
     }

@@ -116,6 +116,8 @@ float localLight(float3 p,float3 n,constant U& u,depth2d<float> shadow){
     return shadow.sample_compare(s,q.xy*float2(.5,-.5)+.5,q.z-.00066);
 }
 float visibility(float3 p,float3 normal,constant U& u,depth2d<float> shadow){
+    // A hull is thinner than the depth bias. Its far side is dark anyway.
+    if(u.paint.w<0.&&dot(normal,u.sun.xyz)<=0.)return 0.;
     constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::linear,compare_func::less_equal);
     float3 q=lightPos(p+normal*.012,u);
     float edge=max(abs(q.x),abs(q.y));
@@ -161,7 +163,31 @@ vertex Screen full(uint id [[vertex_id]]){
     return {float4(2.*p-1.,1,1),p*2.-1.};
 }
 #include "Weather.metal"
+// Stars, a band of faint ones, and a planet below.
+float3 space(float3 d,constant U& u){
+    float l=max(0.,dot(u.sun.xyz,d));
+    float3 a=abs(d);
+    float2 face=a.x>a.y&&a.x>a.z?d.yz/d.x:a.y>a.z?d.xz/d.y+7.:d.xy/d.z+15.;
+    float2 cell=floor(face*150.),at=fract(face*150.)-.5;
+    float seed=hash(cell);
+    float star=step(.988,seed)*smoothstep(.34,.05,length(at))*(.35+.65*hash(cell+3.7));
+    float3 color=float3(.006,.008,.016)+star*mix(float3(.72,.83,1.),float3(1.,.86,.68),hash(cell+9.1));
+    color+=float3(.03,.028,.045)*pow(saturate(1.-abs(dot(d,normalize(float3(.3,.8,.52))))*2.2),2.)*fbm(face*5.);
+    float3 centre=normalize(float3(-.32,-.62,-1.));
+    float c=dot(d,centre),r=.83;
+    if(c>r){
+        float2 q=float2(dot(d,normalize(cross(centre,float3(0,1,0)))),dot(d,normalize(cross(centre,cross(centre,float3(0,1,0))))))/sqrt(1.-r*r);
+        float3 n=normalize(float3(q,sqrt(max(0.,1.-dot(q,q)))));
+        float land=smoothstep(.5,.55,fbm(n.xy*3.1+4.));
+        float3 ground=mix(float3(.045,.2,.42),float3(.24,.36,.19),land);
+        ground=mix(ground,float3(.93,.95,.97),.85*smoothstep(.54,.66,fbm(n.xy*float2(3.6,6.2)+21.)));
+        float day=smoothstep(-.12,.7,dot(n,normalize(float3(-.55,-.35,.62))));
+        color=ground*(.02+day)+float3(.16,.36,.62)*pow(1.-n.z,5.)*day;
+    }else color+=float3(.12,.3,.6)*exp((c-r)*220.)*.4;
+    return color+float3(1.,.97,.9)*(3.*smoothstep(.9994,.9997,l)+.35*pow(l,400.));
+}
 float3 atmosphere(float3 d,constant U& u){
+    if(u.paint.w<0.)return space(d,u);
     float l=max(0.,dot(u.sun.xyz,d));
     if(u.sun.w==0.&&u.paint.x>0.)return seaSky(d,u.eye.w,l);
     float3 horizon=float3(1.0,.94,.785);
@@ -199,6 +225,7 @@ fragment float4 sky(Screen in [[stage_in]],constant U& u [[buffer(1)]]){
     return float4(atmosphere(normalize(unproject(in.uv,u)),u),1);
 }
 float3 haze(float3 color,float3 v,float d,constant U& u){
+    if(u.paint.w<0.)return color;
     float glare=pow(saturate(dot(v,u.sun.xyz)),5.);
     float3 mist=mix(float3(.625,.814,.948),float3(1.,.875,.689),glare);
     float fog=1.-exp(-max(d-2.,0.)*.0078);
@@ -446,7 +473,7 @@ fragment float4 composite(Screen in [[stage_in]],constant U& u [[buffer(1)]],
     float ao=obscurance(uv,in.uv,z,u,depth);
     color*=1.-float3(.79,.76,.652)*ao;
     float surfaceZ=u.hydro.x>0.?viewDepth(river.read(pixel)):u.eye.y/max(.000001,-dir.y);
-    if(surfaceZ<z){
+    if(surfaceZ<z&&u.paint.w>=0.){
         float3 p=u.eye.xyz+surfaceZ*dir;
         color=water(color,p,normalize(dir),min(12.,(z-surfaceZ)*length(dir)),uv,u,shadow,reflected,fine);
     }

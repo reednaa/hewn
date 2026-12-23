@@ -753,6 +753,7 @@ impl Actions {
                 w.actions.flash_for(format!("Stone split   {:.1} g loose",effect.milligrams as f32*0.001),1.5);
             }
             w.falling_contact(TICK);
+            w.chip_contact(TICK);
             Forest::tick(w, TICK);
             w.finish_timber();
             Airborne::step(w, TICK);
@@ -762,6 +763,7 @@ impl Actions {
             let view = if w.arm.active || w.body.active { Self::interpolate(arm_start, eye, fraction) } else { eye };
             Archery::step(w, TICK, view);
             if flying(w) < before { w.actions.sound(Cue::Impact); }
+            if w.ordnance.pace == 1. { crate::ordnance::Ordnance::step(w, TICK); }
         }
     }
     pub fn retract(w: &World, e: Eye, phase: f32, time: f32) -> f32 {

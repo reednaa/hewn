@@ -5,108 +5,52 @@ use crate::error::Res;
 use crate::fields;
 use crate::world::*;
 
-#[derive(Clone, Copy, Default, Debug)]
-pub struct MaterialContact {
-    pub point: V3,
-    pub normal: V3,
-    pub direction: V3,
-    pub area: f32,
-    pub joules: f32,
-    pub impulse: f32,
-}
-impl MaterialContact {
-    pub fn hit(h: &WoodImpact, area: f32) -> Self {
-        Self { point: h.point, normal: h.normal, direction: unit(h.motion), area: area.max(1e-6), joules: h.energy, impulse: h.momentum }
-    }
-    pub fn incidence(self) -> f32 {
-        dot(self.normal, self.direction).abs().min(1.)
-    }
-    pub fn pressure(self) -> f32 {
-        self.joules * sq(self.incidence()) / (self.area * 0.0038)
-    }
-}
+pub use engine::cohesion::*;
 
-#[derive(Clone, Copy, Debug)]
-pub struct Law {
-    pub tensile: f32,
-    pub shear: f32,
-    pub crush: f32,
-    pub modulus: f32,
-    pub toughness: f32,
-    pub plastic: f32,
+/// A tool's blow as a load on a section.
+pub fn contact_of(h: &WoodImpact, area: f32) -> MaterialContact {
+    MaterialContact { point: h.point, normal: h.normal, direction: unit(h.motion), area: area.max(1e-6), joules: h.energy, impulse: h.momentum }
 }
-impl Law {
-    pub fn of(m: crate::material_work::work::Material) -> Self {
-        use cells::Kind::*;
-        let (pull, shear, plastic) = match m.kind {
-            Rock => (0.084, 0.21, 0.0),
-            Ore => (0.071, 0.19, 0.0),
-            Slag => (0.055, 0.12, 0.0),
-            Charcoal => (0.033, 0.08, 0.0),
-            Wood => (1.8, 0.72, 0.09),
-            Plant => (3.4, 0.37, 0.35),
-            Cord => (6.1, 0.52, 0.22),
-            Iron => (1.4, 0.74, 0.72),
-            Mixed => (0., 0., 0.),
-        };
-        Self {
-            tensile: m.hardness * pull,
-            shear: m.hardness * shear,
-            crush: m.hardness,
-            modulus: m.modulus,
-            toughness: m.fracture_energy,
-            plastic,
-        }
+/// Section strengths of a worked material.
+pub fn law_of(m: crate::material_work::work::Material) -> Law {
+    use cells::Kind::*;
+    let (pull, shear, plastic) = match m.kind {
+        Rock => (0.084, 0.21, 0.0),
+        Ore => (0.071, 0.19, 0.0),
+        Slag => (0.055, 0.12, 0.0),
+        Charcoal => (0.033, 0.08, 0.0),
+        Wood => (1.8, 0.72, 0.09),
+        Plant => (3.4, 0.37, 0.35),
+        Cord => (6.1, 0.52, 0.22),
+        Iron => (1.4, 0.74, 0.72),
+        Mixed => (0., 0., 0.),
+    };
+    Law {
+        tensile: m.hardness * pull,
+        shear: m.hardness * shear,
+        crush: m.hardness,
+        modulus: m.modulus,
+        toughness: m.fracture_energy,
+        plastic,
     }
 }
-#[derive(Clone, Copy, Default, Debug)]
-pub struct Bond {
-    pub point: V3,
-    pub normal: V3,
-    pub area: f32,
-    pub work: f32,
-    pub strain: f32,
-}
-#[derive(Clone, Default, Debug)]
-pub struct FractureState {
-    pub bonds: Vec<Bond>,
-}
-impl FractureState {
-    pub fn archive(&mut self, ar: &mut Archive) -> Res {
-        ar.list(&mut self.bonds, 65536, |a, b| {
-            fields!(a; b.point,b.normal,b.area,b.work,b.strain);
-            check(
-                length(b.point) < 10000.
-                    && (0.98..1.02).contains(&length(b.normal))
-                    && b.area > 0.
-                    && b.area < 1000.
-                    && b.work >= 0.
-                    && (0.0..=1.).contains(&b.strain),
-            )
-        })
-    }
-    pub fn remap(&mut self, shift: V3) {
-        for b in &mut self.bonds {
-            b.point -= shift;
-        }
-    }
-    pub fn find(&self, p: V3, n: V3, r: f32) -> Option<usize> {
-        self.bonds
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| dot(n, b.normal).abs() > 0.8 && distance_squared(p, b.point) < sq(r))
-            .min_by(|(_, a), (_, b)| distance_squared(p, a.point).total_cmp(&distance_squared(p, b.point)))
-            .map(|x| x.0)
-    }
-}
-
-pub trait MaterialBody {
-    fn law(&self) -> Law;
-    fn damage(&self) -> &FractureState;
+/// Exact saved form of a partly broken object.
+pub fn archive_state(state: &mut FractureState, ar: &mut Archive) -> Res {
+    ar.list(&mut state.bonds, 65536, |a, b| {
+        fields!(a; b.point,b.normal,b.area,b.work,b.strain);
+        check(
+            length(b.point) < 10000.
+                && (0.98..1.02).contains(&length(b.normal))
+                && b.area > 0.
+                && b.area < 1000.
+                && b.work >= 0.
+                && (0.0..=1.).contains(&b.strain),
+        )
+    })
 }
 impl MaterialBody for Artifact {
     fn law(&self) -> Law {
-        Law::of(work::material(self))
+        law_of(work::material(self))
     }
     fn damage(&self) -> &FractureState {
         &self.fracture
@@ -126,101 +70,6 @@ impl MaterialBody for StoneRock {
     fn damage(&self) -> &FractureState {
         &self.fracture
     }
-}
-#[derive(Default, Debug)]
-pub struct FractureResult {
-    pub spent: f32,
-    pub remaining: f32,
-    pub failed: bool,
-    pub paths: usize,
-}
-/// Area is the surviving cross section. Geometry controls the stress
-/// concentration. Transfer is the share of external work available here.
-#[derive(Clone, Copy, Default, Debug)]
-pub struct Path {
-    pub point: V3,
-    pub normal: V3,
-    pub area: f32,
-    pub strength: f32,
-    pub concentration: f32,
-}
-pub fn solve(
-    body: &impl MaterialBody,
-    contact: MaterialContact,
-    paths: &[Path],
-    available: f32,
-    radius: f32,
-) -> (FractureState, FractureResult) {
-    let mut state = body.damage().clone();
-    let law = body.law();
-    let mut out = FractureResult::default();
-    if paths.is_empty() || law.toughness <= 0. || available <= 0. {
-        return (state, out);
-    }
-    let mut active = vec![];
-    let mut area = 0.;
-    let mut claimed = Vec::new();
-    for p in paths {
-        if p.area <= 0. {
-            continue;
-        }
-        // Each unit of work can weaken at most one path on this cut.
-        let old = state.find(p.point, p.normal, radius).filter(|i| !claimed.contains(i));
-        if let Some(i) = old {
-            claimed.push(i)
-        }
-        let b = old.map(|i| state.bonds[i]).unwrap_or_default();
-        let cost = law.toughness * p.area * p.strength * (1. + b.strain * law.plastic);
-        let left = (cost - b.work).max(0.);
-        if left > 0. {
-            area += p.area * (left / cost);
-            active.push((old, *p, left, left / cost));
-        }
-    }
-    // Elastic storage per loaded volume is stress²/(2 E). Tension,
-    // shear and the opening moment at the notch compete for this work.
-    let mut budget = available.min(contact.joules);
-    while !active.is_empty() && budget > 0. {
-        let stress = (2. * law.modulus * budget / (area.max(1e-9) * radius.max(0.004))).sqrt();
-        let demand = |p: &Path| {
-            let c = dot(p.normal, contact.direction).abs().min(1.);
-            let opening = stress * c * p.concentration / law.tensile;
-            let shear = stress * (1. - c * c).sqrt() / law.shear;
-            (sq(opening) + sq(shear)).sqrt() / p.strength
-        };
-        let (at, ratio) =
-            active.iter().enumerate().map(|(i, (_, p, _, f))| (i, demand(p) / f.sqrt())).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-        if ratio < 1. {
-            break;
-        }
-        let (old, p, left, f) = active.remove(at);
-        let i = match old {
-            Some(i) => i,
-            None => {
-                if state.bonds.len() >= 65536 {
-                    out.paths += 1;
-                    out.remaining += left;
-                    break;
-                }
-                state.bonds.push(Bond { point: p.point, normal: p.normal, area: p.area, ..Default::default() });
-                state.bonds.len() - 1
-            }
-        };
-        let used = budget.min(left);
-        state.bonds[i].work += used;
-        out.spent += used;
-        budget -= used;
-        if used < left {
-            out.remaining += left - used;
-            out.paths += 1;
-            break;
-        }
-        area -= p.area * f;
-    }
-    out.remaining += active.iter().map(|t| t.2).sum::<f32>();
-    out.paths += active.len();
-    out.failed = out.paths == 0;
-    (state, out)
 }
 
 use crate::material_work::work as craft;
@@ -306,7 +155,7 @@ pub fn strike(a: &ArtifactRef, pose: Frame, h: &WoodImpact, area: f32) -> Option
         return assembly(a, pose, h, area);
     }
     let l = h.local(&pose);
-    let c = MaterialContact::hit(&l, area);
+    let c = contact_of(&l, area);
     let energy = c.joules * sq(c.incidence());
     if energy < 0.0001 {
         return None;
@@ -548,7 +397,7 @@ impl Slab {
         }
         let target = Artifact { item: Item::Stone, fracture: c.fracture.clone(), matter: c.matter, ..Default::default() };
         let volume = c.milligrams as f32 * 1e-6 / r.density;
-        Some(Self { point, axis, load: MaterialContact::hit(&l, area), sample, pitch: r.grid.pitch, volume, target })
+        Some(Self { point, axis, load: contact_of(&l, area), sample, pitch: r.grid.pitch, volume, target })
     }
     pub fn solve(&self) -> Option<(FractureState, FractureResult)> {
         let mut both = [false; 2];

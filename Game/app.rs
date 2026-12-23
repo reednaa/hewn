@@ -204,7 +204,7 @@ impl Play {
         if self.session.ui.open || self.session.ui.notes { return self.press_panel(p, twice, false, shift); }
         let Session { ui, world: w, player, renderer, .. } = &mut self.session;
         if !self.locked {
-            if w.body.inspect && w.body.practice && shift {
+            if w.body.inspect && w.body.practice && shift && w.drill.is_none() {
                 let view = &renderer.hud.viewport;
                 let p = (p - Viewport::CENTER) * (2. * view.scale / view.pixels.y);
                 let camera = w.body.camera();
@@ -403,6 +403,10 @@ impl Play {
     }
     /// Keys of the body and forearm trials.
     fn trial_key(&mut self, code: u16, shift: bool) -> Option<After> {
+        if let Some(view) = crate::breach::key(&mut self.session.world, code) {
+            if let Some(eye) = view { self.session.player = eye; self.session.walker = Default::default(); }
+            return Some(After::Nothing);
+        }
         let w = &mut *self.session.world;
         if w.housing.active { return None; }
         let step = match code { key::J => -1, key::K => 1, _ => 0 };
@@ -618,8 +622,10 @@ impl Play {
             self.session.ui.close();
             self.release_keys();
         }
-        let dt = step as f32;
         self.elapsed += step;
+        // Slow motion stretches the whole world, not only the fragments.
+        let step = step * self.session.world.ordnance.pace as f64;
+        let dt = step as f32;
         let down = |k: u16| self.keys[k as usize] as i32 as f32;
         let turn = v2(down(key::RIGHT) - down(key::LEFT), down(key::UP) - down(key::DOWN));
         let axes = v2(down(key::D) - down(key::A), down(key::W) - down(key::S));

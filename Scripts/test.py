@@ -7,7 +7,7 @@ args.add_argument("names", nargs="*")
 args.add_argument("--jobs", type=int, default=4)
 args = args.parse_args()
 
-command = ["cargo", "test", "--profile", "checked", "--no-run", "--message-format", "json-render-diagnostics"]
+command = ["cargo", "test", "--workspace", "--profile", "checked", "--no-run", "--message-format", "json-render-diagnostics"]
 command += [part for name in args.names for part in ("--test", name)] or ["--tests"]
 build = subprocess.run(command, stdout=subprocess.PIPE, text=True)
 if build.returncode:

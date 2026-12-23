@@ -36,7 +36,7 @@ fn allocate<'a>(device: &DeviceRef, vertices: &'a mut Option<Buffer>, count: &mu
 }
 
 /// Copy the larger moving and settled meshes in disjoint ranges.
-pub(crate) fn copy_vertices(target: &mut [Vertex], source: &[Vertex]) {
+pub fn copy_vertices(target: &mut [Vertex], source: &[Vertex]) {
     let jobs = 8.min(1 + size_of_val(source) / (2 * 1024 * 1024));
     // On a normal valley frame a single copy beats dispatching two workers.
     if jobs < 4 { target.copy_from_slice(source); return; }

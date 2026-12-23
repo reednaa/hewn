@@ -271,6 +271,7 @@ impl HUD {
                 self.label_fit(44., 393., &wound, 16., CORAL, Body, 0., 217.);
             }
         }
+        if let Some(d) = w.drill { self.breach_panel(w, d, full, corner, top); return; }
         self.offset = v2(corner.x - 285., top.y);
         self.bevel_at(rect(0., 30., 261., if full { 324. } else { 132. }), 7., NIGHT, 0.94);
         self.label_in(19., 59., if b.practice { "J / K   Aim" } else { "J / K   Inspect" }, 15., GOLD, Mono, 0.);
@@ -317,6 +318,30 @@ impl HUD {
             self.keys(v2(corner.x - 285., corner.y - 149.), 261., &[("Hold click   Test draw", CREAM), ("E    Recover arrow", MINT),
                 ("Shift+R   Restart", CREAM), (if mouse { "Esc   Free aim" } else { "Shift+click   Shoot here" }, MUTED)]);
         }
+    }
+    /// The settings of the hull practice, and what caused each wound.
+    fn breach_panel(&mut self, w: &World, d: crate::breach::Drill, full: bool, corner: V2, top: V2) {
+        self.offset = v2(corner.x - 325., top.y);
+        self.bevel_at(rect(0., 30., 301., 262.), 7., NIGHT, 0.94);
+        self.label_in(19., 62., "Hull breach", 23., CREAM, Book, 0.);
+        let pace = w.ordnance.pace;
+        let rows = [("J / K   Hull", format!("{:.0} mm", d.thickness * 1e3)), ("Z / X   Charge", format!("{:.2} kg", d.charge)), ("B / N   Distance", format!("{:.1} cm", d.distance * 100.)),
+            ("G   Weapon", if !d.grenade { "Rocket" } else if d.balls { "Grenade, balls" } else { "Grenade" }.into()),
+            ("F   Pace", if pace == 1. { "Normal".into() } else { format!("1 / {:.0}", 1. / pace) }),
+            ("Q   View", if full { "Outside" } else { "First person" }.into())];
+        for (i, (name, value)) in rows.iter().enumerate() { self.row(19., 281., 94. + 28. * i as f32, name, CREAM, value, GOLD); }
+        self.label(19., 274., if d.fired { "R   Set up again" } else { "R   Fire" }, 17., MINT);
+        if d.fired && w.ordnance.last_burst > 0. {
+            let tally = w.ordnance.tally(w.party.active);
+            self.bevel_at(rect(0., 304., 301., 62. + 26. * tally.len().max(1) as f32), 7., NIGHT, 0.94);
+            self.row(19., 281., 333., "Air left", CREAM, &format!("{:.0} %", w.room.map_or(1., |r| r.air) * 100.), 0x8ad7e9);
+            if tally.is_empty() { self.label(19., 360., "Unhurt", 16., MINT); }
+            for (i, (cause, n, joules)) in tally.iter().enumerate() {
+                let name = crate::breach::cause(*cause);
+                self.row(19., 281., 360. + 26. * i as f32, name, CORAL, &if *cause == engine::ballistics::Origin::Blast { format!("{joules:.0} J") } else { format!("{n} in,  {joules:.0} J") }, CREAM);
+            }
+        }
+        self.offset = V2::ZERO;
     }
     /// A list of controls in a box at `at`.
     fn keys(&mut self, at: V2, width: f32, rows: &[(&str, C)]) {

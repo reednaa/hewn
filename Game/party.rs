@@ -464,6 +464,36 @@ impl World {
             self.debris_hits(dt, &contacts, mass, |w, _, j| w.housing.release.falling.chips[i].velocity += j / mass);
         }
     }
+    /// A splinter of wood or stone in the air is as real as a falling tree.
+    pub(crate) fn chip_contact(&mut self, dt: f32) {
+        if self.forest.debris.airborne().is_empty() { return; }
+        let mut near = vec![];
+        self.each_body(|_, b| near.push(b.pose[anatomy::HIPS].origin));
+        if near.is_empty() { return; }
+        let mut hits = vec![];
+        for &i in self.forest.debris.airborne() {
+            let c = &self.forest.debris.chips[i];
+            let kg = c.milligrams as f32 * 1e-6;
+            // Too light to mark the skin.
+            if c.foliage || c.settled || c.shape.v.is_empty() || 0.5 * kg * length_squared(c.velocity) < 0.05 { continue; }
+            // Many chips keep the coordinates of the solid they came from, so
+            // the frame says nothing about where they are.
+            let p = c.pose.point(shaping::bounds(&c.shape).mid());
+            let reach = 1.5 + length(c.velocity) * dt;
+            if near.iter().any(|&q| distance_squared(p, q) < reach * reach) { hits.push((i, p, kg, c.velocity)); }
+        }
+        for (i, p, kg, v) in hits {
+            // Whoever stands first in its way takes the blow.
+            let energy = 0.5 * kg * length_squared(v);
+            let mut first: Option<(f32, u64)> = None;
+            self.each_body(|id, body| { body.sweep(p, p + v * dt, 1., 0.015, |t| { if first.is_none_or(|f| t < f.0) { first = Some((t, id)); } 0. }); });
+            let Some(body) = first.and_then(|(_, id)| self.person_mut(id)) else { continue };
+            let path = body.sweep(p, p + v * dt, 1., 0.015, |_| energy);
+            if path.initial <= 0. { continue; }
+            body.transfer(&path, v, kg);
+            self.forest.debris.chips[i].velocity = v * (path.energy / path.initial).sqrt();
+        }
+    }
     fn debris_hits(&mut self, dt: f32, contacts: &[(V3, V3)], mass: f32, mut recoil: impl FnMut(&mut World, V3, V3)) {
         let mut reactions = vec![];
         self.each_body(|_, body| {

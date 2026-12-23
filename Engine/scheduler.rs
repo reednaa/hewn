@@ -3,7 +3,7 @@
 //! a waiting parent can execute its children or another ready branch.
 use crate::profile::Phase;
 use rayon_core::{ThreadPool, ThreadPoolBuilder};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{AcqRel, Acquire, Relaxed, Release}, fence};
 use std::sync::{
     OnceLock,
     mpsc::{self, Receiver, SyncSender},
@@ -62,7 +62,7 @@ fn foreground() -> Option<&'static ThreadPool> {
     .as_ref()
 }
 
-pub(crate) fn parallel(jobs: usize, run: &(impl Fn(usize) + Sync)) {
+pub fn parallel(jobs: usize, run: &(impl Fn(usize) + Sync)) {
     if jobs < 2 {
         return (0..jobs).for_each(run);
     }
@@ -105,6 +105,91 @@ pub(crate) fn parallel(jobs: usize, run: &(impl Fn(usize) + Sync)) {
     }
 }
 
+/// Workers that stay awake through thousands of short rounds. Waking them for
+/// each round would cost more than the work. The caller can finish every round
+/// alone, so a helper that never gets a thread delays nothing.
+pub struct Crew {
+    /// Number of the round, then the next unclaimed job in the lower half.
+    ticket: AtomicU64,
+    jobs: AtomicUsize,
+    finished: AtomicUsize,
+    data: AtomicUsize,
+    call: AtomicUsize,
+    stop: AtomicBool,
+}
+struct OnDrop<F: Fn()>(F);
+impl<F: Fn()> Drop for OnDrop<F> { fn drop(&mut self) { (self.0)() } }
+impl Crew {
+    const HELPERS: usize = 4;
+    /// No helpers. For work already on a background thread.
+    pub fn alone() -> Crew {
+        Crew { ticket: AtomicU64::new(0), jobs: AtomicUsize::new(0), finished: AtomicUsize::new(0),
+            data: AtomicUsize::new(0), call: AtomicUsize::new(0), stop: AtomicBool::new(false) }
+    }
+    /// Run `body` with helpers standing by.
+    pub fn gather<R: Send>(body: impl FnOnce(&Crew) -> R + Send) -> R {
+        let crew = Crew::alone();
+        let helpers = Self::HELPERS.min(config().workers.saturating_sub(1));
+        let pool = if helpers == 0 || config().backend == Backend::Serial { None } else { foreground() };
+        let Some(pool) = pool else { return body(&crew) };
+        pool.in_place_scope(|scope| {
+            for _ in 0..helpers { scope.spawn(|_| crew.help()); }
+            let _dismiss = OnDrop(|| crew.stop.store(true, Release));
+            body(&crew)
+        })
+    }
+    fn help(&self) {
+        let mut idle = 0u32;
+        while !self.stop.load(Acquire) {
+            if self.claim() { idle = 0; continue; }
+            idle += 1;
+            if idle < 4000 { std::hint::spin_loop(); } else { std::thread::yield_now(); }
+        }
+    }
+    /// Take one job of the current round, if any is left.
+    fn claim(&self) -> bool {
+        let ticket = self.ticket.load(Acquire);
+        let i = (ticket & 0xffff_ffff) as usize;
+        if i >= self.jobs.load(Relaxed) { return false; }
+        let (data, call) = (self.data.load(Relaxed), self.call.load(Relaxed));
+        fence(Acquire);
+        // The number of the round is part of the ticket. Success proves that
+        // the job read above belongs to a round which is still open.
+        if self.ticket.compare_exchange(ticket, ticket + 1, AcqRel, Relaxed).is_err() { return true; }
+        let _done = OnDrop(|| { self.finished.fetch_add(1, Release); });
+        // SAFETY: `round` published this pair and waits for `finished`, so the
+        // closure is alive. It is Sync.
+        unsafe { std::mem::transmute::<usize, unsafe fn(usize, usize)>(call)(data, i) };
+        true
+    }
+    /// Run `run(0..jobs)` and wait for all of it.
+    pub fn round<F: Fn(usize) + Sync>(&self, jobs: usize, run: F) {
+        unsafe fn call<F: Fn(usize) + Sync>(data: usize, i: usize) { unsafe { (*(data as *const F))(i) } }
+        if jobs < 2 { return (0..jobs).for_each(run); }
+        // Close the last round before any of its description changes.
+        let next = (self.ticket.load(Relaxed) >> 32) + 1;
+        self.ticket.store(next << 32 | 0xffff_ffff, Relaxed);
+        fence(Release);
+        self.finished.store(0, Relaxed);
+        self.jobs.store(jobs, Relaxed);
+        self.data.store(&run as *const F as usize, Relaxed);
+        self.call.store(call::<F> as *const () as usize, Relaxed);
+        self.ticket.store((next + 1) << 32, Release);
+        // `run` must outlive every job that has started, even in a panic.
+        let _wait = OnDrop(|| {
+            // After a panic nobody claims the rest.
+            let started = if std::thread::panicking() { (self.ticket.swap((next + 1) << 32 | 0xffff_ffff, AcqRel) & 0xffff_ffff) as usize } else { jobs };
+            let mut idle = 0u32;
+            while self.finished.load(Acquire) < started {
+                idle += 1;
+                // On a busy machine the helper may have lost its core.
+                if idle < 4000 { std::hint::spin_loop(); } else { std::thread::yield_now(); }
+            }
+        });
+        while self.claim() {}
+    }
+}
+
 // Speculative work has a separate small, bounded queue. It cannot occupy a
 // physics worker while the simulation is trying to meet a deadline.
 type Job = Box<dyn FnOnce() + Send>;
@@ -140,7 +225,7 @@ fn background() -> &'static SyncSender<Job> {
 
 /// An obsolete result is dropped with its receiver. Enqueue failure is
 /// explicit so callers can retry or do required work synchronously.
-pub(crate) fn try_background<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Option<Receiver<T>> {
+pub fn try_background<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Option<Receiver<T>> {
     let (tx, rx) = mpsc::sync_channel(1);
     background()
         .try_send(Box::new(move || {
@@ -152,7 +237,7 @@ pub(crate) fn try_background<T: Send + 'static>(run: impl FnOnce() -> T + Send +
 
 /// Required transactions (load, generate, save) apply backpressure. Unlike a
 /// preview, a transaction owns the current session until it publishes it back.
-pub(crate) fn transaction<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+pub fn transaction<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
     let (tx, rx) = mpsc::sync_channel(1);
     let job: Job = Box::new(move || {
         let _ = tx.send(run());

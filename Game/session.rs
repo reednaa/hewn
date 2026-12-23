@@ -172,8 +172,9 @@ impl Session {
     pub fn latest(&self) -> Res<PathBuf> {
         let saved = |p: &PathBuf| p.is_file() && p.extension().is_some_and(|e| e == "hewn")
             && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("valley-"));
-        std::fs::read_dir(self.worlds()).into_iter().flatten().flatten().map(|e| e.path()).filter(saved)
-            .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()).ok_or_else(|| Error::new("No saved valley yet"))
+        // A valley last played before the format changed opens as an import.
+        [self.worlds(), self.options.save_root.join("v22/Worlds")].iter().flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten())
+            .map(|e| e.path()).filter(saved).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()).ok_or_else(|| Error::new("No saved valley yet"))
     }
     pub fn library_path(&self) -> PathBuf { self.options.save_root.join("Library.hewnrecipes") }
     pub fn save_library(&mut self, next: work::Book) -> Res {
@@ -195,6 +196,7 @@ impl Session {
             if options.study || options.scene != 0 { fail!("Use the cove for {} practice", if body { "body" } else { "the arm" }); }
             slots.mode = PLAY_MODES.iter().position(|m| if body { m.human() } else { m.arm() }).unwrap();
         }
+        if shot == "breach" { slots.mode = PLAY_MODES.iter().position(|m| m.shot == Some("breach")).unwrap(); }
         let resumed = if options.resume.is_empty() { None } else { Some(archive::load(Path::new(&options.resume))?) };
         let (fresh, arm_hit) = (resumed.is_none(), shot == "armhit");
         let staged = match &resumed {
@@ -207,7 +209,8 @@ impl Session {
             library: Arc::new(work::starters()), library_readable: true,
         };
         s.install(staged)?;
-        if s.world.body.practice && fresh { s.stage_body()?; }
+        if shot_is(&s.options, "breach") { if fresh && !s.options.native_window() { s.stage_breach(); } }
+        else if s.world.body.practice && fresh { s.stage_body()?; }
         if arm_hit && fresh {
             if !Archery::incoming(&mut s.world) { fail!("Could not stage an arrow"); }
             for _ in 0..18 { s.world.step(s.player, 1. / 120.); }
@@ -223,6 +226,14 @@ impl Session {
             }
         }
         Ok(s)
+    }
+    /// Fire once for a still. `--time` counts from the burst.
+    fn stage_breach(&mut self) {
+        let w = &mut *self.world;
+        let mut d = w.drill.unwrap_or_default();
+        d.fire(w);
+        while w.ordnance.last_burst < 0. { w.step(self.player, 1. / 120.); }
+        for _ in 0..(self.options.start.clamp(0., 5.) * 120.) as i32 { w.step(self.player, 1. / 120.); }
     }
     fn stage_body(&mut self) -> Res {
         let shot = self.options.shot.as_str();
@@ -303,9 +314,7 @@ impl Session {
         if destination==0 {next.party.start=Some(player);}
         let mut time = 0.;
         if let Some(data) = data {
-            if destination==0 && !options.tools && !options.study{
-                archive::import_survival(&mut next,&mut player,&mut time,data)?;
-            }else{archive::resume(&mut next, &mut player, &mut time, data)?;}
+            archive::import_survival(&mut next, &mut player, &mut time, data)?;
             // An autosave can contain an active hauler. Once the host
             // reopens the file, every guest starts disconnected.
             for i in 0..next.party.players.len(){
@@ -421,8 +430,10 @@ impl Session {
     }
     fn reload(&mut self) -> Res {
         let mut path=self.file();
-        if !path.exists() && self.world.terrain.is_none() && self.ui.survival && self.slots.mode==0{
-            for directory in ["v19","v18","v17"]{
+        if !path.exists() && self.world.terrain.is_none() {
+            // Version 22 had the same practice modes. Older ones only import survival.
+            let survival = self.ui.survival && self.slots.mode == 0;
+            for directory in if survival { &["v22","v19","v18","v17"][..] } else { &["v22"][..] } {
                 let old=self.options.save_root.join(directory).join(path.file_name().unwrap());
                 if old.is_file(){path=old;break}
             }
@@ -591,6 +602,7 @@ impl Session {
                 self.world.step(self.player, step);
                 Ok(self.player)
             }
+            "breach" => { self.world.step(self.player, step); Ok(self.player) }
             "mow" | "mowside" | "dig" | "cut" | "pile" => Self::tool_trial(&mut self.world,shot,t,step),
             _ => {
                 let e = self.view(t)?;
@@ -692,7 +704,7 @@ impl Session {
                 }
                 let looks = self.options.shot == "looks";
                 if looks { self.renderer.look = at / 3 % 4; self.time = 0.; }
-                let still = i < 0 || (i == 0 && !self.options.resume.is_empty());
+                let still = i < 0 || (i == 0 && (!self.options.resume.is_empty() || self.options.shot == "breach"));
                 let eye = if sunlight || looks { self.view_sun(at) }
                     else { self.animate(t, if still { 0. } else { 1. / self.options.fps as f32 })? };
                 if i == frames - 1 && !self.options.save.is_empty() {
@@ -776,3 +788,4 @@ pub fn show_hatchet(ui: &mut Interface, w: &mut World) -> Res {
     ui.bench.refresh(w);
     Ok(())
 }
+fn shot_is(o: &Options, name: &str) -> bool { o.shot == name }

@@ -12,7 +12,7 @@ impl PlayMode {
     pub fn arm(&self) -> bool { self.shot == Some("arm") }
 }
 const fn mode(title: &'static str, shot: &'static str, hint: &'static str) -> PlayMode { PlayMode { title, shot: Some(shot), hint, powered_trial: false } }
-pub const PLAY_MODES: [PlayMode; 12] = [
+pub const PLAY_MODES: [PlayMode; 13] = [
     PlayMode { title: "Survival", shot: None, hint: "E to gather   /   I for inventory   /   H for field notes", powered_trial: false },
     mode("Fell a Pine", "practice", "Swing the axe and change your angle to reach the uncut wood."),
     mode("Chip a Boulder", "knap", "Hold Control to crouch, then click to swing the axe."),
@@ -25,6 +25,7 @@ pub const PLAY_MODES: [PlayMode; 12] = [
     mode("The Draw Hand", "arm", "J / K   Shot height     R   Incoming arrow     Hold click   Test draw"),
     mode("The Living Body", "body", "J / K   Aim     R   Incoming arrow     M   Anatomy     Q   Change view"),
     mode("Split a Scored Boulder","split-rock","Hold Control to crouch. Keep the hammer inside the groove, wait for the white fill, then click."),
+    mode("Hull Breach", "breach", "R   Fire     J / K   Hull     Z / X   Charge     B / N   Distance     G   Rocket or grenade     F   Pace     Q   View"),
 ];
 
 /// Stage a real tool and score the live outcrop with ordinary point
@@ -86,6 +87,7 @@ pub fn split_start(w: &mut World) -> Res<Eye> {
 pub fn practice_start(w: &mut World, mode: usize) -> Res<Eye> {
     let play = &PLAY_MODES[mode];
     if play.shot==Some("split-rock"){return split_start(w)}
+    if play.shot == Some("breach") { return crate::breach::practice(w); }
     if play.arm() || play.human() {
         let mut field = FieldRun::new(w);
         field.first_tools()?;

@@ -174,6 +174,8 @@ impl WoodDebris {
     fn synchronize(&mut self) {
         if self.cache.len() != self.chips.len() || !self.flying.is_sorted_by(|a, b| a < b) { self.rebuild(); }
     }
+    /// Indices of the pieces in flight, ascending.
+    pub fn airborne(&self) -> &[usize] { &self.flying }
     pub fn tick<W: DebrisWorld + ?Sized>(&mut self, world: &W, dt: f32) {
         let _debris = crate::profile::Phase::Debris.begin();
         if !(dt > 0.) || !dt.is_finite() { return; }

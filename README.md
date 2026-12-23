@@ -142,6 +142,7 @@ Choose a scene from the **Practice** menu. In tool practices, click once in the 
 | Cut Meadow Grass | Hold **Control** to crouch, swing low, then walk through the loose clippings. |
 | The Living Body | **J / K** chooses a target. **R** sends an arrow. **M** reveals the skeleton and organs. **Shift+M** shows blood voxels. **Q** switches to first person. |
 | The Draw Hand | Use **J / K** to choose a path through the forearm. Press **R**, then hold click to test your grip. |
+| Hull Breach | Stand behind a thin steel hull in space and press **R** to fire. **J / K** changes the hull, **Z / X** the charge, **B / N** the distance, **G** the weapon and **F** the pace. A panel shows what caused each wound. |
 | Mower Sandbox | Click or press **Space** to power the blades. Walk with **W**. Use **J** to lower the blade and **K** to raise it. |
 
 Use **Practice → Restart Current Practice** for a fresh attempt or **Practice → Return to Survival** to pick up where you left off. Each practice keeps its own progress and saves. Powered equipment stays in the sandbox.

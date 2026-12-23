@@ -206,7 +206,7 @@ impl Archery {
         true
     }
     pub fn recheck(w: &mut World) {
-        let now = [w.bed.revision, w.housing.revision, w.forest.revision, w.survival.revision, w.storage.revision, w.forest.debris.solid_revision()];
+        let now = [w.bed.revision, w.housing.revision.wrapping_add(w.ordnance.plates.iter().fold(0, |n, p| n.wrapping_add(p.shell.revision as i32))), w.forest.revision, w.survival.revision, w.storage.revision, w.forest.debris.solid_revision()];
         let own = &mut w.actions.bow;
         if now == [own.bed, own.structure, own.trees, own.nodes, own.baskets, own.fragments] { return; }
         [own.bed, own.structure, own.trees, own.nodes, own.baskets, own.fragments] = now;
@@ -265,7 +265,9 @@ impl Archery {
     }
     /// Pose the whole body, or let it fall, and bleed it.
     fn step_body(w: &mut World, dt: f32, eye: Eye) {
+        let thin = 1. - w.medium(w.body.pose[anatomy::HEAD].origin).pressure / engine::medium::Medium::EARTH.pressure;
         let mut body = std::mem::take(&mut w.body);
+        body.thin = thin;
         let weapon = if w.actions.drawing_tool() { w.survival.inv.find(w.actions.held) } else { None };
         let own = &mut w.actions.bow;
         body.advance(dt, own.drawing);

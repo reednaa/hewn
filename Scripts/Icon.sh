@@ -22,5 +22,5 @@ for (const [size, regular, retina] of [[16,'icp4','ic11'],[32,'icp5','ic12'],[12
   elements.push(chunk(regular, fs.readFileSync(image + '.png')))
   elements.push(chunk(retina, fs.readFileSync(image + '@2x.png')))
 }
-fs.writeFileSync('Engine/Hewn.icns', chunk('icns', Buffer.concat(elements)))
+fs.writeFileSync('Game/Hewn.icns', chunk('icns', Buffer.concat(elements)))
 END

@@ -315,7 +315,7 @@ impl WoodGrid {
     pub fn initialize(&mut self, length: f32, r0: f32, r1: f32, sides: i32) {
         self.initialize_with(length, r0, r1, sides, || true).unwrap();
     }
-    pub(crate) fn initialize_with(&mut self, length: f32, r0: f32, r1: f32, sides: i32, more: impl FnMut() -> bool) -> Option<()> {
+    pub fn initialize_with(&mut self, length: f32, r0: f32, r1: f32, sides: i32, more: impl FnMut() -> bool) -> Option<()> {
         let taper = Arc::new(WoodProfile::try_new(length, r0, r1, sides, self.nx, self.ny, self.nz, self.pitch, more)?);
         self.state = WoodField::new(taper.clone(), false);
         self.bonds = WoodField::new(taper, true);

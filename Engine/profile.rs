@@ -90,7 +90,7 @@ impl Phase {
 impl Span {
     /// Keep display synchronization separate from application work. The
     /// enclosing callback still counts everything before and after acquisition.
-    pub(crate) fn drawable<T>(&mut self, acquire: impl FnOnce() -> T) -> T {
+    pub fn drawable<T>(&mut self, acquire: impl FnOnce() -> T) -> T {
         let Some(origin) = &mut self.1 else { return acquire() };
         let start = Instant::now();
         let value = acquire();
@@ -98,7 +98,7 @@ impl Span {
         Phase::Drawable.record(start);
         value
     }
-    pub(crate) fn busy(&mut self) {
+    pub fn busy(&mut self) {
         self.0 = Phase::Busy;
     }
 }

@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
-pub const VERSION: i32 = 22;
+pub const VERSION: i32 = 23;
 pub type Bytes = Vec<u8>;
 pub const MAX_SIZE: usize = 192 * 1024 * 1024;
 /// Implicit wood columns and layers in one file, at 8 bytes each.
@@ -99,7 +99,7 @@ pub struct Archive<'a> {
     expanded: usize,
 }
 impl<'a> Archive<'a> {
-    fn old_layout(&self)->bool {self.import.is_some()}
+    fn old_layout(&self)->bool {self.import.is_some_and(|v|v<22)}
     fn old_fracture(&self)->bool {self.import==Some(18)}
     fn old_flag(&mut self)->Res{
         let mut legacy=false;
@@ -411,7 +411,7 @@ impl<'a> Archive<'a> {
         self.list(&mut name, 96, |ar, c| { fields!(ar; *c); check(*c != 0) })?;
         a.name = String::from_utf8_lossy(&name).into_owned();
         while a.name.len() > 96 { a.name.pop(); }
-        if !self.old_fracture(){a.fracture.archive(self)?;}
+        if !self.old_fracture(){crate::fracture::archive_state(&mut a.fracture, self)?;}
         self.list(&mut a.ancestors, 256, |ar, parent| { fields!(ar; *parent); check(*parent != 0 && *parent != id) })?;
         fields!(self; a.mineral_origin);
         self.addresses(&mut a.source_cells, 1000000)?;
@@ -612,7 +612,7 @@ impl<'a> Archive<'a> {
             return check(chip.age >= 0.);
         }
         fields!(self; chip.origin, chip.uid, chip.milligrams, chip.velocity, chip.omega, chip.age, chip.settled, chip.foliage, chip.crushed, chip.mineral);
-        if !self.old_fracture(){chip.fracture.archive(self)?;}
+        if !self.old_fracture(){crate::fracture::archive_state(&mut chip.fracture, self)?;}
         if chip.mineral {
             for amount in chip.matter.fields_mut() { fields!(self; *amount); }
             fields!(self; chip.matter.temperature, chip.cell_seed, chip.cell_origin);
@@ -638,7 +638,7 @@ impl<'a> Archive<'a> {
             check(rock.face >= 0 && rock.face % 3 == 0 && rock.milligrams >= 0)?;
             ar.values(&mut rock.grid.pages, mineral::Grid::MAX_PAGES as usize)?;
             ar.addresses(&mut rock.removed, 16000000)?;
-            if !ar.old_fracture(){rock.fracture.archive(ar)?;crate::cleavage::archive(ar, &mut rock.front)?;}
+            if !ar.old_fracture(){crate::fracture::archive_state(&mut rock.fracture, ar)?;crate::cleavage::archive(ar, &mut rock.front)?;}
             ar.list(&mut rock.wear, 1000000, |ar, h| { fields!(ar; h.atom, h.joules); check(h.atom >= 0 && h.joules >= 0.) })
         })?;
         if self.reading {
@@ -1144,6 +1144,11 @@ impl<'a> Archive<'a> {
         self.pockets(w)?;
         self.projects(&mut w.industry)?;
         self.homesite(&mut w.home)?;
+        // Charges, plates and steel fragments, since version 23.
+        if self.import.is_none() {
+            self.expect(0x4f52444e)?;
+            crate::ordnance::Ordnance::archive(w, self)?;
+        }
         self.expect(0x53574245)?;
         check(!self.reading || self.cursor == self.src.len())
     }
@@ -1173,14 +1178,14 @@ pub fn import_survival(w:&mut World, eye:&mut Eye,time:&mut f32,bytes:&[u8])->Re
     let Some(raw)=bytes.get(offset..offset+4) else{return check(false)};
     let v=i32::from_le_bytes(raw.try_into().unwrap());
     if v==VERSION{return resume(w,eye,time,bytes)}
-    if !matches!(v,18|19){return Err(Error::new(format!("No survival importer for version {v}")))}
+    if !matches!(v,18|19|22){return Err(Error::new(format!("No survival importer for version {v}")))}
     check(bytes.len()<=MAX_SIZE)?;
     let (body,sum)=bytes.split_last_chunk().unwrap();
     check(u32::from_le_bytes(*sum)==checksum(body))?;
     let mut reader=Archive::reader(body);
     reader.import=Some(v);
     reader.scene(w,eye,time)?;
-    check(!w.body.practice && !w.arm.active && !w.meadow.mower.equipped && (!w.tool.equipped || w.tool.primitive))?;
+    check(v>=22 || !w.body.practice && !w.arm.active && !w.meadow.mower.equipped && (!w.tool.equipped || w.tool.primitive))?;
     capture(w,*eye,*time).map(|_|())
 }
 pub fn load(path: &Path) -> Res<Bytes> {

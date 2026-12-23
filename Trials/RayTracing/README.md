@@ -64,4 +64,4 @@ sh compare-frames.sh
 
 A bare probe prints device support. Python 3 uses only the standard library. Omitting `--full` runs one rotation at 800×450. Fresh measurements go under `build/full` or `build/quick`. The optional frame script uses FFmpeg to stack unscaled captures and check the masks under `build/frames`. It reuses existing captures in that directory. Pass `--inspect 4` to the probe for raw sun visibility.
 
-In the extracted probe, see `Engine/ray_sun.rs` for hierarchy construction, `Shaders/RaySun.metal` for triangle intersection, `Shaders/World.metal` for shading and `Engine/renderer.rs` for command submission.
+In the extracted probe, see `Engine/ray_sun.rs` for hierarchy construction, `Shaders/RaySun.metal` for triangle intersection, `Shaders/World.metal` for shading and `Game/renderer.rs` for command submission.

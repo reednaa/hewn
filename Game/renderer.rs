@@ -159,6 +159,8 @@ pub(crate) struct Snapshot {
 pub struct Renderer {
     pub humans: HumanDraw,
     flowers: Option<crate::flower_compute::Flowers>,
+    /// The view is in space, far from any ground.
+    space: bool,
     marker_count: usize,
     pub valley_draw: ValleyDraw,
     river_uploads: [RiverUpload; 2],
@@ -353,7 +355,7 @@ impl Renderer {
             local_shadow: texture(&device, 512, 512, DEPTH, false)?,
             queue, shaders, ps, less,
             shadow_dirty: true, fixed_dirty: true, culling: true, last_sun: V3::ZERO,
-            flowers:None, marker_count: 0, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
+            flowers:None, marker_count: 0, space: false, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
             litter: Geometry::default(), fragments: Geometry::default(), pickups: Geometry::default(), structures: Geometry::default(),
             baskets: Geometry::default(), forest: TreeBuffers::default(), downwood: TreeBuffers::default(),
             last_structure: -1, last_stone: -1, grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
@@ -658,6 +660,13 @@ impl Renderer {
     }
     fn scene_draw(&self, e: &EncoderRef, pass: Pass, ms: bool, view: Option<&Frustum>, mirror: bool) {
         e.vertex_buffer(self.supports.as_ref(), 0, 2);
+        if self.space && pass == Pass::Opaque {
+            match &self.moving.vertices {
+                Some(v) if self.active.groups != 0 => self.active.draw(e, v, mirror as u32),
+                _ => self.moving.draw(e, None),
+            }
+            return;
+        }
         if pass != Pass::Editable {
             let opaque = pass == Pass::Opaque;
             self.terrain.draw(e, view);
@@ -865,7 +874,8 @@ impl Renderer {
             sun: vec4(w.sun, w.scene as f32), screen: v4(world_width as f32, world_height as f32, 0., 0.),
             light_x: vec4(lx / 39., self.shadow_center.x), light_y: vec4(ly / 39., self.shadow_center.y), lights: w.lights,
             observer: vec4(eye.p, (self.moving.count > 0) as i32 as f32),
-            paint: v4(self.look as f32, self.inspect as f32, w.meadow.clock, w.study as i32 as f32),
+            // Below zero there is neither a landscape nor air outside.
+            paint: v4(self.look as f32, self.inspect as f32, w.meadow.clock, if w.room.is_some() { -1. } else { w.study as i32 as f32 }),
             quality: v4(self.frame.aa as f32, self.sequence as f32, 0., 0.),
             ..Uniforms::default()
         }
@@ -967,9 +977,10 @@ impl Renderer {
     fn snapshot(&mut self, cmd: &CommandsRef, upload: &mut FrameUpload, w: &World, player: Eye, time: f32, ui: Option<&Interface>, version: u64) -> Res<Snapshot> {
         let _upload = crate::profile::Phase::Upload.begin();
         self.sync(w, upload)?;
-        let eye = if w.body.active && w.body.inspect { w.body.camera() } else { player };
+        let eye = w.viewpoint(player);
         self.focus_ground(w, eye.p)?;
         self.moving.count=crate::flower_compute::upload(&mut self.flowers,&self.device,cmd,upload,w)? as i32;
+        self.space = w.room.is_some();
         self.marker_count = w.aim.marks.v.len();
         self.moving.vertices = upload.moving.clone();
         let mut u = self.uniforms(w, eye, time);

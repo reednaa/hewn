@@ -148,7 +148,7 @@ impl Batches {
         Self::visit_groups(&self.groups, view, submit);
     }
     /// A contiguous subset, for example the intact panels between two edits.
-    pub(crate) fn visit_groups(groups: &[Cluster], view: &Frustum, mut submit: impl FnMut(i32, i32)) {
+    pub fn visit_groups(groups: &[Cluster], view: &Frustum, mut submit: impl FnMut(i32, i32)) {
         let (mut first, mut n) = (0, 0);
         for range in groups {
             if !view.sees(&range.bounds) {

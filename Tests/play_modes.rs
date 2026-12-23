@@ -71,6 +71,20 @@ fn exercise(g: &mut Game, mode: usize, play: &PlayMode) {
         assert!(if play.human() { !w.body.wounds.is_empty() && w.body.lungs() < 1. } else { !w.arm.cuts.is_empty() && w.arm.limit() < 1. });
         return;
     }
+    if play.shot == Some("breach") {
+        const R: u16 = 15;
+        const ATTACHED: f64 = 9.;
+        assert!(w.room.is_some() && w.body.active && w.body.practice && !w.ordnance.plates.is_empty());
+        hewn::breach::key(w, R);
+        for _ in 0..360 { w.step(*eye, 1. / 120.); }
+        assert!(w.ordnance.last_burst > 0. && w.ordnance.plates[0].shell.area() < ATTACHED);
+        assert!(!w.body.wounds.is_empty() && w.room.unwrap().air < 1.);
+        println!("  Hull breach, {} pieces of steel, {} wounds", w.ordnance.swarm.all.len(), w.body.wounds.len());
+        // The same key sets the scene up again.
+        hewn::breach::key(w, R);
+        assert!(w.body.wounds.is_empty() && w.ordnance.swarm.all.is_empty());
+        return;
+    }
     if play.shot==Some("split-rock") {
         assert!(Actions::use_(w,*eye));
         Actions::release_use(w,*eye);
@@ -132,5 +146,8 @@ fn exercise(g: &mut Game, mode: usize, play: &PlayMode) {
     let released = w.forest.debris.chips.len() - before;
     assert!(released > 0);
     if mode == 2 { assert!(w.actions.edge.loss > 0); }
+    // Ordinary work with a tool doesn't injure whoever does it.
+    println!("  {} wounds, {:.3} blood", w.body.wounds.len(), w.body.blood);
+    assert!(w.body.blood > 0.99);
     println!("  {}, {:.3} J, {released} released fragments", play.title, hit.energy);
 }

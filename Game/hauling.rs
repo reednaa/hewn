@@ -95,16 +95,17 @@ impl Hauling {
 /// The part of the world that loose timber can touch, without the lazily
 /// indexed structures. Workers may share it.
 #[derive(Clone, Copy)]
-pub struct Surroundings<'a> { w: &'a crate::landscape::Landscape, bed: &'a Bed, stone: &'a StoneContact, cells: &'a [i32], whole: &'a [bool], mask: &'a [V2] }
+pub struct Surroundings<'a> { w: &'a crate::landscape::Landscape, bed: &'a Bed, stone: &'a StoneContact, cells: &'a [i32], whole: &'a [bool], mask: &'a [V2], deck: Option<f32> }
 impl<'a> Surroundings<'a> {
     pub fn new(w: &'a World) -> Self {
-        Surroundings { w: &w.base, bed: &w.bed, stone: &w.stone_contact, cells: &w.anchor_cells, whole: &w.anchor_stone, mask: &w.support_mask }
+        Surroundings { w: &w.base, bed: &w.bed, stone: &w.stone_contact, cells: &w.anchor_cells, whole: &w.anchor_stone, mask: &w.support_mask, deck: w.room.map(|r| r.deck.y) }
     }
 }
 impl TimberWorld for Surroundings<'_> {
-    fn surface_ceiling(&self, p: V2, radius: f32) -> Option<f32> { self.bed.ceiling(p, radius) }
+    fn surface_ceiling(&self, p: V2, radius: f32) -> Option<f32> { if self.deck.is_some() { return self.deck; } self.bed.ceiling(p, radius) }
     #[inline] fn ground(&self, x: f32, z: f32) -> f32 {
         let p = v2(x, z);
+        if let Some(deck) = self.deck { return deck; }
         if self.w.terrain.is_some() { return self.bed.ground(p); }
         let k = self.bed.at(p);
         if k < 0 { self.w.height(x, z) } else { self.bed.sample(k, p) }
@@ -118,6 +119,7 @@ impl TimberWorld for Surroundings<'_> {
 }
 impl TimberWorld for World {
     fn surface_ceiling(&self, p: V2, radius: f32) -> Option<f32> {
+        if let Some(r) = self.room { return Some(r.deck.y); }
         if !self.housing.solids.v.is_empty() { return None; }
         self.bed.ceiling(p, radius)
     }
