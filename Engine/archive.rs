@@ -90,6 +90,7 @@ pub struct Archive<'a> {
     pub cursor: usize,
     pub reading: bool,
     pub generated: bool,
+    import: Option<i32>,
     library: FastMap<u64, Option<ArtifactRef>>,
     held: FastSet<u64>,
     parents: FastSet<u64>,
@@ -98,6 +99,14 @@ pub struct Archive<'a> {
     expanded: usize,
 }
 impl<'a> Archive<'a> {
+    fn old_layout(&self)->bool {self.import.is_some()}
+    fn old_fracture(&self)->bool {self.import==Some(18)}
+    fn old_flag(&mut self)->Res{
+        let mut legacy=false;
+        fields!(self;legacy);
+        if legacy{return Err(Error::new("This mineral uses a retired grid. The landscape was left unchanged."))}
+        Ok(())
+    }
     pub fn writer() -> Archive<'a> { Archive::default() }
     pub fn reader(src: &'a [u8]) -> Archive<'a> { Archive { src, reading: true, ..Self::writer() } }
     #[inline] fn take<const N: usize>(&mut self) -> Res<[u8; N]> { Ok(self.bytes(N)?.try_into().unwrap()) }
@@ -402,7 +411,7 @@ impl<'a> Archive<'a> {
         self.list(&mut name, 96, |ar, c| { fields!(ar; *c); check(*c != 0) })?;
         a.name = String::from_utf8_lossy(&name).into_owned();
         while a.name.len() > 96 { a.name.pop(); }
-        a.fracture.archive(self)?;
+        if !self.old_fracture(){a.fracture.archive(self)?;}
         self.list(&mut a.ancestors, 256, |ar, parent| { fields!(ar; *parent); check(*parent != 0 && *parent != id) })?;
         fields!(self; a.mineral_origin);
         self.addresses(&mut a.source_cells, 1000000)?;
@@ -416,6 +425,7 @@ impl<'a> Archive<'a> {
             check(a.item == Item::Stone)?;
             let mut h = a.mineral_state.take().map_or_else(MineralState::default, |h| (*h).clone());
             fields!(self; h.initial_mg);
+            if self.old_layout(){self.old_flag()?;}
             check(h.initial_mg as i64 >= a.milligrams())?;
             self.geometry(&mut h.original)?;
             let rock = mineral::source(&h.original, h.original.v.len(), 0, a.seed as i32, Some(&a));
@@ -441,6 +451,7 @@ impl<'a> Archive<'a> {
         let mut parts: Vec<_> = a.parts.drain(..).map(Some).collect();
         self.list(&mut parts, 256, |ar, input| ar.nested(input, depth + 1))?;
         a.parts = parts.into_iter().flatten().collect();
+        if !self.old_fracture(){
         let mut first = 0;
         self.list(&mut a.mounts, 256, |ar, m| {
             fields!(ar; m.end, m.part, m.pose, m.flexible);
@@ -448,6 +459,7 @@ impl<'a> Archive<'a> {
             first = m.end;
             Ok(())
         })?;
+        }
         // Shared constituents make a short file describe a deep or wide graph.
         let (mut deep, mut wide) = (1, 1usize);
         for p in &a.parts {
@@ -577,6 +589,9 @@ impl<'a> Archive<'a> {
         Ok(())
     }
     fn source_sites(&mut self, sites: &mut Vec<V3>, count: usize) -> Res {
+        if self.old_layout() && count!=0{
+            return Err(Error::new("This save contains mineral fragments without recoverable grain positions. The original was left unchanged."))
+        }
         if self.reading {
             check(count <= (self.src.len() - self.cursor) / 12)?;
             sites.resize(count, V3::ZERO);
@@ -597,7 +612,7 @@ impl<'a> Archive<'a> {
             return check(chip.age >= 0.);
         }
         fields!(self; chip.origin, chip.uid, chip.milligrams, chip.velocity, chip.omega, chip.age, chip.settled, chip.foliage, chip.crushed, chip.mineral);
-        chip.fracture.archive(self)?;
+        if !self.old_fracture(){chip.fracture.archive(self)?;}
         if chip.mineral {
             for amount in chip.matter.fields_mut() { fields!(self; *amount); }
             fields!(self; chip.matter.temperature, chip.cell_seed, chip.cell_origin);
@@ -619,11 +634,11 @@ impl<'a> Archive<'a> {
     pub fn minerals(&mut self, w: &mut World) -> Res {
         self.list(&mut w.stone_damage.rocks, 100000, |ar, rock| {
             fields!(ar; rock.face, rock.milligrams);
+            if ar.old_layout(){ar.old_flag()?;}
             check(rock.face >= 0 && rock.face % 3 == 0 && rock.milligrams >= 0)?;
             ar.values(&mut rock.grid.pages, mineral::Grid::MAX_PAGES as usize)?;
             ar.addresses(&mut rock.removed, 16000000)?;
-            rock.fracture.archive(ar)?;
-            crate::cleavage::archive(ar, &mut rock.front)?;
+            if !ar.old_fracture(){rock.fracture.archive(ar)?;crate::cleavage::archive(ar, &mut rock.front)?;}
             ar.list(&mut rock.wear, 1000000, |ar, h| { fields!(ar; h.atom, h.joules); check(h.atom >= 0 && h.joules >= 0.) })
         })?;
         if self.reading {
@@ -673,7 +688,7 @@ impl<'a> Archive<'a> {
         self.expect(1)?;
         let count = grid.cells.len();
         if !self.reading { flow.init(grid, reserve, cavity); }
-        fields!(self; flow.regenerated,flow.absorbed);
+        if !self.old_layout(){fields!(self; flow.regenerated,flow.absorbed);}
         check((0..=100_000_000).contains(&flow.regenerated) && (0..=100_000_000).contains(&flow.absorbed))?;
         fields!(self; flow.out_due, flow.in_due, flow.beat, flow.prior, flow.serial);
         check(flow.out_due >= 0. && flow.out_due < 50000. && flow.in_due >= 0. && flow.in_due < 1. && flow.beat >= 0. && flow.beat < 1.)?;
@@ -782,6 +797,7 @@ impl<'a> Archive<'a> {
             Ok(())
         })?;
         if !self.reading { body.wounds = wounds; }
+        if self.old_layout(){return Ok(())}
         let c=&mut body.care;
         fields!(self; c.stable,c.healing,c.refill);
         check(positive(&[c.stable,c.healing,c.refill]))?;
@@ -810,7 +826,7 @@ impl<'a> Archive<'a> {
         sh.impact = impact;
         let frame = match impact {
             Impact::Person => {
-                fields!(self;sh.patient);
+                if !self.old_layout(){fields!(self;sh.patient);}
                 let body=if sh.patient==0 {body} else {
                     &party.players.iter().find(|p|p.id==sh.patient).ok_or_else(||Error::new("Missing patient"))?.body
                 };
@@ -1060,7 +1076,7 @@ impl<'a> Archive<'a> {
     }
     fn homesite(&mut self, home: &mut Home) -> Res {
         let mut marked = home.marked();
-        fields!(self; marked);
+        if self.old_layout(){marked=self.cursor+4<self.src.len();}else{fields!(self; marked);}
         if !marked { return Ok(()); }
         self.expect(0x484f4d45)?;
         let p = &mut home.site;
@@ -1104,7 +1120,7 @@ impl<'a> Archive<'a> {
         self.expect(0x5357424d)?; // SWBM
         let mut version = VERSION;
         fields!(self; version);
-        if version != VERSION { return Err(Error(format!("World save version {version} is unsupported. Expected version {VERSION}."))); }
+        if version != self.import.unwrap_or(VERSION) { return Err(Error(format!("World save version {version} is unsupported. Expected version {VERSION}."))); }
         for reference in [(WOOD_PITCH * 1.0e6).round() as i32, (mineral::PITCH * 1.0e6).round() as i32, w.scene, w.island, w.style as i32, w.study as i32] {
             self.expect(reference)?;
         }
@@ -1112,13 +1128,13 @@ impl<'a> Archive<'a> {
         check(length(eye.p) < 500. && eye.pitch.abs() <= 1.58 && lens(eye) && *clock >= 0.)?;
         fields!(self; w.arm.active);
         if w.arm.active { self.forearm(&mut w.arm)?; }
-        fields!(self; w.body.active);
+        if self.old_layout(){w.body.active=self.src[self.cursor..].starts_with(&BODY.to_le_bytes());}else{fields!(self; w.body.active);}
         if w.body.active {
             check(!w.arm.active)?;
             self.human(&mut w.body)?;
         }
         if w.body.active || w.arm.active { self.physiology(w)?; }
-        self.guests(w)?;
+        if !self.old_layout(){self.guests(w)?;}
         self.soil(w)?;
         if self.generated { self.water(w)?; }
         self.minerals(w)?;
@@ -1149,6 +1165,23 @@ pub fn resume(fresh: &mut World, eye: &mut Eye, time: &mut f32, bytes: &[u8]) ->
     let (body, sum) = bytes.split_last_chunk().unwrap();
     check(u32::from_le_bytes(*sum) == checksum(body))?;
     Archive::reader(body).scene(fresh, eye, time)
+}
+/// One-way import into a fresh staged world. Never change an older file
+/// in place or infer missing mineral geometry from arbitrary cell addresses.
+pub fn import_survival(w:&mut World, eye:&mut Eye,time:&mut f32,bytes:&[u8])->Res {
+    let offset=if world_seed(bytes).is_some(){20}else{4};
+    let Some(raw)=bytes.get(offset..offset+4) else{return check(false)};
+    let v=i32::from_le_bytes(raw.try_into().unwrap());
+    if v==VERSION{return resume(w,eye,time,bytes)}
+    if !matches!(v,18|19){return Err(Error::new(format!("No survival importer for version {v}")))}
+    check(bytes.len()<=MAX_SIZE)?;
+    let (body,sum)=bytes.split_last_chunk().unwrap();
+    check(u32::from_le_bytes(*sum)==checksum(body))?;
+    let mut reader=Archive::reader(body);
+    reader.import=Some(v);
+    reader.scene(w,eye,time)?;
+    check(!w.body.practice && !w.arm.active && !w.meadow.mower.equipped && (!w.tool.equipped || w.tool.primitive))?;
+    capture(w,*eye,*time).map(|_|())
 }
 pub fn load(path: &Path) -> Res<Bytes> {
     let file = std::fs::File::open(path).map_err(|_| Error::new("No save for this landscape"))?;

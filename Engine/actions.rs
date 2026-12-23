@@ -225,6 +225,7 @@ impl Actions {
         let id = w.actions.bow.target(e, w.arm.inspecting || w.body.inspect);
         if id < 0 { return -1; }
         let s = &w.actions.bow.shafts[id as usize];
+        if s.impact==Impact::Person && w.person(s.patient).is_none(){return -1}
         let reach = unit(s.velocity) * s.object.length;
         // Any exposed part of this shaft can be gripped, including the
         // tail of a long arrow projecting through a woven wall.
@@ -791,7 +792,11 @@ impl Actions {
     fn draw_into(w: &World, eye: Eye, mesh: &mut Mesh) {
         let (own, inv, time) = (&w.actions, &w.survival.inv, w.meadow.clock);
         let (striking, drawing) = (own.striking(), own.drawing_tool());
-        if w.party.active==0 {own.bow.render(mesh);}
+        if w.party.active==0 {
+            for s in &own.bow.shafts{
+                if s.impact!=Impact::Person || w.person(s.patient).is_some(){gear::arrow(mesh,&s.object,s.point,unit(s.velocity));}
+            }
+        }
         if w.arm.active && !striking { gear::forearm(mesh, &w.arm); }
         if w.body.active { anatomy::Figure::new(mesh, &w.body).moving(); w.body.draw_care(mesh); }
         if w.party.active==0 {own.airborne.draw(mesh);}

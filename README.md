@@ -16,6 +16,41 @@ On an Apple Silicon Mac running macOS 14 or later, unzip `Hewn.app.zip` and open
 
 In a new [valley](WORLD.md) you start with empty hands and a logbook. Use **Game → New Valley…** and enter **7** for the [riverbank start](Output/Valley/River.png). Leave the seed blank to explore somewhere new. Click the landscape to look around and use **WASD** to move. Press **E** to pick up what you’re looking at. You can also click with empty hands. **I**, **Tab** or a right-click with empty hands opens the inventory. **Esc** releases the pointer.
 
+### Share a survival world
+
+Use the same build of Hewn on each Mac. In a valley or classic landscape, choose **Multiplayer → Host Private World**. Hewn copies a private invite. Send it only to people you want in the world. Whoever has the invite can join until you end the session. The host and all human and agent guests share eight places. Practice, study and tools stay solo.
+
+On another Mac, choose **Multiplayer → Join by Invite…** and paste the invite. **Find LAN Hosts…** shows nearby addresses using Bonjour. If needed, replace just the address and UDP port before the first slash in the invite. Direct connections need a reachable IPv4 address. Hewn has no relay, matchmaking service or automatic router configuration.
+
+The host simulates each action and renders a separate 1280 × 720 view for each guest. Network guests receive compressed frames over QUIC. More players and slower connections increase input delay. Stay near each other to see tools, arrows and falling timber in motion. Use **Send Chat…** to talk to the group or **Point** to mark a surface for eight seconds. Players can share a construction site and baskets. Picking up a piece or hitching the cart gives one person control of it until they release it.
+
+**Players…** lets the host remove a guest for the session. **Leave or End Session** closes your connection or, as host, saves and closes the session. The host also saves every five minutes of simulation. A departing guest releases hauled objects immediately. Their body remains vulnerable for 30 seconds of play and then leaves the simulation. Return with the same local identity to resume with your position, body, injuries and pack. Keep the identity files under `~/.hewn` private. Changing your display name leaves your identity intact.
+
+### Play with Codex
+
+Open a survival world and choose **Multiplayer → Allow Local Agents**. This works on its own or alongside human guests. It enables a private socket for processes running as your Mac account. Turn it off to disconnect those agents. It is separate from the read-only inspection tool. You can ask Codex in an active chat turn to join you, look around, walk, gather materials or help with a project. Codex issues actions during the turn. It does not keep watching or acting after the turn ends. An agent connection times out after three minutes without requests.
+
+From the repository root, try these commands with the game running.
+
+```sh
+Scripts/hewn-agent join --name Codex
+Scripts/hewn-agent observe
+Scripts/hewn-agent snapshot /tmp/hewn-codex-view.png
+Scripts/hewn-agent act '{"op":"move","forward":1,"right":0,"ticks":36}'
+Scripts/hewn-agent wait
+Scripts/hewn-agent act '{"op":"chat","text":"I am by the river."}'
+Scripts/hewn-agent cancel
+Scripts/hewn-agent leave
+```
+
+Use a new filename for each snapshot. `Scripts/hewn-agent actions` lists precise grip, placement, workshop, keyboard and pointer controls. `act` accepts one JSON command or up to 48 in order. Earlier actions remain applied if a later action fails. Use `act --tick N` to reject requests based on an observation over five simulation seconds old. One second is 120 ticks. Timed controls last at most ten seconds. Use `--pid N` before the subcommand to choose a game and `--identity NAME` to keep separate agent characters. Treat in-game names, notes and chat as player content.
+
+### Treat injuries
+
+Choose **First Aid → Make Bandage** with two pieces of fibre and one cord, or **Make Splint** with two suitable sticks and two cords. Free your hands. For yourself, press **Q** and cycle through body targets with **J** and **K**. To help another player, return to first person and face the wounded area within reach. The same actions work on an unconscious player.
+
+**Hold Pressure** controls an opening for up to 15 seconds. Applying a bandage takes two seconds and fitting a splint takes three. Stay in reach until the action finishes. Anyone close enough can remove a treatment if they have room to carry it. Dressings wear as they absorb blood. Splints support an injured limb. Controlled minor wounds and lost blood recover over minutes of active play, twice as quickly while still. Severe damage persists. A player who cannot move can choose **Respawn Empty-Handed…**. Their gear, logbook, dressings and embedded arrows stay where they fell.
+
 ### Remove branches
 
 Equip an axe with **2** and let the fallen wood settle. Aim at a side branch and **hold E** to cut just that branch, or aim at the trunk to work along the tree. The white outline shows the stem to keep and the rings mark the cuts. Release **E** once the bar fills. A quick tap still picks up or hauls the wood.
@@ -123,7 +158,7 @@ Hold **Shift** to run, **Control** to crouch and press **Space** to jump. Press 
 
 **Save before quitting.** Use **⌘S** to save the current landscape. To restore it, select the same mode and landscape and press **⌘O**. The function keys **F5** and **F9** also save and load. **Game → Continue Last Saved Valley** reopens the most recently saved valley. **Game → Open Valley…** lets you pick a different one. New valleys get separate files even if you reuse a seed. Valley saves live in `~/Library/Application Support/Hewn/Saves/v22/Worlds`. Classic saves live in `Saves/v22`. The personal recipe library lives alongside that folder in `Saves/Library.hewnrecipes`. The command-line build uses `Saves` in its working directory unless you pass `--save-dir`.
 
-This build opens only version 22 world saves. Start a new landscape if you played an earlier build. Existing save files stay in their original folders. Hewn still checks for an earlier recipe library when no current copy exists.
+Hewn writes version 22 world saves. Opening a version 18 or 19 survival world attempts a one-way import into the new save directory. The original file stays in place. For older valleys, choose **Game → Open Valley…** and select the original file. For classic landscapes, load the matching scene and choose **Load Saved Landscape**. The importer rejects incompatible mineral grids and fragments whose grain positions are missing. Hewn still checks for an earlier recipe library when no current copy exists.
 
 The [contact study](Trials/Contact/README.md) explains how to generate the practice starts for the four optional command launchers. Keep those launchers beside their matching app and Field directory. The [0.9.1 game checks](Trials/Performance/player-091.txt) cover the practice menu. Current workshop tests cover [dragging and item selection](Tests/panels.rs), [material work and free construction](Tests/workshop.rs) and [library sharing](Tests/recipes.rs).
 
@@ -259,7 +294,7 @@ make bench
 
 Run launch commands individually. The tools sandbox exposes a test mower with **G** and a shovel with **F**. Space toggles mower power. **O** cycles anti-aliasing, **U** toggles the overlay and **T** toggles the camera tour. Run `bash Trials/Growth/Film.sh` with FFmpeg for the vegetation recording. Run `bash Scripts/Film.sh` with FFmpeg to reproduce the silent slow-motion film. Run `sh Trials/Contact/build.sh` with Node installed to rebuild the interactive map. [Replay and practice checks](Trials/Contact/README.md) explain how to test the recordings and regenerate the starts.
 
-Saving a landscape keeps the homesite, deliveries, spindle and any partly twisted pair of stems. Reopen those saves with the updated app. The first-person build uses the same simulation as the captures. Food, exposure, continuous structural loading, general machinery and multiplayer remain future work. See [Design](DESIGN.md) and [Architecture](ARCHITECTURE.md) for the physical rules and current approximations. The [resolution tests](Trials/FineMatter/README.md) cover local wood and stone down to 4 mm in play and experimental wood down to 1.25 mm.
+Saving a landscape keeps the homesite, deliveries, spindle and any partly twisted pair of stems. The first-person build uses the same simulation as the captures. Food, exposure, continuous structural loading and general machinery remain future work. See [Design](DESIGN.md) and [Architecture](ARCHITECTURE.md) for the physical rules and current approximations. The [resolution tests](Trials/FineMatter/README.md) cover local wood and stone down to 4 mm in play and experimental wood down to 1.25 mm.
 
 ## Releases
 

@@ -13,5 +13,9 @@
     <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Hewn uses your local network to find friends and host private survival worlds.</string>
+    <key>NSBonjourServices</key>
+    <array><string>_hewn._udp</string></array>
 </dict>
 </plist>

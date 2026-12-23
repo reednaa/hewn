@@ -19,6 +19,12 @@ Coordinates are metres, angles are radians and durations are 120 Hz ticks (1 to 
   {"op":"aim","at":[0,0,0]}
   {"op":"gather","id":"visible resource id"}
   {"op":"equip","id":"pack id"}    Use null to free hands.
+  {"op":"grip","id":"pack id","hand":[0,0,0],"motion":"swing"}    Or thrust, scrape, scoop, draw.
+  {"op":"select","id":"item id","stored":false}
+  {"op":"transfer","id":"item id","deposit":true}
+  {"op":"drop","id":"pack id"}
+  {"op":"build","tilt":[0,0,0],"reach":1.2,"hinged":false}
+  {"op":"modifiers","run":false,"crouch":false,"precision":true}
   {"op":"place","id":"pack id"}    throw uses the same fields.
   {"op":"use","ticks":60}
   {"op":"key","code":14,"down":true,"shift":false}

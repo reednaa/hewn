@@ -303,7 +303,16 @@ impl Session {
         if destination==0 {next.party.start=Some(player);}
         let mut time = 0.;
         if let Some(data) = data {
-            archive::resume(&mut next, &mut player, &mut time, data)?;
+            if destination==0 && !options.tools && !options.study{
+                archive::import_survival(&mut next,&mut player,&mut time,data)?;
+            }else{archive::resume(&mut next, &mut player, &mut time, data)?;}
+            // An autosave can contain an active hauler. Once the host
+            // reopens the file, every guest starts disconnected.
+            for i in 0..next.party.players.len(){
+                if next.party.players[i].inv.hauled().is_some() || next.party.hitch==next.party.players[i].id{
+                    next.disconnect(i,false);
+                }
+            }
             let trial = PLAY_MODES[destination].powered_trial;
             if !options.tools && ((next.meadow.mower.equipped && !trial) || (next.tool.equipped
                 && (!next.tool.primitive || !next.survival.inv.has(next.actions.held, 1)))) { fail!("Open this save in the tools sandbox"); }
@@ -382,7 +391,8 @@ impl Session {
         let snapshot = archive::capture(&mut self.world, self.player, self.time)?;
         let previous = if from == 3 { &snapshot } else { &self.slots.groups[0].scenes[3] };
         if !previous.is_empty() && !old.1.as_os_str().is_empty() && path.as_ref() != Some(&old.1) { archive::store(&old.1, previous)?; }
-        self.valley_file = path.unwrap_or_else(|| self.new_file(seed));
+        let import=bytes.as_ref().is_some_and(|b|b.get(20..24)!=Some(&archive::VERSION.to_le_bytes()));
+        self.valley_file = path.filter(|_|!import).unwrap_or_else(|| self.new_file(seed));
         self.options.world_seed = seed;
         if let Err(e) = self.load(3, bytes.as_ref(), 0, 0) {
             (self.options.world_seed, self.valley_file) = old;
@@ -410,7 +420,14 @@ impl Session {
         self.report(result, "Landscape restored");
     }
     fn reload(&mut self) -> Res {
-        let data = archive::load(&self.file())?;
+        let mut path=self.file();
+        if !path.exists() && self.world.terrain.is_none() && self.ui.survival && self.slots.mode==0{
+            for directory in ["v19","v18","v17"]{
+                let old=self.options.save_root.join(directory).join(path.file_name().unwrap());
+                if old.is_file(){path=old;break}
+            }
+        }
+        let data = archive::load(&path)?;
         self.load(self.options.scene, Some(&data), 0, self.slots.mode)
     }
     /// The current drawable is authoritative, including during a live

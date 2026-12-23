@@ -271,6 +271,11 @@ impl Archery {
         body.advance(dt, own.drawing);
         own.draw = min(own.draw, body.draw());
         body.reach = saturate(body.reach + dt * if own.drawing { 7. } else { -6. });
+        if !body.practice && body.physics.falling && body.motor()>0.2 && body.pace()>0.1 && body.care.stable>=5. {
+            body.physics=Default::default();
+            body.place(eye,V3::ZERO,V3::ZERO,0.);
+            body.previous=body.pose;
+        }
         let limp = body.motor() == 0. || body.physics.falling;
         if limp {
             body.previous = body.pose;
