@@ -252,6 +252,7 @@ impl Actions {
             own.flash("Dragging wood   X to release");
         } else { own.flash_for(format!("+ {} {}", s.inv.count(key) - old, specimen_name(&selected)), 1.5); }
         own.sound(Cue::Pickup);
+        crate::hollow::open_hollows(w);
         true
     }
     pub fn cast(w: &mut World, e: Eye, chosen: Option<&ArtifactRef>) -> bool {

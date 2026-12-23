@@ -547,6 +547,7 @@ impl World {
     }
     fn advance_frame(&mut self, eye: Eye, dt: f64, defer:bool, publish:bool) {
         let _simulation = crate::profile::Phase::Simulation.begin();
+        crate::hollow::open_hollows(self);
         if self.body.active { self.body.suit(self.build_of(self.party.active)); }
         for i in 0..self.party.players.len() { let build = self.build_of(self.party.players[i].id); self.party.players[i].body.suit(build); }
         self.guest_steps(dt,publish);
@@ -597,6 +598,7 @@ impl World {
             if !defer { Blossoms::living(&mut self.moving, &self.meadow, &self.bed, &self.support_mask); }
         }
         self.litter.update(&mut self.moving, &self.meadow);
+        crate::hollow::open_hollows(self);
     }
     pub fn ground(&self, x: f32, z: f32) -> f32 {
         let p = v2(x, z);

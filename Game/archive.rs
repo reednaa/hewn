@@ -1153,6 +1153,7 @@ impl<'a> Archive<'a> {
 /// FNV-1a.
 pub fn checksum(bytes: &[u8]) -> u32 { bytes.iter().fold(2166136261, |v, &b| (v ^ b as u32).wrapping_mul(16777619)) }
 pub fn capture(w: &mut World, mut eye: Eye, mut time: f32) -> Res<Bytes> {
+    crate::hollow::open_hollows(w);
     let mut store = Archive::writer();
     store.scene(w, &mut eye, &mut time)?;
     let mut sum = checksum(&store.out);

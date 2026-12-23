@@ -13,6 +13,8 @@ pub struct Survival {
     /// Unaltered specimens already have a lossless description in the world
     /// seed. A replacement with the same ID (e.g. a chip taken) must be saved.
     original: Vec<Vec<Weak<Artifact>>>,
+    /// Stones taken out of the soil since `open_hollows` last ran.
+    pub(crate) sockets: Vec<crate::hollow::Socket>,
     pub mesh: Mesh,
     pub revision: i32,
     geometry: ResourceGeometry,
@@ -179,9 +181,18 @@ impl Survival {
             if !self.inv.haul(self.nodes[k].objects[0].clone()) { return false; }
             amount = 1;
         }
+        for part in 0..amount { self.uproot(k, part); }
         self.nodes[k].objects.drain(..amount);
         self.redraw(k);
         true
+    }
+    /// Note the place of a stone which is about to leave the soil.
+    fn uproot(&mut self, k: usize, part: usize) {
+        let node = &self.nodes[k];
+        if !node.sunk() { return; }
+        let a = &node.objects[part];
+        let frame = forage::resting_frame(node, a, self.ground[k]);
+        self.sockets.push(a.shape.v.iter().map(|v| frame.point(v.pos())).collect());
     }
     pub fn contact(&self, id: i32, face: i32) -> SourceContact {
         let Some(node) = self.node(id).filter(|_| (id as usize) < self.geometry.size()) else { return SourceContact::default() };
@@ -209,8 +220,9 @@ impl Survival {
         let Some(object) = &hit.object else { return false };
         if !self.active(hit.id) { return false; }
         let (id, part) = (hit.id as usize, hit.part as usize);
+        if !self.nodes[id].objects.get(part).is_some_and(|a| Arc::ptr_eq(a, object)) { return false; }
+        if remnant.is_none() { self.uproot(id, part); }
         let stock = &mut self.nodes[id].objects;
-        if !stock.get(part).is_some_and(|a| Arc::ptr_eq(a, object)) { return false; }
         match remnant {
             Some(a) if a.id != object.id || a.item != object.item => return false,
             Some(a) => stock[part] = a,

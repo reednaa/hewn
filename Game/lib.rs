@@ -59,6 +59,7 @@ pub mod skin;
 pub mod limbing;
 pub mod hauling;
 pub mod headland;
+pub mod hollow;
 pub mod home;
 pub mod housing;
 pub mod housing_art;
