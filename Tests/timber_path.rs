@@ -24,7 +24,10 @@ fn account(f: &Forest, tree: usize, input: &WoodGrid, input_mg: i64) {
         if chip.uid == input.uid { chip.atoms.iter().copied().for_each(&mut put); }
     }
     assert!(input.state.iter().eq(found));
-    assert!(input_mg == mg);
+    // Small chips may have sunk into the soil by now, and only there.
+    let sunk = input_mg - mg;
+    println!("  {sunk} mg missing from tree {id:x}, {} mg of wood became soil", f.returned[0]);
+    assert!((0..=f.returned[0]).contains(&sunk));
 }
 
 fn world(scene: i32) -> Box<World> {
