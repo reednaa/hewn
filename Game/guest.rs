@@ -554,6 +554,9 @@ impl Play {
     }
     pub(super) fn valid_party(&self, item: &NSMenuItem, tag: i32) -> bool {
         let s = &self.session;
+        if tag >= 20 && s.ui.title.is_some() { return false; }
+        // Wounds need dressing in any game. Guests are for a shared valley.
+        if s.mode == Mode::War { return tag >= 20; }
         if !s.ui.survival || s.slots.mode != 0 || s.options.tools || s.options.study {
             return false;
         }
@@ -574,8 +577,10 @@ impl Play {
     }
     fn hosting(&mut self) {
         self.stop_tour();
-        let w = &mut self.session.world;
         let live = self.lobby.net.is_some() || self.lobby.agents.is_some();
+        // Sharing this world is choosing it.
+        if live && self.session.ui.title.is_some() { self.session.ui.close(); }
+        let w = &mut self.session.world;
         if !w.party.hosting && live {
             self.lobby.last_save = w.party.tick;
         }

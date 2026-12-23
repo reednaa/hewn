@@ -10,6 +10,9 @@ pub struct Drag { pub id: u64, pub model: Item, pub right: bool, pub moving: boo
 #[derive(Clone)]
 pub struct Interface {
     pub hands: crate::field_ui::Hands,
+    pub mode: crate::mode::Mode,
+    /// The first screen, which stands where the field notes would.
+    pub title: Option<crate::title::Title>,
     pub bench: work::Bench,
     pub projects: bool, pub wagon: bool, pub layering: bool,
     pub open: bool, pub notes: bool, pub hidden: bool, pub locked: bool,
@@ -28,7 +31,7 @@ pub struct Interface {
 impl Default for Interface {
     fn default() -> Interface {
         Interface {
-            hands: Default::default(), bench: Default::default(), projects: false, wagon: false, layering: false, open: false, notes: false, hidden: false, locked: false,
+            hands: Default::default(), mode: Default::default(), title: None, bench: Default::default(), projects: false, wagon: false, layering: false, open: false, notes: false, hidden: false, locked: false,
             axe_practice: false, survival: false, home_hints: true, catalog: false, carried: true, models: false, grip: false, orbiting: false,
             using_tool: false, adjusting: false, basket: -1, pack_page: 0, storage_page: 0, selected_model: Item::Count, focus: 0, pinned: 0,
             pointer: v2(-1., -1.), rotation: -0.72, lineage: Vec::new(), page: 0, gesture: Gesture::None, drag: Drag::default(),
@@ -111,14 +114,14 @@ impl Interface {
         self.hands = Default::default();
         if w.housing.active { w.housing.toggle(); }
         w.actions.release(); w.tool.tipping = false; w.meadow.mower.powered = false;
-        self.open = true; self.notes = false; self.projects = false; self.bench.open = false; self.catalog = false; self.cancel();
+        self.open = true; self.notes = false; self.title = None; self.projects = false; self.bench.open = false; self.catalog = false; self.cancel();
         self.reset_inspection(); self.pinned = 0; self.rotation = -0.72; self.pointer = v2(-1., -1.);
         self.basket = storage; self.storage_page = 0; self.sync(w);
     }
     pub fn close(&mut self) {
         self.hands = Default::default();
         self.cancel();
-        self.bench.open = false; self.catalog = false; self.open = false; self.notes = false; self.basket = -1;
+        self.bench.open = false; self.catalog = false; self.open = false; self.notes = false; self.title = None; self.basket = -1;
     }
     pub fn inventory(&mut self, w: &mut World) {
         self.hands = Default::default();

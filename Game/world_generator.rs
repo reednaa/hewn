@@ -56,6 +56,7 @@ pub struct WorldGenerator {
     pub phase: f32, pub bend: f32, pub rain: f32, pub warmth: f32, pub flow: f32, pub shore: f32,
     pub east: V2, pub north: V2,
     pub elevation: Vec<f32>,
+    pub ground: crate::arena::Ground,
 }
 impl std::ops::Deref for WorldGenerator { type Target = WorldSpec; fn deref(&self) -> &WorldSpec { &self.base } }
 impl WorldGenerator {
@@ -75,7 +76,7 @@ impl WorldGenerator {
         let a = r.range(-0.62, 0.62);
         let east = v2(a.cos(), a.sin());
         WorldGenerator { base, region, key_seed: base.stream(37), phase, bend, rain, warmth, flow, shore, east,
-            north: v2(-east.y, east.x), elevation: Vec::new() }
+            north: v2(-east.y, east.x), elevation: Vec::new(), ground: Default::default() }
     }
     #[inline] pub fn field(&self, p: V2, kind: i32) -> f32 {
         noise(p.x, p.y, self.key_seed.wrapping_add((kind as u32).wrapping_mul(7937)))
@@ -128,7 +129,7 @@ impl WorldGenerator {
         }
         // Higher breaks on the outer flanks continue into the distant ridges.
         let outer = smooth(57., 140., q.x.abs());
-        max(-5., h + outer * (5. + 55. * sq(folds)) * if region == Islands { 0.28 } else { 1. })
+        self.ground.shape(p, max(-5., h + outer * (5. + 55. * sq(folds)) * if region == Islands { 0.28 } else { 1. }), fine)
     }
     pub fn generate(&mut self) {
         let mut out = vec![0f32; Self::N * Self::N];

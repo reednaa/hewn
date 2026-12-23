@@ -52,7 +52,7 @@ impl std::ops::Deref for HUD { type Target = Ink; #[inline(always)] fn deref(&se
 impl std::ops::DerefMut for HUD { #[inline(always)] fn deref_mut(&mut self) -> &mut Ink { &mut self.ink } }
 
 impl HUD {
-    fn title(&mut self, ui: &Interface, name: &str, prompt: &str) {
+    pub(crate) fn title(&mut self, ui: &Interface, name: &str, prompt: &str) {
         self.fill(rect(-5000., -5000., 10000., 10000.), 0x06171d, 0.43);
         let r = L::PANEL;
         self.bevel_at(rect(r.x - 4., r.y + 6., r.w + 8., r.h + 3.), 10., NIGHT, 0.53);
@@ -68,6 +68,7 @@ impl HUD {
         self.label_in(close.cx(), 105., "Close", 14., CREAM, Mono, 0.5);
     }
     fn advice(&mut self, w: &World, ui: &Interface) {
+        if ui.mode == crate::mode::Mode::War { return self.war_notes(ui); }
         self.title(ui, "Field notes", if ui.survival { "Carve a stone, bind an axe and build your first bench. J opens your logbook." }
             else { "Gather by hand, make a tool, then choose somewhere to build." });
         let ground = w.terrain.is_some();
@@ -93,17 +94,21 @@ impl HUD {
             if ui.survival { ("N  /  Shift+N", "Build bench or toggle hints.") } else { ("U  /  T", "Hide the interface or tour the view.") },
             if ui.survival { ("Shift+B", "Edit a house, repair or add brush.") } else { ("Esc", "Close panels or release the mouse.") },
         ];
+        self.columns(&left, &right);
+        let guidance = if ui.survival { "Twist two fibres for each cord. Bind one to an axe and save two for the bench.".into() } else { w.survival.guidance(Item::Count) };
+        self.label(143., 609., &guidance, 18., MINT);
+        self.button(ui, (L::CRAFT_BUTTON, "H   Close", true, true));
+    }
+    /// Two columns of keys and what they do.
+    pub(crate) fn columns(&mut self, left: &[(&str, &str)], right: &[(&str, &str)]) {
         for (x, column) in [(143., left), (651., right)] {
-            for (row, (keys, note)) in column.into_iter().enumerate() {
+            for (row, (keys, note)) in column.iter().enumerate() {
                 let y = 204. + row as f32 * 40.;
                 self.label_fit(x, y, keys, 16., GOLD, Mono, 0., 148.);
                 self.label_fit(x + 154., y, note, 16., CREAM, Body, 0., 321.);
             }
         }
         self.line(143., 560., 993., 1., SLATE, 1.);
-        let guidance = if ui.survival { "Twist two fibres for each cord. Bind one to an axe and save two for the bench.".into() } else { w.survival.guidance(Item::Count) };
-        self.label(143., 609., &guidance, 18., MINT);
-        self.button(ui, (L::CRAFT_BUTTON, "H   Close", true, true));
     }
     /// Point to a single material or the player's own spindle. Use the
     /// vertical field of view so the cue follows zoom and aspect changes.
@@ -580,7 +585,8 @@ impl HUD {
         if panel && notice > 0. && top > 8. { self.panel_message.clone_from(&w.actions.message); }
         if w.body.active && !w.body.inspect && !panel { self.vignette(&w.body); }
         if !ui.hidden {
-            if ui.notes { self.advice(w, ui); }
+            if let Some(title) = &ui.title { self.first_screen(ui, title); }
+            else if ui.notes { self.advice(w, ui); }
             else if ui.open { self.ink.panels(w, ui, &self.panel_message); }
             else { self.field(w, eye, ui); }
             if notice > 0. && self.panel_message.is_empty() {

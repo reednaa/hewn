@@ -1,6 +1,10 @@
 //! Hewn. The reusable simulation and Metal layer lives in `Engine`.
 pub use engine::{adaptive, burning, cloud, contact, cover, debris_culling, error, fracture_patch, gas, geometry, grain, label_cache, machine, math, medium, mesh, metal, opening, profile, rotation, scheduler, shell, slicing, stone_contact, tessellation, vertex_runs, visibility, voronoi, wood_grid, work_ranges};
 #[cfg(test)] mod adaptive_checks;
+pub mod arena;
+pub mod entry;
+pub mod mode;
+pub mod title;
 pub mod ordnance;
 pub mod opened;
 pub mod breach;

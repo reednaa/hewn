@@ -69,6 +69,7 @@ impl SpawnResolver {
 /// One candidate of a jittered grid over the valley. `dry` is its height
 /// above the water level.
 struct Site { r: RNG, p: V2, h: f32, dry: f32, key: i32 }
+const GRASS: u32 = 6;
 /// Independent per-site streams make a plant's shape independent of
 /// streaming order and of the number of other plants that succeeded.
 fn site(g: &WorldGenerator, n: i32, stream: u32, key: i32) -> Site {
@@ -80,7 +81,10 @@ fn site(g: &WorldGenerator, n: i32, stream: u32, key: i32) -> Site {
 }
 fn scatter(g: &WorldGenerator, n: i32, kind: u32, mut visit: impl FnMut(Site) -> Res) -> Res {
     let stream = g.stream(kind);
-    for key in 0..n * n { visit(site(g, n, stream, key))?; }
+    for key in 0..n * n {
+        let s = site(g, n, stream, key);
+        if !g.ground.cleared(s.p) { visit(s)?; }
+    }
     Ok(())
 }
 /// Rows can grow independently once rocks have been placed. Merge them in
@@ -89,7 +93,11 @@ fn gather<T: Send>(g: &WorldGenerator, n: i32, kind: u32, visit: impl Fn(Site, &
     let stream = g.stream(kind);
     let mut rows: Vec<_> = (0..n).map(|_| Vec::new()).collect();
     work_each(&mut rows, |i, row| {
-        for j in 0..n { visit(site(g, n, stream, i as i32 * n + j), row); }
+        for j in 0..n {
+            let s = site(g, n, stream, i as i32 * n + j);
+            // Grass comes back by itself.
+            if kind == GRASS || !g.ground.cleared(s.p) { visit(s, row); }
+        }
     });
     let mut out = Vec::with_capacity(rows.iter().map(Vec::len).sum());
     for mut row in rows { out.append(&mut row); }
@@ -249,7 +257,7 @@ pub fn valley(w: &mut World) -> Res {
     w.survival.remember();
     Survival::restore_world(w);
     let surroundings = Surroundings::new(w);
-    let field = gather(g, 415, 6, |Site { mut r, p, h, dry, .. }, row| {
+    let field = gather(g, 415, GRASS, |Site { mut r, p, h, dry, .. }, row| {
         if dry < 0.125 || h > 23. { return; }
         let (patch, green) = (g.field(p * 0.32, 42), g.field(p * 0.052, 7));
         if !r.chance(0.24 + 0.74 * patch) || w.stone_contact.height(&surroundings, p, h) > h + 0.01 { return; }

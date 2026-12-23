@@ -14,6 +14,8 @@ A first-person survival prototype for Apple Silicon. Start empty-handed in a gen
 
 On an Apple Silicon Mac running macOS 14 or later, unzip `Hewn.app.zip` and open `Hewn.app` in Finder. The app includes its shaders and practice starts. The release uses an ad hoc signature and has not been notarized by Apple.
 
+Hewn opens on a first screen with one card for each game. **Survival** gives you a valley of your own. **War** has a firing range so far, with boards at 10, 25, 50, 100 and 200 metres. Your valley waits while you’re at war and comes back exactly as you left it. A battlefield is never saved: it is put up again. **Game → First Screen** returns to the choice, and `--mode survival` or `--mode war` skips it.
+
 In a new [valley](Docs/World.md) you start with empty hands and a logbook. Use **Game → New Valley…** and enter **7** for the [riverbank start](Docs/Images/Valley/River.png). Leave the seed blank to explore somewhere new. Click the landscape to look around and use **WASD** to move. Press **E** to pick up what you’re looking at. You can also click with empty hands. **I**, **Tab** or a right-click with empty hands opens the inventory. **Esc** releases the pointer.
 
 ### Share a survival world

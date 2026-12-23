@@ -4,6 +4,7 @@ pub use crate::recipe_files::*;
 pub use crate::renderer::*;
 use crate::archive;
 use crate::error::{Error, Res, fail};
+use crate::mode::Mode;
 use crate::metal::{MTLCommandBuffer, MTLDevice, QueueRef, finish};
 use crate::workbench::work;
 use objc2::rc::autoreleasepool;
@@ -16,6 +17,9 @@ pub const AA_NAMES: [&str; 7] = ["Off", "FXAA", "4x MSAA", "2x2 SSAA", "Temporal
 
 #[derive(Clone, Debug)]
 pub struct Options {
+    pub mode: Mode, pub explicit_mode: bool,
+    /// Ask which game to play before anything else.
+    pub first_screen: bool,
     pub display: DisplaySettings,
     /// The body to play as, and whether it was named on the command line.
     pub build: crate::skin::Build, pub explicit_build: bool,
@@ -38,6 +42,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
+            mode: Mode::Survival, explicit_mode: false, first_screen: false,
             display: DisplaySettings::default(), build: Default::default(), explicit_build: false, explicit_size: false, explicit_aa: false, explicit_zoom: false, explicit_scale: false,
             width: 1280, height: 720, scene: 0, style: BedStyle::Voronoi as i32, frames: 0, fps: 30, benchmark: 0, live_test: 0, blur: 1, open: None,
             start: 0., end: 1., look: 2, inspect: 0, island: 1, aa: AA_ULTRA,
@@ -69,7 +74,7 @@ impl Options {
                 "--tools" => { o.tools = true; continue; }
                 "--hud" => { o.hud = true; continue; }
                 "--no-cull" => { o.cull = false; continue; }
-                "--size" | "--aa" | "--render-scale" | "--ui-scale" | "--sun" | "--shot" | "--scene" | "--seed" | "--world-mode" | "--world-size"
+                "--mode" | "--size" | "--aa" | "--render-scale" | "--ui-scale" | "--sun" | "--shot" | "--scene" | "--seed" | "--world-mode" | "--world-size"
                     | "--look" | "--inspect" | "--island" | "--style" | "--time" | "--end" | "--frames" | "--fps" | "--blur" | "--open" | "--png" | "--raw" | "--resume"
                     | "--save" | "--save-dir" | "--body" | "--bench" | "--window-test" | "--report" => {}
                 _ => fail!("Unrecognised option {a}"),
@@ -81,6 +86,10 @@ impl Options {
                     let (w, h) = v.split_once('x').ok_or_else(|| Error::new("Invalid --size"))?;
                     (o.width, o.height, o.explicit_size) = (number(a, w)?, number(a, h)?, true);
                     if !(64..=4096).contains(&o.width) || !(64..=4096).contains(&o.height) { fail!("Invalid --size"); }
+                }
+                "--mode" => {
+                    let Some(m) = Mode::named(v) else { fail!("Use --mode survival or war") };
+                    (o.mode, o.explicit_mode) = (m, true);
                 }
                 "--aa" => {
                     let i = ["off", "fxaa", "msaa", "ssaa", "taa", "hybrid", "ultra"].iter().position(|m| *m == v);
@@ -138,6 +147,10 @@ impl Options {
             }
         }
         if o.live_test != 0 && !explicit_fps { o.fps = 60; }
+        if o.mode == Mode::War {
+            if o.study || o.tools || o.looping || !o.resume.is_empty() || !o.save.is_empty() { fail!("A war has no study, tools, tour or saves"); }
+            if !matches!(o.shot.as_str(), "walk" | "spin" | "ground" | "title") { fail!("Use --shot walk, spin, ground or title in a war"); }
+        }
         if !(0..=2).contains(&o.scene) || !(0..=3).contains(&o.look) || !(0..=3).contains(&o.inspect) || !(0..=3).contains(&o.style)
             || !(1..=240).contains(&o.fps) || !(1..=64).contains(&o.blur) || o.frames < 0 || o.benchmark < 0 || o.live_test < 0 { fail!("Invalid scene, style or timing"); }
         // Film captures and explicitly sized window benchmarks retain
@@ -145,6 +158,7 @@ impl Options {
         if !o.explicit_world && o.native_window() && !o.study && !o.tools && o.live_test == 0 && !o.looping && o.resume.is_empty() && o.shot == "walk" {
             o.generated = true;
             o.world_seed = Self::random_seed();
+            o.first_screen = !o.explicit_mode;
         }
         if o.native_window() && !o.explicit_aa { o.aa = AA_MSAA; }
         if !o.native_window() && !o.explicit_zoom { o.display.zoom = 100; }
@@ -159,9 +173,15 @@ impl Options {
 pub struct FrameTime { pub cpu: f64, pub gpu: f64, pub wall: f64 }
 
 /// A landscape that is ready to replace the one in play.
-struct Staged { world: Box<World>, player: Eye, time: f32, scene: i32, seed: u64, start: usize, destination: usize, begin: f64 }
+pub(crate) struct Staged {
+    pub mode: Mode, pub world: Box<World>, pub player: Eye, pub time: f32, pub scene: i32, pub seed: u64, pub start: usize, pub destination: usize, pub begin: f64,
+    /// Set when someone returns in the middle of a step.
+    pub walker: Option<Walker>,
+}
 
 pub struct Session {
+    pub mode: Mode,
+    pub(crate) parked: Option<crate::entry::Parked>,
     pub world: Box<World>,
     pub exhibit: Exhibit,
     pub renderer: crate::pipeline::RenderLane,
@@ -216,15 +236,21 @@ impl Session {
         let resumed = if options.resume.is_empty() { None } else { Some(archive::load(Path::new(&options.resume))?) };
         let (fresh, arm_hit) = (resumed.is_none(), shot == "armhit");
         let staged = match &resumed {
+            None if options.mode == Mode::War => {
+                // The valley that waits meanwhile grows when it is first asked for.
+                slots.groups[0].last_scene = if options.generated || !options.explicit_world { 3 } else { options.scene };
+                Self::stage_war(&options, crate::arena::Ground::Range)?
+            }
             None => Self::stage(&options, &renderer.queue, if options.generated { 3 } else { options.scene }, None, slots.mode, slots.mode)?,
             data => Self::stage(&options, &renderer.queue, options.scene, data.as_ref(), 0, slots.mode)?,
         };
         let mut s = Session {
-            world: Box::default(), exhibit: Exhibit::default(), renderer: renderer.into(), options, ui: Interface::default(), walker: Walker::default(),
+            mode: options.mode, parked: None, world: Box::default(), exhibit: Exhibit::default(), renderer: renderer.into(), options, ui: Interface::default(), walker: Walker::default(),
             player: Eye::default(), time: 0., times: Vec::new(), slots, valley_file: PathBuf::new(),
             library: Arc::new(work::starters()), library_readable: true,
         };
         s.install(staged)?;
+        if s.options.first_screen { s.first_screen(); }
         if shot_is(&s.options, "breach") { if fresh && !s.options.native_window() { s.stage_breach(); } }
         else if s.world.body.practice && fresh { s.stage_body()?; }
         if arm_hit && fresh {
@@ -345,39 +371,55 @@ impl Session {
             if !options.tools && ((next.meadow.mower.equipped && !trial) || (next.tool.equipped
                 && (!next.tool.primitive || !next.survival.inv.has(next.actions.held, 1)))) { fail!("Open this save in the tools sandbox"); }
         }
-        Ok(Staged { world: next, player, time, scene, seed, start, destination, begin })
+        Ok(Staged { mode: Mode::Survival, world: next, player, walker: None, time, scene, seed, start, destination, begin })
+    }
+    /// Hand a world to the graphics device. When it has no room for it, the
+    /// one in play is handed back, so nobody is left between two worlds.
+    pub(crate) fn show(renderer: &mut Renderer, o: &Options, next: &World, now: &World) -> Res {
+        // Guests stand in this world. It can't be taken from under them.
+        if now.party.hosting { fail!("End the shared session first"); }
+        (renderer.look, renderer.inspect, renderer.culling) = (o.look, o.inspect, o.cull);
+        let shown = renderer.upload(next);
+        if shown.is_err() && (now.terrain.is_some() || !now.bed.cells.is_empty()) && let Err(e) = renderer.upload(now) {
+            fail!("No graphics memory is left, and the picture may be wrong. Save, then start again. {e}");
+        }
+        shown
     }
     fn install(&mut self, next: Staged) -> Res {
-        self.options.scene = next.scene;
-        self.options.generated = next.scene == 3;
-        if self.options.generated {
+        Self::show(&mut self.renderer, &self.options, &next.world, &self.world)?;
+        self.adopt(next);
+        Ok(())
+    }
+    /// Take over a world that is already on the device. This can't fail.
+    pub(crate) fn adopt(&mut self, next: Staged) {
+        self.mode = next.mode;
+        // A war leaves no trace in what the peaceful worlds go by.
+        if next.mode == Mode::Survival { (self.options.scene, self.options.generated) = (next.scene, next.scene == 3); }
+        if next.mode == Mode::Survival && self.options.generated {
             self.options.world_seed = next.seed;
             if self.valley_file.as_os_str().is_empty() { self.valley_file = self.new_file(next.seed); }
         }
         (self.world, self.time, self.player) = (next.world, next.time, next.player);
         self.exhibit = Exhibit::default();
-        self.renderer.look = self.options.look;
-        self.renderer.inspect = self.options.inspect;
-        self.renderer.culling = self.options.cull;
-        self.renderer.upload(&self.world)?;
         let o = &self.options;
         self.ui = Interface::default();
         self.ui.bench.book = Some(self.library.clone());
-        self.ui.survival = next.destination == 0 && !o.tools && !o.study;
-        self.world.housing.field_build = self.ui.survival && o.native_window();
-        self.ui.axe_practice = next.scene == 0 && PLAY_MODES[next.destination].workshop();
+        self.ui.mode = next.mode;
+        self.ui.survival = next.mode == Mode::Survival && next.destination == 0 && !o.tools && !o.study;
+        let lived = self.ui.survival || next.mode == Mode::War;
+        self.world.housing.field_build = lived && o.native_window();
+        self.ui.axe_practice = next.mode == Mode::Survival && next.scene == 0 && PLAY_MODES[next.destination].workshop();
         let w = &mut self.world;
-        if self.ui.survival && o.native_window() && o.live_test == 0 && !o.looping && !w.body.active && !w.arm.active {
+        if lived && o.native_window() && o.live_test == 0 && !o.looping && !w.body.active && !w.arm.active {
             w.body.start(self.player, false);
         }
-        self.walker = if w.body.active { Walker { stride: w.body.stride, crouch: w.body.crouch, ..Walker::default() } } else { Walker::default() };
+        self.walker = if let Some(walker) = next.walker { walker } else if w.body.active { Walker { stride: w.body.stride, crouch: w.body.crouch, ..Walker::default() } } else { Walker::default() };
         if next.start != 0 && self.ui.axe_practice { self.ui.show(w, -1); }
         let size = self.renderer.frame.size;
         let output = if size.width != 0 { format!("{}x{}", size.width, size.height) } else { "native window".into() };
         let device = &self.renderer.device;
         eprintln!("{} | scene {} | {output} | {} triangles | world {:.2} s | Metal {:.1} MiB", device.name(), next.scene,
             self.renderer.triangles(), seconds() - next.begin, device.currentAllocatedSize() as f64 / 1048576.);
-        Ok(())
     }
     /// Replace the world. The previous one stays in play when this fails.
     pub fn load(&mut self, scene: i32, data: Option<&archive::Bytes>, start: usize, destination: usize) -> Res {
@@ -394,13 +436,17 @@ impl Session {
         if let Err(e) = self.select(mode, scene) { self.world.actions.flash(e.to_string()); }
     }
     fn select(&mut self, mode: usize, scene: i32) -> Res {
-        let (options, queue) = (&self.options, &self.renderer.queue);
+        if self.waiting() { return if self.waits(mode, scene) { self.make_peace() } else { self.from_war(|s| s.select(mode, scene)) }; }
+        if self.mode == Mode::War { return self.grow(mode, scene); }
+        let (options, renderer) = (&self.options, &mut self.renderer);
         let mut staged = None;
-        self.slots.select(mode, scene, &mut self.world, self.player, self.time, |_, id, data, start| {
-            staged = Some(Self::stage(options, queue, id, Some(data), start, mode)?);
+        self.slots.select(mode, scene, &mut self.world, self.player, self.time, |now, id, data, start| {
+            let next = Self::stage(options, &renderer.queue, id, Some(data), start, mode)?;
+            Self::show(renderer, options, &next.world, now)?;
+            staged = Some(next);
             Ok(())
         })?;
-        if let Some(next) = staged { self.install(next)?; }
+        if let Some(next) = staged { self.adopt(next); }
         if mode != 0 && scene == 0 { self.world.actions.flash_for(PLAY_MODES[mode].hint, 7.); }
         else { self.world.actions.flash(["Sea arch", "Amber river", "Twilight tarn", "Generated valley"][scene as usize]); }
         Ok(())
@@ -409,14 +455,17 @@ impl Session {
     /// the one in play before replacing its slot. Never overwrite the file
     /// being read or overwrite an older game when reusing a seed.
     pub fn valley(&mut self, seed: u64, path: Option<PathBuf>) -> Res {
-        let old = (self.options.world_seed, self.valley_file.clone());
-        let from = if self.world.terrain.is_some() { 3 } else { self.world.scene as usize };
+        if self.waiting() { return self.from_war(|s| s.valley(seed, path)); }
         let bytes = path.as_ref().map(|p| archive::load(p)).transpose()?;
+        let old = (self.options.world_seed, self.valley_file.clone());
+        // Straight from a war there is nothing to keep.
+        let kept = self.mode.kept();
+        let from = if kept { self.scene() as usize } else { 0 };
         let seed = match &bytes {
             Some(data) => archive::world_seed(data).ok_or_else(|| Error::new("Select a generated world save"))?,
             None => seed,
         };
-        let snapshot = archive::capture(&mut self.world, self.player, self.time)?;
+        let snapshot = if kept { archive::capture(&mut self.world, self.player, self.time)? } else { archive::Bytes::new() };
         let previous = if from == 3 { &snapshot } else { &self.slots.groups[0].scenes[3] };
         if !previous.is_empty() && !old.1.as_os_str().is_empty() && path.as_ref() != Some(&old.1) { archive::store(&old.1, previous)?; }
         self.valley_file = path.unwrap_or_else(|| self.new_file(seed));
@@ -425,7 +474,7 @@ impl Session {
             (self.options.world_seed, self.valley_file) = old;
             return Err(e);
         }
-        if from != 3 {
+        if kept && from != 3 {
             let active = &mut self.slots.groups[self.slots.mode];
             active.last_scene = from as i32;
             active.scenes[from] = snapshot;
@@ -439,10 +488,12 @@ impl Session {
     pub fn switch_to(&mut self, scene: i32) { if scene != self.options.scene { self.change_world(self.slots.mode, scene); } }
     fn report(&mut self, result: Res, success: &str) { self.world.actions.flash(result.map_or_else(|e| e.0, |_| success.into())); }
     pub fn save(&mut self) {
+        if !self.mode.kept() { self.world.actions.flash("A battlefield is put back, not saved"); return; }
         let result = archive::capture(&mut self.world, self.player, self.time).and_then(|data| archive::store(&self.file(), &data));
         self.report(result, "Landscape saved");
     }
     pub fn restore(&mut self) {
+        if !self.mode.kept() { self.world.actions.flash("A battlefield is put back, not saved"); return; }
         let result = self.reload();
         self.report(result, "Landscape restored");
     }
@@ -508,7 +559,7 @@ impl Session {
                 step => w.camera(step as f32 * 0.5),
             });
         }
-        if (shot == "walk" && w.terrain.is_none()) || matches!(shot, "workshop" | "daypack" | "projects" | "shape" | "templates" | "logbook" | "handwork") { return Ok(w.camera(t)); }
+        if (shot == "walk" && w.terrain.is_none()) || matches!(shot, "workshop" | "daypack" | "projects" | "shape" | "templates" | "logbook" | "handwork" | "title") { return Ok(w.camera(t)); }
         if w.body.practice || matches!(shot, "player" | "station" | "arrival" | "arm" | "armhit") { return Ok(self.player); }
         if shot == "macro" {
             let z = 3.41;
@@ -649,6 +700,7 @@ impl Session {
     fn stage_panel(&mut self, t: f32) -> Res {
         let shot = self.options.shot.as_str();
         let (ui, w) = (&mut self.ui, &mut *self.world);
+        if shot == "title" && ui.title.is_none() { self.first_screen(); return Ok(()); }
         match shot {
             "station" if !ui.open => {
                 if !crate::joinery::nearby(w,self.player) { fail!("Resume a save near a crafting bench"); }
@@ -737,6 +789,7 @@ impl Session {
                 let eye = if sunlight || looks { self.view_sun(at) }
                     else { self.animate(t, if still { 0. } else { 1. / (self.options.fps * moments) as f32 })? };
                 if i == frames - 1 && !self.options.save.is_empty() {
+                    if !self.mode.kept() { fail!("A battlefield is put back, not saved"); }
                     archive::store(Path::new(&self.options.save), &archive::capture(&mut self.world, eye, self.time)?)?;
                 }
                 self.ui.locked = self.options.shot != "arrival";

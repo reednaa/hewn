@@ -482,3 +482,14 @@ harness = false
 name = "machines"
 path = "Tests/machines.rs"
 harness = false
+
+[[test]]
+name = "arena"
+path = "Tests/arena.rs"
+harness = false
+
+[[test]]
+name = "modes"
+path = "Tests/modes.rs"
+harness = false
+test = false

@@ -4,6 +4,7 @@ use crate::artifact::*;
 use crate::control::Command;
 use crate::breaking::Breaking;
 use crate::limbing::Limbing;
+use crate::mode::{Mode, Start};
 use crate::error::{Error, Res, fail};
 use crate::metal::{Commands, MTLCommandBuffer, MTLTexture, finish};
 use crate::panel_layout::PanelLayout;
@@ -37,10 +38,12 @@ mod key {
 
 /// A dialog that has to run after the game is released, since it
 /// processes other events.
-enum After { Nothing, Manage(u16), Edit(usize), Restart, Panel(PanelAction) }
+enum After { Nothing, Manage(u16), Edit(usize), Restart, Panel(PanelAction), Begin(Start) }
 
 /// The game as the window drives it.
 pub struct Play {
+    /// Grab the pointer as soon as the main thread has the game back.
+    seize: bool,
     remote_view:Viewport,
     guest_renderer:Option<crate::pipeline::RenderLane>,
     pub session: Session,
@@ -78,7 +81,7 @@ impl Play {
     pub fn new(session: Session) -> Play {
         Play {
             guest_renderer:None, remote_view:Viewport::default(), lobby: Default::default(), inspector:None, keys: [false; 256], locked: false, tour: session.options.looping || session.options.live_test != 0, resume_lock: false,
-            last: 0., debt: 0., elapsed: 0., before_tour: session.player, frames: 0, tooltip: String::new(), previous: None, session,
+            last: 0., debt: 0., elapsed: 0., before_tour: session.player, seize: false, frames: 0, tooltip: String::new(), previous: None, session,
         }
     }
     fn live(&self) -> bool { self.session.options.live_test != 0 }
@@ -87,6 +90,7 @@ impl Play {
     fn title(&self) -> String {
         let s = &self.session;
         if s.options.tools { return "Hewn   ·   Tools sandbox   /   G mower   /   F shovel".into(); }
+        if s.mode == Mode::War { return "Hewn   ·   War   /   Firing range   /   Game menu to change game".into(); }
         if s.world.terrain.is_some() {
             return format!("Hewn   ·   Valley {}   /   I inventory   /   B build   /   Game menu for worlds", s.options.world_seed);
         }
@@ -186,8 +190,24 @@ impl Play {
         let zoom = if step == 0 { DisplaySettings::DEFAULT_ZOOM } else { clamp(display.zoom + step, DisplaySettings::MIN_ZOOM, DisplaySettings::MAX_ZOOM) };
         if zoom != display.zoom { self.apply_view(view, DisplaySettings { zoom, ..display }, aa); }
     }
+    /// Take hold of the game that was chosen. The first screen stays until
+    /// another world is there to replace it.
+    fn choose(&mut self, start: Start) -> After {
+        self.resume_lock = false;
+        if start != Start::Peace || self.session.mode == Mode::War { return After::Begin(start); }
+        self.close_panel();
+        self.set_locked(true);
+        After::Nothing
+    }
+    fn first_screen(&mut self) {
+        crate::handcraft::Carving::stop(&mut self.session.world);
+        Breaking::cancel(&mut self.session.world);
+        self.prepare_menu_action();
+        self.session.first_screen();
+    }
     fn press_panel(&mut self, p: V2, twice: bool, alternate: bool, shift: bool) -> After {
         let Session { ui, world, player, .. } = &mut self.session;
+        if let Some(title) = &ui.title { return title.at(p).map_or(After::Nothing, |s| self.choose(s)); }
         if ui.notes {
             if PanelLayout::CLOSE_BUTTON.contains(p) || PanelLayout::CRAFT_BUTTON.contains(p) { self.close_panel(); }
             return After::Nothing;
@@ -279,7 +299,7 @@ impl Play {
     fn scroll(&mut self, p: V2, delta: f32, notch: bool, shift: bool) {
         if self.remote(Command::Scroll{x:p.x,y:p.y,delta,shift}){return}
         let Session { ui, world: w, .. } = &mut self.session;
-        if w.limbing.is_some() { return; }
+        if ui.notes || w.limbing.is_some() { return; }
         if ui.hands.reading { if notch { ui.turn_leaf(w, if delta > 0. { -1 } else { 1 }); } }
         else if ui.open { ui.scroll(w, p, delta); }
         else if w.body.inspect { w.body.zoom = clamp(w.body.zoom - delta * 0.008, 0.30, 1.4); }
@@ -463,6 +483,18 @@ impl Play {
             }
             return After::Nothing;
         }
+        if let Some(title) = &mut self.session.ui.title {
+            match code {
+                key::UP => title.step(-1, 0),
+                key::DOWN | key::TAB => title.step(1, 0),
+                key::LEFT => title.step(0, -1),
+                key::RIGHT => title.step(0, 1),
+                key::RETURN | key::SPACE if !repeat => { let s = title.pick; return self.choose(s); }
+                key::ESCAPE => self.close_panel(),
+                _ => {}
+            }
+            return After::Nothing;
+        }
         if self.session.ui.bench.open {
             if code == key::ESCAPE || code == key::TAB { self.close_panel(); return After::Nothing; }
             if code == key::G { self.keys[code as usize] = true; }
@@ -481,6 +513,8 @@ impl Play {
         if self.session.ui.open || self.session.ui.notes { self.panel_key(code, shift, repeat); return After::Nothing; }
         let s = &mut self.session;
         if s.world.party.hosting && matches!(code,key::N7|key::N8|key::N9|key::F9|key::T) {return After::Nothing;}
+        // A key beside the ones that choose a tool must not end a battle.
+        if s.mode == Mode::War && matches!(code,key::N7|key::N8|key::N9|key::F5|key::F9|key::T) {return After::Nothing;}
         if view.is_none() && matches!(code,key::F5|key::L|key::V|key::O|key::T|key::N7|key::N8|key::N9|key::F9){return After::Nothing;}
         let housing = &mut s.world.housing;
         match code {
@@ -521,7 +555,8 @@ impl Play {
         After::Nothing
     }
     fn world_key(&mut self, view: Option<&IslandView>, code: u16, shift: bool) {
-        let Session { ui, world: w, player, walker, options, slots, .. } = &mut self.session;
+        let powered = self.session.powered();
+        let Session { ui, world: w, player, walker, options, .. } = &mut self.session;
         let (w, eye) = (&mut **w, *player);
         match code {
             key::N1 | key::N2 | key::N3 | key::N4 | key::N5 => { Interface::quick_use(w, if code == key::N5 { 4 } else { (code - key::N1) as i32 }); }
@@ -584,7 +619,7 @@ impl Play {
                 Actions::cast(w, eye, object.as_ref());
             }
             key::M | key::G => {
-                if !options.tools && !PLAY_MODES[slots.mode].powered_trial {
+                if !powered {
                     w.actions.flash("Powered equipment is available in the tools sandbox");
                     return;
                 }
@@ -815,6 +850,8 @@ impl WindowState {
         };
         self.result = response.result;
         self.spare = response.inputs;
+        // The pointer belongs to the main thread, which is this one.
+        if let Some(g) = &mut self.game && std::mem::take(&mut g.seize) { g.set_locked(true); }
     }
     fn acquire(&mut self) -> &mut Box<Play> {
         if self.game.is_none() {
@@ -1115,9 +1152,18 @@ define_class!(
         #[unsafe(method(switchPractice:))]
         fn switch_practice(&self, item: &NSMenuItem) {
             let mode = item.tag() as usize;
-            if mode == self.play().session.slots.mode { return; }
-            self.menu_action(move |g| { let scene = g.session.slots.groups[mode].last_scene; g.session.change_world(mode, scene); Ok(()) });
+            { let play = self.play(); if play.session.mode == Mode::Survival && mode == play.session.slots.mode { return; } }
+            self.menu_action(move |g| {
+                if g.session.mode == Mode::War && mode == g.session.slots.mode { return g.session.make_peace(); }
+                let scene = g.session.slots.groups[mode].last_scene;
+                g.session.change_world(mode, scene);
+                Ok(())
+            });
         }
+        #[unsafe(method(firstScreen:))]
+        fn menu_first_screen(&self, _sender: Option<&AnyObject>) { let mut g = self.play(); g.first_screen(); g.last = seconds(); }
+        #[unsafe(method(beginGame:))]
+        fn menu_begin(&self, item: &NSMenuItem) { let start = Start::ALL[item.tag() as usize]; self.play().prepare_menu_action(); self.begin(start); }
         #[unsafe(method(restartPractice:))]
         fn menu_restart(&self, _sender: Option<&AnyObject>) { self.restart_practice(); }
     }
@@ -1248,6 +1294,9 @@ impl IslandView {
 
         let game = submenu(bar, "Game");
         if !o.study && !o.tools {
+            command(&game, "First Screen", sel!(firstScreen:), "", 0);
+            command(&game, "War: Firing Range", sel!(beginGame:), "", Start::Range as isize);
+            separate(&game);
             command(&game, "New Valley…", sel!(newValley:), "n", 0);
             command(&game, "Continue Last Saved Valley", sel!(continueValley:), "", 0);
             command(&game, "Open Valley…", sel!(openValley:), "", 0);
@@ -1278,7 +1327,9 @@ impl IslandView {
         let check = |on: bool| item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
         if is(sel!(multiplayer:)){return play.valid_party(item,tag);}
         if play.lobby.client.is_some(){return is(sel!(fullScreen:)) || is(sel!(quitGame:))}
-        if s.world.party.hosting && [sel!(newValley:),sel!(continueValley:),sel!(openValley:),sel!(selectLandscape:),sel!(switchPractice:),sel!(restartPractice:),sel!(loadLandscape:)].contains(&action.unwrap_or(sel!(multiplayer:))){return false}
+        if s.world.party.hosting && [sel!(newValley:),sel!(continueValley:),sel!(openValley:),sel!(selectLandscape:),sel!(switchPractice:),sel!(restartPractice:),sel!(loadLandscape:),sel!(firstScreen:),sel!(beginGame:)].contains(&action.unwrap_or(sel!(multiplayer:))){return false}
+        // Nobody is anywhere yet to open a pack.
+        if s.ui.title.is_some() && (is(sel!(openInventory:)) || is(sel!(openWorkshop:)) || is(sel!(saveLandscape:))) { return false; }
         let zoom = s.options.display.zoom;
         if is(sel!(renderScale:)) { check(tag == s.options.display.render_scale); }
         else if is(sel!(setAA:)) { check(tag == s.options.aa); }
@@ -1291,10 +1342,12 @@ impl IslandView {
             let full = self.window().is_some_and(|w| w.styleMask().contains(NSWindowStyleMask::FullScreen));
             item.setTitle(if full { ns_string!("Exit Full Screen") } else { ns_string!("Enter Full Screen") });
         } else if is(sel!(switchPractice:)) {
-            let active = tag as usize == s.slots.mode;
+            let active = s.mode == Mode::Survival && tag as usize == s.slots.mode;
             check(active);
             return !active;
-        } else if is(sel!(restartPractice:)) { return s.slots.mode != 0; }
+        } else if is(sel!(restartPractice:)) { return s.mode == Mode::Survival && s.slots.mode != 0; }
+        else if is(sel!(saveLandscape:)) || is(sel!(loadLandscape:)) { return s.mode.kept(); }
+        else if is(sel!(beginGame:)) && Start::ALL[tag as usize] == Start::Range { item.setTitle(if s.mode == Mode::War { ns_string!("Put the Range Back") } else { ns_string!("War: Firing Range") }); }
         true
     }
     /// Run what an event asked for, now that the game is released.
@@ -1313,6 +1366,7 @@ impl IslandView {
             }),
             After::Edit(mode) => self.edit_design(mode),
             After::Restart => self.restart_practice(),
+            After::Begin(start) => self.begin(start),
             After::Panel(action) => match action {
                 PanelAction::None => {}
                 PanelAction::Rename => self.rename(),
@@ -1343,6 +1397,7 @@ impl IslandView {
         self.play().prepare_menu_action();
         self.ivars().borrow_mut().manage(run);
     }
+    fn begin(&self, start: Start) { self.ivars().borrow_mut().manage(move |g| { g.session.begin(start)?; g.seize = true; Ok(()) }); }
     fn new_valley(&self) {
         self.play().prepare_menu_action();
         let input = text_field(self.mtm(), ns_rect(0., 0., 270., 24.), "");
@@ -1364,7 +1419,7 @@ impl IslandView {
         self.menu_action(move |g| path.map_or(Ok(()), |p| g.session.valley(0, Some(p))));
     }
     fn restart_practice(&self) {
-        let mode = { let mut g = self.play(); if g.session.slots.mode == 0 { return; } g.prepare_menu_action(); g.session.slots.mode };
+        let mode = { let mut g = self.play(); if g.session.mode == Mode::War || g.session.slots.mode == 0 { return; } g.prepare_menu_action(); g.session.slots.mode };
         let restart = ask(self.mtm(), "Restart this practice?", "Unsaved changes in this practice will be lost. Survival and saved landscapes stay intact.",
             &["Restart", "Cancel"], None, None) == 0;
         self.menu_action(move |g| {

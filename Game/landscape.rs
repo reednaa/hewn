@@ -6,8 +6,11 @@ use std::sync::Arc;
 pub struct Landscape { pub scene: i32, pub island: i32, pub study: bool, pub revision: i32, pub terrain: Option<Arc<WorldGenerator>> }
 impl Default for Landscape { fn default() -> Self { Landscape { scene: 0, island: 1, study: false, revision: WorldSpec::REVISION, terrain: None } } }
 impl Landscape {
-    pub fn generate(&mut self, seed: u64) {
+    pub fn generate(&mut self, seed: u64) { self.generate_on(seed, Default::default()); }
+    pub fn generate_on(&mut self, seed: u64, ground: crate::arena::Ground) {
         let mut g = WorldGenerator::revised(seed, self.revision);
+        // A river through a battle would drown one side of it.
+        if ground != Default::default() { (g.region, g.flow, g.ground) = (Region::Heath, 0., ground); }
         g.generate();
         self.terrain = Some(Arc::new(g));
     }
