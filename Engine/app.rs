@@ -15,6 +15,10 @@ use objc2_foundation::*;
 use objc2_metal_kit::{MTKView, MTKViewDelegate};
 use objc2_quartz_core::CAMetalDrawable;
 use std::cell::RefCell;
+use std::sync::mpsc::{Receiver,SyncSender,sync_channel,TryRecvError};
+use crate::pipeline::Drawable;
+use crate::profile::Phase;
+use std::time::Instant;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -28,7 +32,7 @@ mod key {
 
 /// A dialog that has to run after the game is released, since it
 /// processes other events.
-enum After { Nothing, Edit(usize), Restart, Panel(PanelAction) }
+enum After { Nothing, Manage(u16), Edit(usize), Restart, Panel(PanelAction) }
 
 /// The game as the window drives it.
 pub struct Play {
@@ -43,7 +47,8 @@ pub struct Play {
     frames: i32,
     tooltip: String,
     /// The last measured frame and its CPU milliseconds.
-    previous: Option<(Commands, f64)>,
+    previous: Option<(Submitted, f64)>,
+    debt: f64,
 }
 
 /// Pointer grab and visibility follow this state exactly once per change.
@@ -56,7 +61,7 @@ impl Play {
     pub fn new(session: Session) -> Play {
         Play {
             keys: [false; 256], locked: false, tour: session.options.looping || session.options.live_test != 0, resume_lock: false,
-            last: 0., elapsed: 0., before_tour: session.player, frames: 0, tooltip: String::new(), previous: None, session,
+            last: 0., debt: 0., elapsed: 0., before_tour: session.player, frames: 0, tooltip: String::new(), previous: None, session,
         }
     }
     fn live(&self) -> bool { self.session.options.live_test != 0 }
@@ -464,13 +469,9 @@ impl Play {
             key::N7 | key::N8 | key::N9 | key::F9 => {
                 self.session.world.actions.release();
                 self.release_keys();
-                match code { key::F9 => self.session.restore(), key::N7 => self.session.switch_to(0), key::N8 => self.session.switch_to(1), _ => self.session.switch_to(2) }
-                view.set_title(&self.title());
-                self.session.ui.locked = self.locked;
-                self.last = seconds();
-                return After::Nothing;
+                return After::Manage(code);
             }
-            key::F5 => { self.session.save(); return After::Nothing; }
+            key::F5 => return After::Manage(code),
             _ => {}
         }
         if let Some(after) = self.trial_key(code, shift) { return after; }
@@ -558,18 +559,30 @@ impl Play {
             _ => {}
         }
     }
-    /// Advance the game by the time since the last frame.
-    fn advance(&mut self) -> Res<f64> {
-        let begin = seconds();
-        let interval = if self.last != 0. { begin - self.last } else { 0. };
-        self.last = begin;
-        let step = min(0.05, interval);
+    /// Wall time is credited once. Limit catch-up per presentation while
+    /// retaining every outstanding tick, including after a slow collision.
+    fn advance(&mut self, now: f64, flags: NSEventModifierFlags) -> Res<f64> {
+        let interval = if self.last == 0. { 0. } else { (now-self.last).max(0.) };
+        self.last = now;
+        if self.live() {
+            self.tick(1. / self.session.options.fps as f64, flags,true)?;
+        } else {
+            self.debt += interval;
+            let count = ((self.debt * 120. + 1e-8) as usize).min(6);
+            if count == 0 && self.frames == 0 { self.tick(0.,flags,true)?; }
+            for i in 0..count {
+                self.tick(1. / 120.,flags,i+1==count)?;
+                self.debt -= 1. / 120.;
+            }
+        }
+        Ok(interval)
+    }
+    fn tick(&mut self, step: f64, flags: NSEventModifierFlags,publish:bool) -> Res {
         let dt = step as f32;
         self.elapsed += step;
         let down = |k: u16| self.keys[k as usize] as i32 as f32;
         let turn = v2(down(key::RIGHT) - down(key::LEFT), down(key::UP) - down(key::DOWN));
         let axes = v2(down(key::D) - down(key::A), down(key::W) - down(key::S));
-        let flags = NSEvent::modifierFlags_class();
         let game = &mut self.session;
         game.world.housing.assist = !flags.contains(NSEventModifierFlags::Option);
         if self.tour {
@@ -579,65 +592,196 @@ impl Play {
                 game.player = game.animate(t, 1. / game.options.fps as f32)?;
             } else {
                 game.player = game.world.camera(0.5 - 0.5 * (self.elapsed * 0.32).cos() as f32);
-                game.world.step(game.player, step);
+                game.world.display_tick(game.player, step,publish);
             }
         } else if game.world.carving.active() {
             game.time += dt;
-            game.world.step(game.player, step);
+            game.world.display_tick(game.player, step,publish);
         } else if !game.ui.open && !game.ui.notes {
             game.time += dt;
             let eye = &mut game.player;
             eye.yaw += 1.7 * dt * turn.x;
             eye.pitch = clamp(eye.pitch + 1.5 * dt * turn.y, -1.54, 1.54);
             game.walker.advance(&mut game.world, eye, axes, flags.contains(NSEventModifierFlags::Shift), flags.contains(NSEventModifierFlags::Control), dt);
-            game.world.step(*eye, step);
+            game.world.display_tick(*eye, step,publish);
         } else {
             game.world.actions.notice = max(0., game.world.actions.notice - dt);
-            game.world.step(game.player, 0.);
+            game.world.display_tick(game.player, 0.,publish);
         }
-        Ok(interval)
+        Ok(())
     }
-    /// One frame. True once a window test has all its samples.
-    fn draw(&mut self, view: &IslandView) -> Res<bool> {
+    fn simulate(&mut self, drawable: Drawable, now: f64, flags: NSEventModifierFlags, stamp: Stamp) -> Res<bool> {
         let begin = seconds();
-        let interval = self.advance()?;
-        let Some(drawable) = view.currentDrawable() else { return Ok(false) };
-        let texture = drawable.texture();
-        let (width, height) = (texture.width() as i32, texture.height() as i32);
-        let size = self.session.renderer.frame.size;
-        if size.width != width || size.height != height {
-            if !self.session.display(width, height) { return Ok(false); }
-            self.refresh_pointer(view);
-        }
+        let interval = self.advance(now,flags)?;
+        let texture = drawable.0.texture();
+        let (width,height) = (texture.width() as i32, texture.height() as i32);
+        self.session.renderer.drain()?;
+        if !self.session.display(width,height) { return Ok(false); }
         let live = self.session.options.live_test;
         let game = &mut self.session;
         game.ui.locked = self.locked || live != 0;
         let overlay = (!self.tour || game.options.hud).then_some(&game.ui);
-        let cmd = game.renderer.render(&game.world, game.world.carving.view(game.player), game.time, &texture, overlay)?;
+        let eye = game.world.carving.view(game.player);
+        let (cmd,mut snapshot) = game.renderer.prepare_frame(&game.world,eye,game.time,&texture,overlay,0)?;
+        snapshot.collected=stamp.frame;
+        snapshot.oldest=stamp.oldest;
         let hint = if overlay.is_none_or(|ui| ui.hidden) { "" } else { game.renderer.hud.full_label.as_str() };
-        if self.tooltip != hint {
-            self.tooltip = hint.into();
-            view.setToolTip((!hint.is_empty()).then(|| NSString::from_str(hint)).as_deref());
-        }
-        cmd.presentDrawable(ProtocolObject::from_ref(&*drawable));
-        cmd.commit();
+        if self.tooltip != hint { self.tooltip = hint.into(); }
+        game.renderer.publish(cmd.clone(),snapshot,texture,Some(drawable))?;
         let cpu = (seconds() - begin) * 1000.;
         self.frames += 1;
         if live == 0 { return Ok(false); }
-        if let Some((previous, cpu)) = self.previous.take() {
+        if let Some((Submitted(previous), cpu)) = self.previous.take() {
             finish(&previous)?;
-            if self.frames > 31 {
+            if self.frames > 1 {
                 let gpu = (previous.GPUEndTime() - previous.GPUStartTime()) * 1000.;
                 self.session.times.push(FrameTime { cpu, gpu, wall: interval * 1000. });
             }
         }
         let done = self.frames > live;
         if done {
+            self.session.renderer.drain()?;
             finish(&cmd)?;
             self.session.stats()?;
+            crate::profile::report();
         }
-        self.previous = Some((cmd, cpu));
+        self.previous = Some((Submitted(cmd), cpu));
         Ok(done)
+    }
+}
+
+// SAFETY: the coordinator only queries or waits on the previous command,
+// after ownership of the renderer has come back from its submitting thread.
+struct Submitted(Commands);
+unsafe impl Send for Submitted {}
+
+enum Input {
+    Motion(V2,V2,Option<bool>),
+    Release(u16),
+    Scroll(V2,f32,bool,bool),
+}
+impl Input {
+    fn apply(self, game: &mut Play) {
+        match self {
+            Self::Motion(p,d,None) => game.mouse_moved(p,d),
+            Self::Motion(p,d,Some(shift)) => game.mouse_dragged(p,d,shift),
+            Self::Release(code) => {
+                if let Some(k) = game.keys.get_mut(code as usize) { *k = false; }
+            }
+            Self::Scroll(p,d,notch,shift) => game.scroll(p,d,notch,shift),
+        }
+    }
+}
+
+struct Stamp { frame:Option<Instant>, oldest:Option<Instant> }
+struct Request {
+    stamp:Stamp,
+    game: Box<Play>, drawable: Drawable, now: f64, flags: NSEventModifierFlags, inputs: Vec<Input>,
+}
+struct Response { game: Box<Play>, result: Res<bool>, inputs: Vec<Input> }
+/// Exactly one owner. Rare synchronous AppKit actions (menus and dialogs)
+/// take the owner at a tick boundary after draining older input in order.
+pub struct WindowState {
+    game: Option<Box<Play>>, send: Option<SyncSender<Request>>, receive: Receiver<Response>,
+    worker: Option<std::thread::JoinHandle<()>>, inputs: Vec<Input>, spare: Vec<Input>,
+    oldest: Option<Instant>, transaction: Option<Receiver<Response>>, refresh_title: bool,
+    tooltip: String, viewport: Viewport, size: (i32,i32), result: Res<bool>,
+}
+impl WindowState {
+    fn new(game: Play) -> Self {
+        let (send,rx) = sync_channel::<Request>(1);
+        let (tx,receive) = sync_channel(1);
+        let worker = std::thread::Builder::new().name("hewn-simulation".into()).stack_size(16<<20).spawn(move || {
+            while let Ok(Request {mut game,drawable,now,flags,mut inputs,stamp}) = rx.recv() {
+                let result = autoreleasepool(|_| {
+                    for event in inputs.drain(..) { event.apply(&mut game); }
+                    game.simulate(drawable,now,flags,stamp)
+                });
+                if tx.send(Response {game,result,inputs}).is_err() { break; }
+            }
+        }).expect("start simulation coordinator");
+        Self { oldest:None,transaction:None,refresh_title:false,game:Some(Box::new(game)),send:Some(send),receive,worker:Some(worker),inputs:Vec::with_capacity(128),
+            spare:Vec::with_capacity(128),tooltip:String::new(),viewport:Viewport::default(),size:(0,0),result:Ok(false) }
+    }
+    fn manage(&mut self, run:impl FnOnce(&mut Play) -> Res + Send + 'static) {
+        self.acquire();
+        let mut game = self.game.take().unwrap();
+        let inputs = std::mem::take(&mut self.spare);
+        let result = self.result.clone();
+        self.transaction = Some(crate::scheduler::transaction(move || autoreleasepool(|_| {
+            let change = game.session.renderer.drain().and_then(|_| run(&mut game));
+            game.flash_error(change);
+            game.session.ui.locked = game.locked;
+            game.last = seconds();
+            Response { game, inputs, result }
+        })));
+    }
+    fn accept(&mut self, response:Response) {
+        self.refresh_title |= self.transaction.take().is_some();
+        self.game = Some(response.game);
+        self.result = response.result;
+        self.spare = response.inputs;
+    }
+    fn acquire(&mut self) -> &mut Box<Play> {
+        if self.game.is_none() {
+            let _wait = Phase::Wait.begin();
+            let response = self.transaction.as_ref().unwrap_or(&self.receive).recv().expect("session worker stopped");
+            self.accept(response);
+        }
+        let game = self.game.as_mut().unwrap();
+        for event in self.inputs.drain(..) { event.apply(game); }
+        game
+    }
+    fn stamp(&mut self) { if crate::profile::enabled() { self.oldest.get_or_insert_with(Instant::now); } }
+    fn input(&mut self, event:Input) {
+        self.stamp();
+        if self.inputs.len() == 128 { self.acquire(); }
+        if let Some(game) = &mut self.game {
+            for prior in self.inputs.drain(..) { prior.apply(game); }
+            event.apply(game);
+        } else { self.inputs.push(event); }
+    }
+    fn draw(&mut self, view:&IslandView, app:&mut crate::profile::Span) -> Res<bool> {
+        if self.game.is_none() {
+            match self.transaction.as_ref().unwrap_or(&self.receive).try_recv() {
+                Ok(response) => self.accept(response),
+                Err(TryRecvError::Empty) => { app.busy(); return Ok(false); }
+                Err(TryRecvError::Disconnected) => fail!("Simulation worker stopped"),
+            }
+        }
+        if self.result.clone()? { return Ok(true); }
+        let game = self.game.as_ref().unwrap();
+        if self.refresh_title {
+            view.set_title(&game.title());
+            self.refresh_title = false;
+        }
+        if self.tooltip != game.tooltip {
+            self.tooltip.clone_from(&game.tooltip);
+            view.setToolTip((!self.tooltip.is_empty()).then(|| NSString::from_str(&self.tooltip)).as_deref());
+        }
+        let Some(drawable) = app.drawable(|| view.currentDrawable()) else { return Ok(false) };
+        let texture = drawable.texture();
+        let size = (texture.width() as i32,texture.height() as i32);
+        if self.size != size {
+            let game = self.acquire();
+            if !game.session.display(size.0,size.1) { return Ok(false); }
+            game.refresh_pointer(view);
+            self.viewport = game.session.renderer.hud.viewport;
+            self.size = size;
+        }
+        std::mem::swap(&mut self.inputs,&mut self.spare);
+        let stamp = Stamp { frame:crate::profile::enabled().then(Instant::now), oldest:self.oldest.take() };
+        let request = Request { stamp, game:self.game.take().unwrap(), drawable:Drawable(drawable),
+            now:seconds(),flags:NSEvent::modifierFlags_class(),inputs:std::mem::take(&mut self.spare) };
+        self.send.as_ref().unwrap().send(request).map_err(|_| Error::new("Simulation worker stopped"))?;
+        Ok(false)
+    }
+}
+impl Drop for WindowState {
+    fn drop(&mut self) {
+        if let Some(tx) = self.transaction.take() { let _ = tx.recv(); }
+        self.send.take();
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
     }
 }
 
@@ -647,7 +791,7 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     #[name = "HewnIslandView"]
     // Boxed because an instance variable may be aligned to 8 bytes at most.
-    #[ivars = RefCell<Box<Play>>]
+    #[ivars = RefCell<WindowState>]
     pub struct IslandView;
 
     unsafe impl NSObjectProtocol for IslandView {}
@@ -660,7 +804,8 @@ define_class!(
             autoreleasepool(|_| {
                 // A dialog opened by the game can also ask for a frame.
                 let Ok(mut play) = self.ivars().try_borrow_mut() else { return };
-                let done = play.draw(self);
+                let mut app = Phase::App.begin();
+                let done = play.draw(self,&mut app);
                 drop(play);
                 match done {
                     Ok(false) => {}
@@ -685,6 +830,7 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn closing(&self, _n: &NSNotification) {
             self.play().set_locked(false);
+            let _ = self.play().session.renderer.drain();
             NSApplication::sharedApplication(self.mtm()).terminate(None);
         }
     }
@@ -720,6 +866,7 @@ define_class!(
         }
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
+            self.ivars().borrow_mut().stamp();
             let after = { let mut g = self.play(); let p = g.point(self, e.locationInWindow()); g.mouse_down(self, p, e.clickCount() == 2, shift(e)) };
             self.follow_up(after, e);
         }
@@ -742,33 +889,28 @@ define_class!(
         }
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, e: &NSEvent) {
-            let mut g = self.play();
-            let p = g.point(self, e.locationInWindow());
-            g.mouse_moved(p, delta(e));
+            self.queue_pointer(e,|p| Input::Motion(p,delta(e),None));
         }
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, e: &NSEvent) {
-            let mut g = self.play();
-            let p = g.point(self, e.locationInWindow());
-            g.mouse_dragged(p, delta(e), shift(e));
+            self.queue_pointer(e,|p| Input::Motion(p,delta(e),Some(shift(e))));
         }
         #[unsafe(method(rightMouseDragged:))]
         fn right_mouse_dragged(&self, e: &NSEvent) { self.mouseDragged(e); }
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, e: &NSEvent) {
-            let mut g = self.play();
-            let p = g.point(self, e.locationInWindow());
             let y = e.scrollingDeltaY();
             let notch = e.phase() == NSEventPhase::Began || (!e.hasPreciseScrollingDeltas() && y != 0.);
-            g.scroll(p, y as f32, notch, shift(e));
+            self.queue_pointer(e,|p| Input::Scroll(p,y as f32,notch,shift(e)));
         }
         #[unsafe(method(keyDown:))]
         fn key_down(&self, e: &NSEvent) {
+            self.ivars().borrow_mut().stamp();
             let after = self.play().key_down(self, e.keyCode(), shift(e), e.isARepeat());
             self.follow_up(after, e);
         }
         #[unsafe(method(keyUp:))]
-        fn key_up(&self, e: &NSEvent) { if let Some(k) = self.play().keys.get_mut(e.keyCode() as usize) { *k = false; } }
+        fn key_up(&self, e: &NSEvent) { self.ivars().borrow_mut().input(Input::Release(e.keyCode())); }
 
         #[unsafe(method(zoomInterface:))]
         fn zoom_interface(&self, item: &NSMenuItem) { self.play().adjust_zoom(self, item.tag() as i32); }
@@ -802,26 +944,26 @@ define_class!(
         #[unsafe(method(shareDesign:))]
         fn menu_share(&self, item: &NSMenuItem) { self.share_design(item.tag()); }
         #[unsafe(method(selectLandscape:))]
-        fn select_landscape(&self, item: &NSMenuItem) { self.menu_action(|g| { g.session.change_world(0, item.tag() as i32); Ok(()) }); }
+        fn select_landscape(&self, item: &NSMenuItem) { let scene = item.tag() as i32; self.menu_action(move |g| { g.session.change_world(0, scene); Ok(()) }); }
         #[unsafe(method(newValley:))]
         fn menu_new_valley(&self, _sender: Option<&AnyObject>) { self.new_valley(); }
         #[unsafe(method(continueValley:))]
         fn continue_valley(&self, _sender: Option<&AnyObject>) {
-            self.menu_action(|g| { let latest = g.session.latest()?; g.session.valley(0, Some(latest)) });
+            self.menu_action(move |g| { let latest = g.session.latest()?; g.session.valley(0, Some(latest)) });
         }
         #[unsafe(method(openValley:))]
         fn menu_open_valley(&self, _sender: Option<&AnyObject>) { self.open_valley(); }
         #[unsafe(method(saveLandscape:))]
-        fn save_landscape(&self, _sender: Option<&AnyObject>) { self.menu_action(|g| { g.session.save(); Ok(()) }); }
+        fn save_landscape(&self, _sender: Option<&AnyObject>) { self.menu_action(move |g| { g.session.save(); Ok(()) }); }
         #[unsafe(method(loadLandscape:))]
-        fn load_landscape(&self, _sender: Option<&AnyObject>) { self.menu_action(|g| { g.session.restore(); Ok(()) }); }
+        fn load_landscape(&self, _sender: Option<&AnyObject>) { self.menu_action(move |g| { g.session.restore(); Ok(()) }); }
         #[unsafe(method(fieldNotes:))]
-        fn field_notes(&self, _sender: Option<&AnyObject>) { self.menu_action(|g| { g.open_panel(self, -1, true); Ok(()) }); }
+        fn field_notes(&self, _sender: Option<&AnyObject>) { let mut g = self.play(); g.prepare_menu_action(); g.open_panel(self,-1,true); g.last = seconds(); }
         #[unsafe(method(switchPractice:))]
         fn switch_practice(&self, item: &NSMenuItem) {
             let mode = item.tag() as usize;
             if mode == self.play().session.slots.mode { return; }
-            self.menu_action(|g| { let scene = g.session.slots.groups[mode].last_scene; g.session.change_world(mode, scene); Ok(()) });
+            self.menu_action(move |g| { let scene = g.session.slots.groups[mode].last_scene; g.session.change_world(mode, scene); Ok(()) });
         }
         #[unsafe(method(restartPractice:))]
         fn menu_restart(&self, _sender: Option<&AnyObject>) { self.restart_practice(); }
@@ -862,7 +1004,7 @@ impl IslandView {
         let (native, w, h) = (session.options.native_window(), session.options.width as f64, session.options.height as f64);
         let width = f64::min(f64::min(1280., screen.width * 0.88), f64::min(900., screen.height * 0.86) * w / h);
         let device = session.renderer.device.clone();
-        let this = Self::alloc(mtm).set_ivars(RefCell::new(Box::new(Play::new(session))));
+        let this = Self::alloc(mtm).set_ivars(RefCell::new(WindowState::new(Play::new(session))));
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: ns_rect(0., 0., width, width * h / w), device: &*device] };
         view.setColorPixelFormat(Renderer::PIXEL);
         view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
@@ -873,7 +1015,18 @@ impl IslandView {
         view
     }
     /// The game. Release it before running a dialog or closing the window.
-    pub fn play(&self) -> std::cell::RefMut<'_, Box<Play>> { self.ivars().borrow_mut() }
+    pub fn play(&self) -> std::cell::RefMut<'_, Box<Play>> { std::cell::RefMut::map(self.ivars().borrow_mut(),WindowState::acquire) }
+    fn queue_pointer(&self, e:&NSEvent, make:impl FnOnce(V2)->Input) {
+        let mut state = self.ivars().borrow_mut();
+        if let Some(g) = &state.game { state.viewport = g.session.renderer.hud.viewport; }
+        let s = self.bounds().size;
+        let p = self.convertPoint_fromView(e.locationInWindow(),None);
+        let y = if self.isFlipped() { p.y } else { s.height-p.y };
+        let point = if s.width<=0. || s.height<=0. { v2(-1.,-1.) } else {
+            state.viewport.from_view(v2(p.x as f32,y as f32),v2(s.width as f32,s.height as f32))
+        };
+        state.input(make(point));
+    }
     pub fn panel_point(&self, e: &NSEvent) -> V2 { self.play().point(self, e.locationInWindow()) }
     fn set_title(&self, title: &str) { if let Some(w) = self.window() { w.setTitle(&NSString::from_str(title)); } }
     fn update_refresh(&self) {
@@ -984,6 +1137,16 @@ impl IslandView {
     fn follow_up(&self, after: After, event: &NSEvent) {
         match after {
             After::Nothing => {}
+            After::Manage(code) => self.ivars().borrow_mut().manage(move |g| {
+                match code {
+                    key::F5 => g.session.save(),
+                    key::F9 => g.session.restore(),
+                    key::N7 => g.session.switch_to(0),
+                    key::N8 => g.session.switch_to(1),
+                    _ => g.session.switch_to(2),
+                }
+                Ok(())
+            }),
             After::Edit(mode) => self.edit_design(mode),
             After::Restart => self.restart_practice(),
             After::Panel(action) => match action {
@@ -1010,14 +1173,11 @@ impl IslandView {
             },
         }
     }
-    /// Run a menu command on a game at rest, then resume the clock.
-    fn menu_action(&self, run: impl FnOnce(&mut Play) -> Res) {
-        let mut g = self.play();
-        g.prepare_menu_action();
-        let result = run(&mut g);
-        g.flash_error(result);
-        self.set_title(&g.title());
-        g.last = seconds();
+    // AppKit owns pointer lock and dialogs. Only plain values cross to
+    // the transaction worker, along with the session at a tick boundary.
+    fn menu_action(&self, run: impl FnOnce(&mut Play) -> Res + Send + 'static) {
+        self.play().prepare_menu_action();
+        self.ivars().borrow_mut().manage(run);
     }
     fn new_valley(&self) {
         self.play().prepare_menu_action();
@@ -1025,9 +1185,9 @@ impl IslandView {
         input.setPlaceholderString(Some(ns_string!("Optional seed (decimal digits)")));
         let start = ask(self.mtm(), "Where will you start?", "Leave the seed blank to explore somewhere new. Your current valley will be saved separately.",
             &["Start with empty hands", "Cancel"], Some(&input), Some(&input)) == 0;
-        self.menu_action(|g| {
+        let seed = input.stringValue().to_string();
+        self.menu_action(move |g| {
             if !start { return Ok(()); }
-            let seed = input.stringValue().to_string();
             g.session.valley(if seed.is_empty() { Options::random_seed() } else { Options::parse_seed(&seed)? }, None)
         });
     }
@@ -1037,13 +1197,13 @@ impl IslandView {
         panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&worlds.to_string_lossy()))));
         panel.setAllowsMultipleSelection(false);
         let path = chosen(&panel);
-        self.menu_action(|g| path.map_or(Ok(()), |p| g.session.valley(0, Some(p))));
+        self.menu_action(move |g| path.map_or(Ok(()), |p| g.session.valley(0, Some(p))));
     }
     fn restart_practice(&self) {
         let mode = { let mut g = self.play(); if g.session.slots.mode == 0 { return; } g.prepare_menu_action(); g.session.slots.mode };
         let restart = ask(self.mtm(), "Restart this practice?", "Unsaved changes in this practice will be lost. Survival and saved landscapes stay intact.",
             &["Restart", "Cancel"], None, None) == 0;
-        self.menu_action(|g| {
+        self.menu_action(move |g| {
             if !restart { return Ok(()); }
             g.session.load(0, None, mode, mode)?;
             g.session.slots.groups[mode] = PlayGroup::default();
@@ -1079,7 +1239,7 @@ impl IslandView {
         panel.setTitle(Some(ns_string!("Import recipe book")));
         let Some(path) = chosen(&panel) else { return Ok(None) };
         let incoming = files::read(&path)?;
-        let current = self.play().session.library.borrow().clone();
+        let current = (*self.play().session.library).clone();
         let known = current.entries.len();
         let next = files::merged(current, &incoming)?;
         let mut rows = String::new();
@@ -1093,7 +1253,7 @@ impl IslandView {
     fn export_designs(&self, tag: isize) -> Res<Option<String>> {
         let (package, library) = {
             let g = self.play();
-            let (book, key) = (g.session.library.borrow(), &g.session.ui.bench.key);
+            let (book, key) = (&*g.session.library, &g.session.ui.bench.key);
             let selected = book.entries.get(key);
             if tag != 3 && selected.is_none() { fail!("Choose a design first"); }
             let keys: BTreeSet<String> = book.entries.iter()
@@ -1165,7 +1325,7 @@ fn save_recipe(s: &mut Session, fields: &[Retained<NSTextField>], revise: bool) 
     if saved.name.is_empty() { fail!("Give the design a name"); }
     (saved.author, saved.description) = (typed(&fields[2], 160), typed(&fields[3], 2048));
     if !b.draft.id.is_empty() { saved.parent = b.draft.key(); }
-    let mut next = s.library.borrow().clone();
+    let mut next = (*s.library).clone();
     if revise { while next.entries.contains_key(&saved.key()) { saved.revision += 1; } }
     else {
         saved.id = NSUUID::UUID().UUIDString().to_string();
@@ -1249,7 +1409,10 @@ fn run() -> Res {
     let mtm = MainThreadMarker::new().ok_or_else(|| Error::new("Start on the main thread"))?;
     let mut options = Options::new(std::env::args().skip(1))?;
     if bundled_game() { use_library_folder(&mut options); }
-    let mut session = Session::new(options)?;
+    let mut session = if options.window() {
+        crate::scheduler::transaction(move || autoreleasepool(|_| Session::new(options)))
+            .recv().map_err(|_| Error::new("World generation stopped"))??
+    } else { Session::new(options)? };
     if session.options.window() { play(mtm, session); Ok(()) } else { session.capture() }
 }
 pub fn main() -> std::process::ExitCode {

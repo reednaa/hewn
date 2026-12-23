@@ -13,11 +13,12 @@ pub struct ContactIndex {
     /// Packed anchor ids are stable while soil moves vertically. Updating
     /// offsets never changes a triangle's XZ bin.
     pub shifts: Vec<f32>,
+    occupied: Vec<usize>,
 }
 impl Default for ContactIndex {
     fn default() -> Self {
         let n = (Self::N * Self::N) as usize;
-        ContactIndex { bins: vec![Vec::new(); n], bounds: vec![Vec::new(); n], shifts: Vec::new() }
+        ContactIndex { bins: vec![Vec::new(); n], bounds: vec![Vec::new(); n], shifts: Vec::new(), occupied: Vec::new() }
     }
 }
 /// `ContactIndex::Triangle`. Corner, two edges and their unscaled normal.
@@ -62,12 +63,17 @@ impl ContactIndex {
     pub fn build(&mut self, m: &Mesh, first: i32, include_anchored_stone: bool) {
         // Vertex runs are appended in increasing order. Replacing only
         // the suffix leaves every untouched triangle in its original bin.
-        for (b, groups) in self.bins.iter_mut().zip(&mut self.bounds) {
+        // A falling branch only changes the suffix. Most of the 248²
+        // cells contain no surfaces, including every distant empty page.
+        self.occupied.retain(|&i| {
+            let (b,groups) = (&mut self.bins[i],&mut self.bounds[i]);
+            if first > 0 && b.last().is_some_and(|&k| k < first) { return true; }
             if first == 0 { b.clear(); }
             else if b.last().is_some_and(|&k| k >= first) { b.truncate(b.partition_point(|&k| k < first)); }
             // A partial final run may acquire different faces.
             groups.truncate(b.len() / Self::RUN);
-        }
+            !b.is_empty()
+        });
         let start = first as usize;
         for (i, t) in m.v.get(start..).unwrap_or(&[]).chunks_exact(3).enumerate() {
             let material = t[0].attrs & 255;
@@ -78,12 +84,20 @@ impl ContactIndex {
             if Self::beyond(lo, hi) { continue; }
             for z in Self::cell(lo.z)..=Self::cell(hi.z) {
                 for x in Self::cell(lo.x)..=Self::cell(hi.x) {
-                    self.bins[(z * Self::N + x) as usize].push((start + i * 3) as i32);
+                    let bin = (z * Self::N + x) as usize;
+                    if self.bins[bin].is_empty() { self.occupied.push(bin); }
+                    else if *self.bins[bin].last().unwrap() < first {
+                        self.bounds[bin].truncate(self.bins[bin].len() / Self::RUN);
+                    }
+                    self.bins[bin].push((start + i * 3) as i32);
                 }
             }
         }
-        for (b, groups) in self.bins.iter().zip(&mut self.bounds) {
+        for &i in &self.occupied {
+            let (b,groups) = (&self.bins[i],&mut self.bounds[i]);
             if b.len() < 2 * Self::RUN { groups.clear(); continue; }
+            if groups.len() * Self::RUN >= b.len() && b.last().is_some_and(|&k| k < first) { continue; }
+            groups.truncate(b.len() / Self::RUN);
             groups.reserve(b.len().div_ceil(Self::RUN) - groups.len());
             for run in b[groups.len() * Self::RUN..].chunks(Self::RUN) {
                 let head = &m.v[run[0] as usize];
@@ -165,11 +179,11 @@ impl ContactIndex {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 #[repr(u8)]
-pub enum Impact { #[default] Flight, Soil, Rock, Tree, House, Source, Basket, Arm, Person }
+pub enum Impact { #[default] Flight, Soil, Rock, Tree, House, Source, Basket, Arm, Person, Fragment }
 impl Impact {
     pub fn from_index(i: u32) -> Option<Impact> {
         use Impact::*;
-        [Flight, Soil, Rock, Tree, House, Source, Basket, Arm, Person].get(i as usize).copied()
+        [Flight, Soil, Rock, Tree, House, Source, Basket, Arm, Person, Fragment].get(i as usize).copied()
     }
 }
 
@@ -178,6 +192,8 @@ impl Impact {
 pub trait ContactWorld {
     /// `ground(x, z)`, the rendered soil surface.
     fn height_at(&self, x: f32, z: f32) -> f32;
+    /// A proven upper bound over the projected sweep, if available.
+    fn soil_ceiling(&self, _centre: V2, _radius: f32) -> Option<f32> { None }
     /// Scenery props with `rock_index`.
     fn rocks(&self) -> (&Mesh, &ContactIndex);
     /// Standing timber with `forest.index`.
@@ -185,6 +201,7 @@ pub trait ContactWorld {
     fn trace_housing(&self, _from: V3, _to: V3, _hit: &mut V3) -> bool { false }
     fn trace_sources(&self, _from: V3, _to: V3, _hit: &mut V3) -> bool { false }
     fn trace_storage(&self, _from: V3, _to: V3, _hit: &mut V3) -> bool { false }
+    fn trace_fragments(&self, _from: V3, _to: V3, _hit: &mut V3) -> bool { false }
 }
 pub fn sweep_contact<W: ContactWorld + ?Sized>(w: &W, from: V3, to: V3, hit: &mut V3) -> Impact {
     let mut kind = Impact::Flight;
@@ -194,6 +211,7 @@ pub fn sweep_contact<W: ContactWorld + ?Sized>(w: &W, from: V3, to: V3, hit: &mu
         if d < limit { limit = d; kind = material; *hit = q; }
     };
     let mut q = V3::ZERO;
+    if w.trace_fragments(from, to, &mut q) { found(q, Impact::Fragment); }
     if w.trace_housing(from, to, &mut q) { found(q, Impact::House); }
     if w.trace_sources(from, to, &mut q) { found(q, Impact::Source); }
     let (m, index) = w.rocks();
@@ -204,6 +222,15 @@ pub fn sweep_contact<W: ContactWorld + ?Sized>(w: &W, from: V3, to: V3, hit: &mu
     // Short swept steps also catch steep cap edges. Refine first contact
     // against the rendered surface after bracketing a sign change.
     let n = max(1, (distance(from.xz(), to.xz()) * 48.).ceil() as i32);
+    // Every point of this segment lies above its lower endpoint. A changed
+    // bed or unknown terrain still takes the full sample and bisection path.
+    if n >= 4 && !crate::scheduler::config().reference {
+        let centre = (from.xz() + to.xz()) * 0.5;
+        let radius = distance(from.xz(), to.xz()) * 0.5 + crate::adaptive::LOCAL_ERROR;
+        if w.soil_ceiling(centre, radius).is_some_and(|high| min(from.y, to.y) > high + crate::adaptive::LOCAL_ERROR) {
+            return kind;
+        }
+    }
     let solid = |p: V3| p.y <= w.height_at(p.x, p.z);
     for i in 1..=n {
         let mut p = blend(from, to, i as f32 / n as f32);

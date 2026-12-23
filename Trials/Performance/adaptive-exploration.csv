@@ -1,0 +1,4 @@
+trial,part,frames,p50,p95,p99,mean,step,prepare,gpu,metal_mib
+scenes-explore-7-0-pool,opening,120,19.866,35.057,55.707,21.788,14.834,1.76,22.249,599.53
+scenes-explore-7-0-pool,sustained,3480,15.541,26.564,32.654,16.209,2.82,0.629,24.784,599.53
+scenes-explore-7-0-pool,all,3600,15.68,26.826,33.462,16.395,3.221,0.667,24.7,599.53

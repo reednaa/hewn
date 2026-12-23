@@ -3,14 +3,14 @@ pub mod work {
     use super::*;
     pub use crate::work_session::work::*;
     use crate::world::shaping::{combined, inverse_point, rigid};
-    use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, rc::Rc, sync::Arc};
+    use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
     #[derive(Clone, Copy, Debug)]
     pub struct Ingredient { pub kind: Item, pub id: u64 }
     #[derive(Clone)]
     pub struct Bench {
         pub open: bool, pub following: bool, pub show_result: bool,
         /// Shared with the recipe files and the session.
-        pub book: Option<Rc<RefCell<Book>>>,
+        pub book: Option<Arc<Book>>,
         pub key: String, pub filter: String, pub status: String, pub guide_title: String,
         pub visible: Vec<String>,
         pub draft: Design,
@@ -180,7 +180,7 @@ pub mod work {
             let filter = self.filter.to_ascii_lowercase();
             // Keep the two-stone introduction and its follow-ups together.
             const FIRST: [&str; 4] = ["field.Stone@1", "field.stake@1", "field.Cord@1", "field.hatchet@1"];
-            self.visible.extend(book.borrow().entries.iter().filter(|(k, d)| *k != "field.Axe@1" && *k != "field.Pick@1"
+            self.visible.extend(book.entries.iter().filter(|(k, d)| *k != "field.Axe@1" && *k != "field.Pick@1"
                 && format!("{} {} {} {}", d.name, d.author, d.collection, d.description).to_ascii_lowercase().contains(&filter)).map(|(k, _)| k.clone()));
             self.visible.sort_by_key(|k| FIRST.iter().position(|f| f == k).unwrap_or(FIRST.len()));
             if !self.visible.contains(&self.key) { self.key = self.visible.first().cloned().unwrap_or_default(); }
@@ -399,7 +399,6 @@ pub mod work {
         pub fn edit(&mut self, w: &mut World, resume: bool) {
             self.show_result = false;
             let Some(book) = self.book.clone() else { return };
-            let book = book.borrow();
             let Some(d) = book.entries.get(&self.key) else { return };
             self.guide_title = d.name.clone();
             self.orbit = V3::ZERO;

@@ -79,6 +79,7 @@ pub struct World {
     pub aim: AimCache,
     pub rock_revision: i32,
     pub moving: Mesh,
+    pub(crate) deferred_heads: Option<usize>,
     pub style: BedStyle,
     pub lights: [V3; 6],
     pub sun: V3,
@@ -88,6 +89,20 @@ impl std::ops::DerefMut for World { #[inline(always)] fn deref_mut(&mut self) ->
 impl Default for World { fn default() -> World { World::new() } }
 impl ContactWorld for World {
     #[inline] fn height_at(&self, x: f32, z: f32) -> f32 { World::ground(self, x, z) }
+    fn soil_ceiling(&self, centre: V2, radius: f32) -> Option<f32> { self.bed.ceiling(centre, radius) }
+    fn trace_fragments(&self, from: V3, to: V3, hit: &mut V3) -> bool {
+        let mut limit = 1.00001;
+        let ray = to - from;
+        // Use exactly the slab ranges exposed to the tool and fracture solver.
+        self.forest.debris.solid_faces(vmin(from,to), vmax(from,to), &mut |m, first, end, _, _| {
+            for t in m.v[first as usize..end as usize].chunks_exact(3) {
+                ContactTriangle::new(t[0].pos(),t[1].pos(),t[2].pos(),0).trace(from,ray,&mut limit);
+            }
+        });
+        if limit > 1. { return false; }
+        *hit = from + ray * limit;
+        true
+    }
     #[inline] fn rocks(&self) -> (&Mesh, &ContactIndex) { (&self.props, &self.rock_index) }
     #[inline] fn trees(&self) -> (&Mesh, &ContactIndex) { (&self.forest.standing, &self.forest.index) }
     fn trace_housing(&self, from: V3, to: V3, hit: &mut V3) -> bool { found(self.housing.trace(from, to), hit) }
@@ -97,6 +112,7 @@ impl ContactWorld for World {
 fn found(point: Option<V3>, hit: &mut V3) -> bool { if let Some(p) = point { *hit = p; } point.is_some() }
 impl StrokeWorld for World {
     fn strike_faces(&self, lo: V3, hi: V3, add: &mut dyn FnMut(&Mesh, i32, i32, Impact, i32)) {
+        self.forest.debris.solid_faces(lo,hi,add);
         self.structure_index().visit(lo, hi, |first, end| add(&self.housing.solids, first, end, Impact::House, -1));
         self.survival.in_reach(lo, hi, |id, first, end| add(&self.survival.mesh, first, end, Impact::Source, id));
         self.storage.in_reach(lo, hi, |id, first, end| add(&self.storage.mesh, first, end, Impact::Basket, id));
@@ -128,7 +144,7 @@ impl World {
             arm: Forearm::default(), body: anatomy::Human::default(), figures: Vec::new(), actions: Actions::default(), notebook: work::Notebook::default(), book_clock: 0., carving: Default::default(),
             structure_revision: 0, built: RefCell::default(), built_stamp: Cell::new(None), frame_hit: WoodImpact::default(), support_mask: Vec::new(),
             anchor_cells: Vec::new(), anchor_stone: Vec::new(), trunks: Vec::new(), support_revision: -1, covered: Vec::new(), aim: AimCache::default(),
-            rock_revision: 0, moving: Mesh::default(), style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),
+            rock_revision: 0, deferred_heads:None, moving: Mesh::default(), style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),
         }
     }
     pub fn water_depth(&self, p: V2) -> f32 { max(0., if self.terrain.is_some() { self.water.height(p) } else { 0. } - self.ground(p.x, p.y)) }
@@ -454,7 +470,21 @@ impl World {
         }
         if change != 0 { self.bed.update_meshes(); }
     }
-    pub fn step(&mut self, eye: Eye, dt: f64) {
+    pub fn step(&mut self, eye: Eye, dt: f64) { self.advance_frame(eye,dt,false,true); }
+    pub fn display_vertex_count(&self)->usize {
+        self.moving.v.len()+self.deferred_heads.map_or(0, |_| self.meadow.flowers.heads.iter().enumerate()
+            .filter(|(i,_)|Blossoms::visible(&self.meadow,&self.support_mask,*i)).map(|(_,h)|h.end-h.first).sum())
+    }
+    /// Only callers publishing a display snapshot may defer vertex expansion.
+    /// Synchronous gameplay and archive tests always receive complete meshes.
+    pub fn step_for_display(&mut self, eye:Eye, dt:f64) { self.display_tick(eye,dt,true); }
+    pub(crate) fn display_tick(&mut self,eye:Eye,dt:f64,publish:bool) {
+        let cfg=crate::scheduler::config();
+        let defer=publish && cfg.geometry && !cfg.reference && self.meadow.flowers.points.len()>=16384;
+        self.advance_frame(eye,dt,defer,publish);
+    }
+    fn advance_frame(&mut self, eye: Eye, dt: f64, defer:bool, publish:bool) {
+        let _simulation = crate::profile::Phase::Simulation.begin();
         crate::logbook::weather(self, eye, dt as f32);
         crate::handcraft::Carving::advance(self, eye, dt as f32);
         let spade = if self.tool.primitive { self.survival.inv.find(self.actions.held) } else { None };
@@ -477,17 +507,26 @@ impl World {
         Meadow::advance(self, eye, dt);
         Housing::update(self, eye);
         self.update_cover();
+        let _geometry = crate::profile::Phase::Geometry.begin();
         Actions::draw(self, eye);
         AimCache::draw(self, eye);
         if dt > 0. { AimCache::prepare(self, eye); }
-        self.forest.draw(&mut self.moving);
-        Home::draw(self);
-        self.housing.falling.draw(&mut self.moving);
+        // Multiple fixed ticks can precede a single presentation. Only
+        // pure vertex expansion can be skipped on those intermediate ticks.
+        if publish {
+            self.forest.draw(&mut self.moving);
+            Home::draw(self);
+            self.housing.falling.draw(&mut self.moving);
+        }
         if !self.study { Wildlife::step(self, eye, dt); }
-        if self.housing.active { self.moving.v.extend_from_slice(&self.housing.preview.v); }
-        tool_mesh(&mut self.moving, &self.tool, spade.as_ref());
-        mower_mesh(&mut self.moving, &self.meadow.mower);
-        Blossoms::living(&mut self.moving, &self.meadow, &self.bed, &self.support_mask);
+        self.deferred_heads=None;
+        if publish {
+            if self.housing.active { self.moving.v.extend_from_slice(&self.housing.preview.v); }
+            tool_mesh(&mut self.moving, &self.tool, spade.as_ref());
+            mower_mesh(&mut self.moving, &self.meadow.mower);
+            self.deferred_heads=defer.then_some(self.moving.v.len());
+            if !defer { Blossoms::living(&mut self.moving, &self.meadow, &self.bed, &self.support_mask); }
+        }
         self.litter.update(&mut self.moving, &self.meadow);
     }
     pub fn ground(&self, x: f32, z: f32) -> f32 {

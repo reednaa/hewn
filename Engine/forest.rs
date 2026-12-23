@@ -11,10 +11,16 @@ use std::mem::take;
 pub mod wood { pub use crate::branch_failure::wood::*; }
 pub mod botany { pub use crate::leaf_shear::botany::*; }
 
+#[derive(Clone)]
+pub(crate) struct Segment { local: TimberAxis, world: TimberAxis, lo: V3, hi: V3, margin: f32 }
+
 /// Whatever holds a forest. The defaults describe bare, rigid ground.
 pub trait ForestWorld: DebrisWorld {
     fn forest(&self) -> &Forest;
     fn forest_mut(&mut self) -> &mut Forest;
+    /// Some when still() exposes every collision surface. Changing this
+    /// version invalidates outstanding solutions. Soil is tracked separately.
+    fn parallel_surfaces(&self) -> Option<i32> { None }
     fn housing_revision(&self) -> i32 { 0 }
     /// Soil which yields to a falling trunk.
     fn soil_mut(&mut self) -> Option<&mut Bed> { None }
@@ -199,13 +205,14 @@ pub struct Forest {
     pub landing: Landing,
     pub feedback: String,
     pub windup: Option<Box<Windup>>,
+    islands: crate::islands::Islands,
 }
 impl Default for Forest {
     fn default() -> Self {
         Forest { trees: vec![], wood: vec![], spans: vec![], standing: Mesh::default(), index: ContactIndex::default(),
             revision: 0, active: 0, bed_revision: 0, root_revision: 0, root_vertices: 0, root_spans: 0, support_revision: -1, house_revision: -1,
             cuts: 0, debris: WoodDebris::default(), chips: RNG::new(187043), last: Default::default(), landing: Default::default(),
-            feedback: String::new(), windup: None }
+            feedback: String::new(), windup: None, islands: Default::default() }
     }
 }
 
@@ -230,7 +237,10 @@ impl Forest {
         self.windup.as_mut().unwrap().advance();
     }
     /// Refresh the contact mesh of everything at rest. `roots` includes the trees.
-    pub fn rebuild(&mut self, roots: bool) {
+    pub fn rebuild(&mut self, roots: bool) { self.rebuild_from(roots,0); }
+    // Only tick_wood can certify a stable prefix. Edits, archive loads and
+    // reordering through the public rebuild API always invalidate every body.
+    fn rebuild_from(&mut self, roots: bool, mut first_body:usize) {
         let roots = roots || self.root_revision == 0 || self.root_spans as usize != self.trees.len();
         let (standing, spans) = (&mut self.standing, &mut self.spans);
         let close = |standing: &Mesh, spans: &mut Vec<ForestSpan>, first: usize, tree: i32, body: i32| {
@@ -239,6 +249,7 @@ impl Forest {
             spans.push(ForestSpan { first: first as i32, end: standing.v.len() as i32, tree, body, foliage });
         };
         if roots {
+            first_body = 0;
             self.windup = None;
             standing.v.clear();
             spans.clear();
@@ -251,17 +262,19 @@ impl Forest {
             self.root_vertices = standing.v.len() as i32;
             self.root_spans = self.trees.len() as i32;
         } else {
-            standing.v.truncate(self.root_vertices as usize);
-            spans.truncate(self.root_spans as usize);
+            let keep = spans.partition_point(|s| s.body < first_body as i32);
+            spans.truncate(keep);
+            standing.v.truncate(spans.last().map_or(0, |s| s.end as usize));
         }
-        self.active = 0;
-        for (i, body) in self.wood.iter().enumerate() {
+        let prefix = if roots { 0 } else { standing.v.len() as i32 };
+        self.active = self.wood[..first_body].iter().filter(|p|p.moving()).count() as i32;
+        for (i, body) in self.wood.iter().enumerate().skip(first_body) {
             if body.moving() { self.active += 1; continue; }
             let first = standing.v.len();
             body.submit(standing);
             close(standing, spans, first, -1, i as i32);
         }
-        self.index.build(&self.standing, if roots { 0 } else { self.root_vertices }, false);
+        self.index.build(&self.standing, prefix, false);
         self.revision += 1;
     }
     /// The owner of a face of `standing`.
@@ -659,7 +672,7 @@ impl Forest {
         l.role != TreeRole::Foliage && l.role != TreeRole::Root && l.r0.max(l.r1) > 0. && distance_squared(l.a, l.b) > 1.0e-11
     }
     /// Union of exactly the deformed segment boxes used by `partners`.
-    fn body_bounds(p: &Downwood) -> shaping::Extents {
+    pub(crate) fn body_bounds(p: &Downwood) -> shaping::Extents {
         let mut bounds = shaping::Extents::default();
         for (i, l) in p.shape.limbs.iter().enumerate().filter(|(_, l)| Self::solid_limb(l)) {
             let f = p.motion.branches.frame(&p.pose, i as i32);
@@ -673,14 +686,26 @@ impl Forest {
     /// The narrow phase follows the actual deformed axes on every substep.
     /// `body` has been taken out of `wood`, which leaves an empty slot.
     fn partners(trees: &[Tree], wood: &mut [Downwood], body: &Downwood, dt: f32, boxes: &[shaping::Extents]) -> Vec<TimberNeighbor> {
-        struct Segment { local: TimberAxis, world: TimberAxis, lo: V3, hi: V3, margin: f32 }
         let mut result = vec![];
+        Self::candidates(trees, wood, usize::MAX, body, dt, boxes, &mut result);
+        result.retain(|n| n.body < 0 || wood[n.body as usize].prime());
+        result
+    }
+    pub(crate) fn candidates(trees: &[Tree], wood: &[Downwood], own: usize, body: &Downwood, dt: f32,
+                             boxes: &[shaping::Extents], result: &mut Vec<TimberNeighbor>) -> shaping::Extents {
+        let mut moving = Vec::new();
+        let bounds = Self::segments(body,dt,&mut moving);
+        Self::overlaps(trees,wood,own,body,boxes,result,bounds,&moving,None);
+        bounds
+    }
+    pub(crate) fn segments(body:&Downwood, dt:f32, moving:&mut Vec<Segment>) -> shaping::Extents {
+        moving.clear();
         let mut bounds = shaping::Extents::default();
         let rod = |l: &TreeLimb, limb: usize| TimberAxis { a: l.a, b: l.b, start: l.r0, end: l.r1, limb: limb as i32 };
         let motion = &body.motion;
         let center = motion.center(&body.pose);
         let (speed, turn) = (length(motion.velocity), length(motion.omega));
-        let moving: Vec<Segment> = body.shape.limbs.iter().enumerate().filter(|(_, l)| Self::solid_limb(l)).map(|(i, l)| {
+        moving.extend(body.shape.limbs.iter().enumerate().filter(|(_, l)| Self::solid_limb(l)).map(|(i, l)| {
             let local = rod(l, i);
             let world = local.world(&motion.branches.frame(&body.pose, i as i32));
             let speed = speed + turn * distance(world.a, center).max(distance(world.b, center));
@@ -689,8 +714,15 @@ impl Forest {
             bounds.add(lo);
             bounds.add(hi);
             Segment { local, world, lo, hi, margin }
-        }).collect();
-        if moving.is_empty() { return result; }
+        }));
+        bounds
+    }
+    pub(crate) fn overlaps(trees:&[Tree], wood:&[Downwood], own:usize, body:&Downwood,
+        boxes:&[shaping::Extents], result:&mut Vec<TimberNeighbor>, bounds:shaping::Extents,
+        moving:&[Segment], mask:Option<&[u32]>) {
+        let _pairs = crate::profile::Phase::Pairs.begin();
+        if moving.is_empty() { return; }
+        let rod = |l: &TreeLimb, limb: usize| TimberAxis { a: l.a, b: l.b, start: l.r0, end: l.r1, limb: limb as i32 };
         let mut meet = |shape: &Mesh, frame: &dyn Fn(i32) -> Frame, trunks: bool, pose: Frame, resting: bool, index: i32| {
             let common = shape.tree_id != 0 && shape.tree_id == body.shape.tree_id;
             for (j, l) in shape.limbs.iter().enumerate() {
@@ -699,7 +731,7 @@ impl Forest {
                 let r = l.r0.max(l.r1);
                 let (lo, hi) = (vmin(axis.a, axis.b) - r, vmax(axis.a, axis.b) + r);
                 if lo.gt(bounds.hi).any() || hi.lt(bounds.lo).any() { continue; }
-                for a in &moving {
+                for a in moving {
                     if lo.gt(a.hi).any() || hi.lt(a.lo).any() { continue; }
                     let uv = TimberNeighbor::closest(&a.world, &axis);
                     if distance_squared(a.world.at(uv.x), axis.at(uv.y)) > sq(a.margin + r) { continue; }
@@ -711,6 +743,7 @@ impl Forest {
             }
         };
         for (i, o) in wood.iter().enumerate() {
+            if i == own || mask.is_some_and(|bits| bits[i/32] & (1<<(i%32)) == 0) { continue; }
             if let Some(b) = boxes.get(i) && (b.lo.gt(bounds.hi).any() || b.hi.lt(bounds.lo).any()) { continue; }
             meet(&o.shape, &|j| o.motion.branches.frame(&o.pose, j), false, o.pose, o.resting, i as i32);
         }
@@ -719,8 +752,6 @@ impl Forest {
             if tree.base.xz().gt(bounds.hi.xz() + range).any() || tree.base.xz().lt(bounds.lo.xz() - range).any() { continue; }
             meet(&tree.shape, &|_| Frame::default(), true, Frame::default(), true, -1);
         }
-        result.retain(|n| n.body < 0 || wood[n.body as usize].prime());
-        result
     }
     /// Is a sleeping body borne by something fixed? `on` receives the other
     /// resting bodies which it touches from above.
@@ -740,6 +771,7 @@ impl Forest {
         (fixed, on)
     }
     pub fn tick<W: ForestWorld + ?Sized>(w: &mut W, dt: f32) {
+        let _timber = crate::profile::Phase::Timber.begin();
         let mut debris = take(&mut w.forest_mut().debris);
         debris.tick(w, dt);
         w.forest_mut().debris = debris;
@@ -753,16 +785,18 @@ impl Forest {
             if t.stir > 0. { t.leaves = leaves; }
         }
         let mut wood = take(&mut w.forest_mut().wood);
-        let changed = !wood.is_empty() && Self::tick_wood(w, &mut wood, dt, breeze);
+        let mut first = wood.len();
+        let changed = !wood.is_empty() && Self::tick_wood(w, &mut wood, dt, breeze, &mut first);
         let f = w.forest_mut();
         f.wood = wood;
-        if changed { f.rebuild(false); }
+        if changed { f.rebuild_from(false, if crate::scheduler::config().reference { 0 } else { first }); }
     }
-    fn tick_wood<W: ForestWorld + ?Sized>(w: &mut W, wood: &mut Vec<Downwood>, dt: f32, breeze: Option<f32>) -> bool {
+    fn tick_wood<W: ForestWorld + ?Sized>(w: &mut W, wood: &mut Vec<Downwood>, dt: f32, breeze: Option<f32>, first: &mut usize) -> bool {
         let mut changed = false;
-        for p in wood.iter_mut().filter(|p| p.stir > 0. && p.resting) {
+        for (i,p) in wood.iter_mut().enumerate().filter(|(_,p)| p.stir > 0. && p.resting) {
             p.stir = max(0., p.stir - dt);
             p.leaves.step(&w.still(), &p.shape, &p.pose, &mut p.motion, dt, p.stir == 0., breeze);
+            *first = (*first).min(i);
             changed |= p.stir == 0.;
         }
         let (bed, house) = (w.bed_revision().unwrap_or(0), w.housing_revision());
@@ -770,22 +804,48 @@ impl Forest {
         let earth_moved = f.bed_revision != bed;
         if earth_moved || f.support_revision != f.revision || f.house_revision != house {
             (f.bed_revision, f.support_revision, f.house_revision) = (bed, f.revision, house);
-            changed |= Self::wake_unsupported(w, wood, earth_moved);
+            if Self::wake_unsupported(w, wood, earth_moved) { changed = true; *first = 0; }
         }
         if w.forest().active == 0 && !changed { return false; }
         // Several falling crowns can shed hundreds of pieces. A peer impulse
         // changes rates, not the current geometry. Only the body just stepped
         // needs its box refreshed before the next body searches for contacts.
-        let mut boxes: Vec<_> = if w.forest().active >= 4 { wood.iter().map(Self::body_bounds).collect() } else { vec![] };
+        let mut islands = take(&mut w.forest_mut().islands);
+        let surfaces = w.parallel_surfaces();
+        let parallel = w.forest().active >= 4 && surfaces.is_some() && !crate::scheduler::config().reference;
+        let indexed = w.forest().active >= 4;
+        if parallel { islands.prepare(w, wood, dt); }
+        else if indexed {
+            islands.bounds.clear();
+            islands.bounds.extend(wood.iter().map(Self::body_bounds));
+        }
         let (mut freed, mut earth) = (vec![], false);
         for i in 0..wood.len() {
             if wood[i].resting { continue; }
             let mut p = take(&mut wood[i]);
-            changed |= Self::step_body(w, wood, &mut p, dt, &mut freed, &mut earth, &boxes);
-            if let Some(b) = boxes.get_mut(i) { *b = Self::body_bounds(&p); }
+            let boxes = if indexed { &islands.bounds[..] } else { &[] };
+            let job = if parallel { Some(&mut islands.jobs[i]) } else { None };
+            let job = job.filter(|j| j.ready && j.valid_peers(wood) && j.unaffected(w, earth) && !p.motion.disturbed && surfaces == w.parallel_surfaces());
+            // Earlier commits may have moved a previously distant limb into
+            // the swept volume. Repeat the narrow phase before accepting it.
+            let job = job.filter(|j| {
+                if !boxes[..i].iter().any(|b| !b.lo.gt(j.swept.hi).any() && !b.hi.lt(j.swept.lo).any()) { return true; }
+                let mut new = Vec::new();
+                Self::candidates(&[], &wood[..i], usize::MAX, &p, dt, &boxes[..i], &mut new);
+                // Prior resting endpoints retained their exact axes. Reject
+                // any newly overlapping body, including one just settled.
+                new.iter().all(|n| j.peers.iter().any(|old|old.body==n.body && old.resting))
+            });
+            if Self::step_body(w, wood, &mut p, dt, &mut freed, &mut earth, boxes, job) {
+                *first = (*first).min(i);
+                changed = true;
+            }
+            if indexed { islands.bounds[i] = Self::body_bounds(&p); }
             wood[i] = p;
         }
-        for p in wood.iter_mut().filter(|p| p.resting && p.motion.disturbed) {
+        w.forest_mut().islands = islands;
+        for (i,p) in wood.iter_mut().enumerate().filter(|(_,p)| p.resting && p.motion.disturbed) {
+            *first = (*first).min(i);
             p.resting = false;
             p.motion.wake();
             p.motion.branches.fit(&p.shape);
@@ -793,7 +853,13 @@ impl Forest {
             changed = true;
         }
         if earth && let Some(bed) = w.soil_mut() { bed.update_meshes(); }
-        changed |= !freed.is_empty();
+        if !crate::scheduler::config().reference && !freed.is_empty() && !changed && freed.iter().all(Downwood::moving) {
+            // Motion and a new fracture change dependencies, but the
+            // resting mesh and its triangle index have not changed.
+            let forest = w.forest_mut();
+            forest.active += freed.len() as i32;
+            forest.revision += 1;
+        } else { changed |= !freed.is_empty(); }
         wood.append(&mut freed);
         changed
     }
@@ -833,14 +899,20 @@ impl Forest {
         woken
     }
     /// Move one body, which is not in `wood`, and carry out what its contacts did.
+    #[allow(clippy::too_many_arguments)]
     fn step_body<W: ForestWorld + ?Sized>(w: &mut W, wood: &mut [Downwood], p: &mut Downwood, dt: f32,
-                                        freed: &mut Vec<Downwood>, earth: &mut bool, boxes: &[shaping::Extents]) -> bool {
+                                        freed: &mut Vec<Downwood>, earth: &mut bool, boxes: &[shaping::Extents], mut job: Option<&mut crate::islands::Prediction>) -> bool {
         if !p.motion.fitted() && !p.wake() { return false; }
         let trees = &w.forest().trees;
-        let neighbors = Self::partners(trees, wood, p, dt, boxes);
+        let neighbors = if job.is_none() { Self::partners(trees, wood, p, dt, boxes) } else { vec![] };
         let tree = trees.get(p.hinge as usize);
         let mut settled = false;
-        if tree.is_some() && !p.bridge.ties.is_empty() {
+        let surfaces = w.parallel_surfaces();
+        if let Some(job) = &mut job {
+            let _accepted = crate::profile::Phase::Accepted.begin();
+            job.commit_motion(p,wood);
+            settled = job.settled;
+        } else if tree.is_some() && !p.bridge.ties.is_empty() {
             let bridge = &mut p.bridge;
             let tether = bridge.tether(dt, p.motion.about(&p.pose, bridge.anchor, bridge.axis));
             p.motion.step(w, &mut p.pose, dt, Some(&tether), None, &neighbors, wood);
@@ -863,15 +935,22 @@ impl Forest {
             landing.displaced += shifted;
             if shifted != 0 { *earth = true; settled = false; }
         }
+        let _fracture = crate::profile::Phase::Fracture.begin();
         let old = freed.len();
-        if w.forest_mut().strike_stone(p, &stone, freed) { settled = false; }
+        let struck = w.forest_mut().strike_stone(p, &stone, freed);
+        if struck { settled = false; }
         let (broke, point) = w.forest_mut().bend(p, freed);
         settled &= !broke;
         if let Some(point) = point { w.branch_break(p, point); }
+        drop(_fracture);
         // A freshly broken branch has already moved this tick. Resolve
         // its leaves once at the impact pose, before its first draw.
         for part in freed[old..].iter_mut() { Self::settle_leaves(w, part, dt, false); }
-        if Self::settle_leaves(w, p, dt, settled) { settled = false; }
+        if let Some(job) = job.filter(|j| j.settled == settled && !struck && !broke && j.unaffected(w, *earth) && surfaces == w.parallel_surfaces() && stone.joules == 0.) {
+            job.commit_crown(p);
+            p.pose.origin.y += p.leaves.joint_lift;
+            if Self::release_leaves(&mut w.forest_mut().debris, p) { settled = false; }
+        } else if Self::settle_leaves(w, p, dt, settled) { settled = false; }
         if rooted {
             let cut = &mut w.forest_mut().trees[p.hinge as usize].cut;
             let delta = p.motion.center(&p.pose) - cut.pivot;
@@ -890,7 +969,39 @@ impl Forest {
     pub fn draw(&self, mesh: &mut Mesh) {
         self.debris.draw(mesh);
         for t in self.trees.iter().filter(|t| t.stir > 0.) { t.leaves.submit(mesh, &t.shape, &Frame::default(), None); }
-        for p in self.wood.iter().filter(|p| p.moving() || p.stir > 0.) { p.submit(mesh); }
+        let drawn = || self.wood.iter().filter(|p| p.moving() || p.stir > 0.);
+        if self.active < 4 || crate::scheduler::config().reference {
+            for p in drawn() { p.submit(mesh); }
+            return;
+        }
+        // Assign destinations before issuing transforms. Flexible sprays and
+        // rigid vertices keep their material order, including equal-depth hits.
+        let mut size = 0usize;
+        let runs: Vec<_> = drawn().map(|p| {
+            let start = size;
+            size = size.checked_add(p.leaves.vertex_count(&p.shape,&p.motion.branches)).unwrap();
+            (p,start,size)
+        }).collect();
+        if size < 16384 {
+            for (p,_,_) in runs { p.submit(mesh); }
+            return;
+        }
+        let first = mesh.v.len();
+        mesh.v.reserve(size);
+        let dst = crate::work_ranges::Shared::new(&mut mesh.v.spare_capacity_mut()[..size]);
+        crate::work_ranges::work_ranges(runs.len(), |i| {
+            thread_local! { static BODY: std::cell::RefCell<Mesh> = Default::default(); }
+            let (p,start,end) = runs[i];
+            BODY.with_borrow_mut(|g| {
+                g.v.clear();
+                p.submit(g);
+                assert_eq!(g.v.len(),end-start);
+                // SAFETY: exclusive prefix sums give each body a disjoint run.
+                for (d,&v) in unsafe {dst.range(start,end)}.iter_mut().zip(&g.v) { d.write(v); }
+            });
+        });
+        // SAFETY: every checked run initialized its entire destination.
+        unsafe { mesh.v.set_len(first + size); }
     }
 }
 impl Peers for [Downwood] {

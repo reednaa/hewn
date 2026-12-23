@@ -289,7 +289,6 @@ impl Ink {
             3 => {
                 line(self, 0, "Saved designs");
                 if let Some(library) = &ui.bench.book {
-                    let library = library.borrow();
                     let entries: Vec<_> = library.entries.values().filter(|d| !d.id.starts_with("field.")).collect();
                     if entries.is_empty() {
                         line(self, 2, "Sketch your first design at the bench.");

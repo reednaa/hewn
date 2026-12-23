@@ -11,6 +11,7 @@ pub struct FrameUpload {
     pub submitted: Option<Commands>,
     pub people: Option<Buffer>,
     pub moving: Option<Buffer>,
+    pub(crate) flowers: Option<Buffer>,
     pub poses: Option<Buffer>,
     pub supports: Option<Buffer>,
     pub anchors: Option<Buffer>,
@@ -26,7 +27,7 @@ pub struct FrameUpload {
 impl Default for FrameUpload {
     fn default() -> FrameUpload {
         FrameUpload {
-            submitted: None, people: None, moving: None, poses: None, supports: None, anchors: None,
+            submitted: None, people: None, moving: None, flowers: None, poses: None, supports: None, anchors: None,
             grass_revision: -1, cuts: -1, bed_revision: -1, support_count: 0, structure_revision: -1,
             patches: [0; PATCHES], fractions: Vec::new(), bent: Vec::new(),
         }
@@ -40,16 +41,27 @@ impl FrameUpload {
         Buffer::shared(device, bytes).ok_or_else(|| Error::new("Frame upload allocation failed"))
     }
     pub fn geometry(&mut self, device: &DeviceRef, mesh: &Mesh) -> Res {
-        let bytes = size_of_val(&mesh.v[..]);
+        self.geometry_gap(device,mesh,mesh.v.len(),0,&[])
+    }
+    pub(crate) fn reserve_vertices(&mut self,device:&DeviceRef,count:usize)->Res {
+        let bytes=count*size_of::<Vertex>();
         if bytes == 0 { return Ok(()); }
         let fits = self.moving.as_ref().is_some_and(|b| {
             let size = b.size();
             size >= bytes && !(size > 4 * 1024 * 1024 && size > 4 * bytes)
         });
         if !fits { self.moving = Some(Self::buffer(device, bytes + bytes / 4)?); }
-        // SAFETY: the slot is idle and the buffer has room for this mesh.
-        let dst = unsafe { self.moving.as_ref().unwrap().slice_mut(mesh.v.len()) };
-        crate::geometry::copy_vertices(dst, &mesh.v);
+        Ok(())
+    }
+    pub(crate) fn geometry_gap(&mut self, device:&DeviceRef,mesh:&Mesh,first:usize,extra:usize,cpu:&[Vertex])->Res {
+        let n=mesh.v.len()+extra;
+        if n==0 { return Ok(()); }
+        self.reserve_vertices(device,n)?;
+        // SAFETY: the slot is idle. Deferred compute starts only after commit.
+        let world=unsafe { self.moving.as_ref().unwrap().slice_mut(n) };
+        crate::geometry::copy_vertices(&mut world[..first],&mesh.v[..first]);
+        if !cpu.is_empty() { world[first..first+extra].copy_from_slice(cpu); }
+        crate::geometry::copy_vertices(&mut world[first+extra..], &mesh.v[first..]);
         Ok(())
     }
 

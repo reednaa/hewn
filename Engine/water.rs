@@ -86,7 +86,7 @@ impl Barriers {
 /// The solver's own copy of the cells, one array per quantity so that a row
 /// advances several cells at once. A rim of closed cells surrounds the grid.
 #[derive(Clone, Default, Debug)]
-struct Flow { bed: Vec<f32>, head: Vec<f32>, qx: Vec<f32>, qz: Vec<f32>, share: Vec<f32>, depth: Vec<f64>, rows: Vec<(usize, usize)> }
+struct Flow { bed: Vec<f32>, head: Vec<f32>, qx: Vec<f32>, qz: Vec<f32>, share: Vec<f32>, depth: Vec<f64>, rows: Vec<(usize, usize)>, spans: Vec<(usize, Range<usize>)> }
 impl Flow {
     const N: usize = WaterSystem::N as usize;
     const W: usize = Self::N + 2;
@@ -96,7 +96,7 @@ impl Flow {
     fn new(cells: &[WaterCell]) -> Flow {
         let size = Self::W * Self::W;
         let mut f = Flow { bed: vec![Self::CLOSED; size], head: Vec::new(), qx: vec![0.; size], qz: vec![0.; size],
-            share: vec![1.; size], depth: vec![0.; size], rows: vec![(Self::W, 0); Self::W] };
+            share: vec![1.; size], depth: vec![0.; size], spans: Vec::with_capacity(Self::W), rows: vec![(Self::W, 0); Self::W] };
         for (i, c) in cells.iter().enumerate() {
             let k = Self::at(i);
             f.bed[k] = c.bed;
@@ -160,20 +160,74 @@ impl Flow {
             q[i] = if dry | still { 0. } else { v.max(-limit).min(limit) };
         }
     }
-    fn step(&mut self, barriers: &Barriers, dt: f32, active: Range<usize>) {
+    // A face has one owner (the west or north cell). A 16-cell halo
+    // encloses the entire propagation cone for the one or two substeps of
+    // a water tick, including all donor-share and incoming face reads.
+    const TILE: usize = 16;
+    const SIDE: usize = Self::N.div_ceil(Self::TILE);
+    fn tiles(&self, cells: &[WaterCell], rows: Range<usize>, spring: i32, steps: i32) -> [u32; Self::SIDE] {
+        const { assert!(Flow::SIDE <= 32); }
+        if crate::scheduler::config().reference || steps > 2 { return [u32::MAX;Self::SIDE]; }
+        let mut active = [0u32; Self::SIDE];
+        if spring >= 0 {
+            let id = spring as usize;
+            active[id / Self::N / Self::TILE] |= 1 << (id % Self::N / Self::TILE);
+        }
+        for z in rows.start.max(1)..rows.end {
+            let row = &mut active[(z-1)/Self::TILE];
+            let r = self.reach(z);
+            let mut x = r.start.max(1);
+            while x < r.end.min(Self::N+1) {
+                let bit = (x-1)/Self::TILE;
+                let end = ((bit+1)*Self::TILE+1).min(r.end).min(Self::N+1);
+                if *row & (1 << bit) == 0 && (x..end).any(|x| {
+                    let c = cells[(z-1)*Self::N+x-1];
+                    let k = z*Self::W+x;
+                    c.qx.to_bits() | c.qz.to_bits() != 0 || c.bed != self.bed[k] ||
+                        c.depth != self.depth[k] || c.depth != max(0.,-c.bed) as f64
+                }) { *row |= 1 << bit; }
+                x = end;
+            }
+        }
+        std::array::from_fn(|i| {
+            let row = active[i.saturating_sub(1)..(i+2).min(Self::SIDE)].iter().fold(0,|a,&b| a|b);
+            row | (row >> 1) | (row << 1)
+        })
+    }
+    fn step(&mut self, barriers: &Barriers, dt: f32, active: Range<usize>, tiles: &[u32;Self::SIDE]) {
         const W: usize = Flow::W;
-        let mut rows = Vec::with_capacity(active.len() + 1);
-        rows.extend(active.clone().map(|z| (z * W, self.reach(z))).filter(|r| !r.1.is_empty()));
-        // Flux at the last active row reads the head one row farther south.
-        let count = rows.len();
-        if active.end <= Self::N { rows.push((active.end * W, self.reach(active.end))); }
+        let mut spans = std::mem::take(&mut self.spans);
+        spans.clear();
+        for z in active.clone() {
+            let r = self.reach(z);
+            if r.is_empty() { continue; }
+            let mut x = r.start;
+            let mask = tiles[z.saturating_sub(1)/Self::TILE];
+            while x < r.end {
+                let bit = (x.saturating_sub(1)/Self::TILE).min(Self::SIDE-1);
+                let end = if bit+1 == Self::SIDE { r.end } else { ((bit+1)*Self::TILE+1).min(r.end) };
+                if mask & (1 << bit) != 0 {
+                    if let Some((base,last)) = spans.last_mut().filter(|(base,last)| *base == z*W && last.end == x) {
+                        debug_assert_eq!(*base,z*W);
+                        last.end = end;
+                    } else { spans.push((z*W,x..end)); }
+                }
+                x = end;
+            }
+        }
+        let rows = &mut spans;
+        // Each span reads its east and south neighbours, including at
+        // boundaries with idle tiles. Refresh those heights before flux
+        // so a still sea never drains into a cached bed elevation.
         let span = |base: usize, r: &Range<usize>| base + r.start..base + r.end.min(W - 1);
         let Flow { bed, head, qx, qz, share, depth, .. } = self;
-        for (base, r) in &rows {
+        let rows = &rows[..];
+        for (base, r) in rows {
             let k = span(*base, r);
-            for ((h, b), d) in head[k.clone()].iter_mut().zip(&bed[k.clone()]).zip(&depth[k]) { *h = b + *d as f32; }
+            for cells in [k.start..k.end + 1, k.start + W..k.end + W] {
+                for ((h, b), d) in head[cells.clone()].iter_mut().zip(&bed[cells.clone()]).zip(&depth[cells]) { *h = b + *d as f32; }
+            }
         }
-        let rows = &rows[..count];
         for (base, r) in rows {
             let k = span(*base, r);
             let (e, s) = (k.start + 1..k.end + 1, k.start + W..k.end + W);
@@ -223,6 +277,7 @@ impl Flow {
             for x in r.clone() { if depth[base + x] > 0. { *row = (row.0.min(x), row.1.max(x + 1)); break; } }
             for x in r.clone().rev() { if depth[base + x] > 0. { *row = (row.0.min(x), row.1.max(x + 1)); break; } }
         }
+        self.spans = spans;
     }
 }
 
@@ -412,8 +467,10 @@ impl WaterSystem {
     /// Advance the water alone by a number of equal steps.
     fn run(&mut self, dt: f32, steps: i32) {
         const N: usize = WaterSystem::N as usize;
+        let _water = crate::profile::Phase::Water.begin();
         let rows = if self.spring < 0 { self.flow.moving_rows(&self.cells, steps as usize) } else { 0..N + 1 };
         if rows.is_empty() { return; }
+        let tiles = self.flow.tiles(&self.cells, rows.clone(), self.spring, steps);
         let area = Self::AREA as f64;
         let WaterSystem { cells, flow, route, boundary, wet, all, surface, .. } = self;
         // Include the incoming discharge on the north face of the first row.
@@ -434,7 +491,7 @@ impl WaterSystem {
                 if change > 0. { self.incoming += change * area; } else { self.outgoing -= change * area; }
                 flow.depth[k] += change;
             }
-            flow.step(all, dt, rows.clone());
+            flow.step(all, dt, rows.clone(), &tiles);
         }
         flow.exchange(rows, |i, k, f| {
             let c = &mut cells[i];
@@ -505,5 +562,44 @@ impl WaterSystem {
             Self::loads(w);
         }
         Self::float_wood(w, dt as f32);
+    }
+}
+
+#[cfg(test)]
+mod tile_tests {
+    use super::*;
+
+    #[test]
+    fn tile_seams_match_full_flux_and_keep_the_sea_still() {
+        const N: usize = Flow::N;
+        let mut cells = vec![WaterCell { bed: -0.75, depth: 0.75, ..Default::default() }; N*N];
+        // Uneven submerged terrain and a bank split across a tile corner.
+        for i in (0..cells.len()).step_by(7) { cells[i].bed = -1.5; cells[i].depth = 1.5; }
+        for i in [16*N+15, 16*N+16, (N-1)*N-1, N*111+431] { cells[i].depth += 0.35; }
+        cells[15*N+16].qx = -0.26;
+        cells[16*N+15].qz = 0.32;
+        let mut full = Flow::new(&cells);
+        for (i,c) in cells.iter().enumerate() {
+            full.cover(i as i32);
+            full.qx[Flow::at(i)] = c.qx;
+            full.qz[Flow::at(i)] = c.qz;
+        }
+        let mut tiled = full.clone();
+        let rows = 0..N+1;
+        let gates = Barriers::default();
+        for _ in 0..4 {
+            let active = tiled.tiles(&cells, rows.clone(), -1, 2);
+            if !crate::scheduler::config().reference { assert_eq!(active[Flow::SIDE/2], 0); }
+            for _ in 0..2 {
+                full.step(&gates, 1./60., rows.clone(), &[u32::MAX; Flow::SIDE]);
+                tiled.step(&gates, 1./60., rows.clone(), &active);
+            }
+            for (i,c) in cells.iter_mut().enumerate() {
+                let k = Flow::at(i);
+                let state = |f: &Flow| (f.depth[k].to_bits(), f.qx[k].to_bits(), f.qz[k].to_bits());
+                assert_eq!(state(&full), state(&tiled), "cell {i}");
+                (c.depth, c.qx, c.qz) = (tiled.depth[k],tiled.qx[k],tiled.qz[k]);
+            }
+        }
     }
 }

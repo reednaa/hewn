@@ -1,4 +1,4 @@
-//! Fork and join on the system's concurrent queue.
+//! Scoped, deterministic work distribution.
 //!
 //! All workers complete before the caller combines their disjoint ranges.
 //! Use small fixed partitions to keep scratch space bounded and merge in
@@ -17,7 +17,15 @@ pub fn work_ranges<F: Fn(usize) + Sync>(jobs: usize, run: F) {
         if jobs == 1 { run(0); }
         return;
     }
+    use crate::scheduler::{self, Backend};
+    match scheduler::config().backend {
+        Backend::Serial => return (0..jobs).for_each(run),
+        Backend::Pool => return scheduler::parallel(jobs, &run),
+        Backend::Dispatch => {}
+    }
+    let _fork = crate::profile::Phase::Fork.begin();
     extern "C" fn call<F: Fn(usize) + Sync>(context: *mut c_void, i: usize) {
+        let _worker = crate::profile::Phase::Worker.begin();
         unsafe { (*(context as *const F))(i) }
     }
     // SAFETY: dispatch_apply_f returns after every iteration has finished,

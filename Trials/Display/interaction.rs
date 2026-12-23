@@ -401,6 +401,10 @@ fn transfer(x: &mut Inputs) -> Res {
     Ok(())
 }
 fn resize_window(x: &mut Inputs) -> Res {
+    // These tabs belong to the design editor. Survival opens the
+    // physical logbook at this location and needs a bench to edit.
+    let practice = x.menu("Practice");
+    x.choose(&practice, "Inventory and Crafting");
     let menu = x.menu("View");
     let frame = |x: &Inputs| {
         x.window.layoutIfNeeded();

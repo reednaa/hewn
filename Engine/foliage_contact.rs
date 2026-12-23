@@ -294,6 +294,10 @@ impl FoliageContact {
             }
         }
     }
+    pub(crate) fn vertex_count(&self, m:&Mesh, branches:&BranchStrain) -> usize {
+        if m.limbs.is_empty() || (self.sprays.is_empty() && branches.bends.is_empty()) { return m.v.len(); }
+        m.limbs.iter().map(|l| l.count as usize).sum()
+    }
     pub fn submit(&self, g: &mut Mesh, m: &Mesh, pose: &Frame, branches: Option<&BranchStrain>) {
         if m.limbs.is_empty() || (self.sprays.is_empty() && branches.is_none_or(|b| b.bends.is_empty())) {
             shaping::rigid(g, m, pose);
@@ -333,13 +337,17 @@ impl FoliageContact {
     #[allow(clippy::too_many_arguments)]
     pub fn step<W: TimberWorld + ?Sized>(&mut self, world: &W, m: &Mesh, body: &Frame, motion: &mut TimberDynamics,
                                                 dt: f32, settled: bool, breeze: Option<f32>) {
+        let _leaves = crate::profile::Phase::Leaves.begin();
         self.torn = -1;
         (self.overload, self.joint_lift) = (0., 0.);
         (self.tear_point, self.tear_impulse) = (V3::ZERO, V3::ZERO);
         if self.sprays.is_empty() || !(dt > 0.) || !dt.is_finite() || self.nodes.len() != self.points.len() { return; }
         // Each spray meets the wood as the sprays before it left it. Solving
         // them all against one motion would brake a fast crown too hard.
-        let (mut work, mut bent) = (vec![], vec![]);
+        thread_local! {
+            static SCRATCH: std::cell::RefCell<(Vec<Work>,Vec<V3>)> = const { std::cell::RefCell::new((vec![],vec![])) };
+        }
+        let (mut work, mut bent) = SCRATCH.take();
         // Drag and impact can remove kinetic energy from the moving trunk.
         // Once a support is quiet, static friction takes the remaining load.
         let loose = breeze.is_none() && !settled && motion.fitted();
@@ -355,6 +363,7 @@ impl FoliageContact {
             }
             if loose && motion.quiet == 0. && length_squared(r.total) > 1.0e-15 { motion.resist_branch(body, s.limb, r.at, r.total); }
         }
+        SCRATCH.set((work,bent));
     }
 }
 impl<W: TimberWorld + ?Sized> Course<'_, W> {
@@ -370,7 +379,15 @@ impl<W: TimberWorld + ?Sized> Course<'_, W> {
         let rock = near_stone(world, root, radius);
         let ground = world.ground(root.x, root.z);
         let mut result = Reaction::default();
+        // A coherent patch shares the fitted pressure normals. Any changed
+        // vertex restores the deformed triangles before integrating forces.
+        use crate::adaptive::{level,Level};
         let touching = rock || root.y - ground < radius * 1.85 + 0.025;
+        let coherent = !crate::scheduler::config().reference && !touching
+            && points.iter().all(|p| p.shift==V3::ZERO);
+        let detail = level(false,false,(!touching).then_some(root.y-ground),
+            if coherent { 0. } else { radius.max(0.001) });
+
         // At a junction the woody and leaf solvers share one material
         // point. A small ridge between two bark rings can touch that
         // point directly. Correct the parent body, leaving the bond intact.
@@ -394,8 +411,10 @@ impl<W: TimberWorld + ?Sized> Course<'_, W> {
         let mut air = V3::ZERO;
         for f in faces {
             let at = index(f);
-            let [a, b, c] = at.map(|i| bent[i]);
-            let n = unit(cross(b - a, c - a));
+            let n = if detail==Level::Aggregate { f.normal } else {
+                let [a,b,c]=at.map(|i|bent[i]);
+                unit(cross(b-a,c-a))
+            };
             let speed = dot(n, work[at[0]].velocity + work[at[1]].velocity + work[at[2]].velocity) * (1. / 3.);
             let force = n * (-speed * speed.abs() * f.area * shielding);
             for i in at { work[i].force += force; }

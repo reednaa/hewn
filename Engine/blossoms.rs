@@ -81,12 +81,16 @@ impl Blossoms {
     pub fn draw(&self, out: &mut Mesh, h: &Head, f: &shaping::Frame) {
         out.v.extend(self.vertices(h, *f));
     }
+    pub(crate) fn visible(m:&Meadow,mask:&[V2],i:usize)->bool {
+        let id = m.flowers.first as usize + i;
+        m.retained[id] == 1. && !mask.get(m.stems[id].cell as usize).is_some_and(|s| s.y > 1.99)
+    }
     /// Draw the heads of uncut stems outside the covered cells of `mask`.
     pub fn living(out: &mut Mesh, m: &Meadow, bed: &Bed, mask: &[V2]) {
+        let _span = crate::profile::Phase::Flower.begin();
         let flowers = &m.flowers;
         append_runs(out, flowers.heads.len(), |i| {
-            let id = flowers.first as usize + i;
-            if m.retained[id] != 1. || (!mask.is_empty() && mask.get(m.stems[id].cell as usize).is_some_and(|s| s.y > 1.99)) { return 0; }
+            if !Self::visible(m,mask,i) { return 0; }
             flowers.heads[i].end - flowers.heads[i].first
         }, |i| flowers.vertices(&flowers.heads[i], Self::frame(&m.ribbon(bed, flowers.first + i as i32))));
     }

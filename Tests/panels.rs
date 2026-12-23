@@ -2,7 +2,7 @@ use hewn::archive::{self, Archive};
 use hewn::exhibit::*;
 use hewn::interface::*;
 use hewn::workbench::work;
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::sync::Arc;
 use PanelLayout as L;
 
 fn start() -> Box<World> {
@@ -17,7 +17,7 @@ struct Pointer { e: Eye, ui: Interface }
 impl Pointer {
     fn new(w: &mut World, e: Eye, storage: i32) -> Pointer {
         let mut ui = Interface::default();
-        ui.bench.book = Some(Rc::new(RefCell::new(work::starters())));
+        ui.bench.book = Some(Arc::new(work::starters()));
         ui.show(w, storage);
         Pointer { e, ui }
     }

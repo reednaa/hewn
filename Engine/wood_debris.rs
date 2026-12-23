@@ -22,6 +22,7 @@ pub trait DebrisWorld: TimberWorld {
 /// `DebrisWorld::Still` for any world which is already safe to share.
 pub struct Still<'a, W: ?Sized>(pub &'a W);
 impl<W: TimberWorld + ?Sized> TimberWorld for Still<'_, W> {
+    #[inline(always)] fn surface_ceiling(&self, p: V2, r: f32) -> Option<f32> { self.0.surface_ceiling(p, r) }
     #[inline(always)] fn ground(&self, x: f32, z: f32) -> f32 { self.0.ground(x, z) }
     #[inline(always)] fn stone_contact(&self) -> Option<&StoneContact> { self.0.stone_contact() }
     #[inline(always)] fn anchor_shift(&self, anchor: u32) -> f32 { self.0.anchor_shift(anchor) }
@@ -58,6 +59,7 @@ impl Geometry {
 pub struct WoodDebris {
     pub chips: Vec<WoodChip>,
     pub landed: Mesh,
+    blocks:Vec<(usize,i32)>,
     pub natural: usize,
     pub revision: i32,
     /// Changes only if an existing vertex can have moved.
@@ -71,7 +73,7 @@ pub struct WoodDebris {
 }
 impl Default for WoodDebris {
     fn default() -> Self {
-        WoodDebris { chips: vec![], landed: Mesh::default(), natural: 0, revision: 0, generation: 0, cache: vec![], corners: vec![],
+        WoodDebris { blocks:vec![],chips: vec![], landed: Mesh::default(), natural: 0, revision: 0, generation: 0, cache: vec![], corners: vec![],
             flying: vec![], patch_versions: vec![], last_bed: -1 }
     }
 }
@@ -110,6 +112,19 @@ impl WoodDebris {
         }
         self.rebuild();
     }
+    pub fn solid_revision(&self) -> i32 {
+        if self.blocks.is_empty() { 0 } else { self.revision + 1 }
+    }
+    pub fn solid_faces(&self, lo: V3, hi: V3, add: &mut dyn FnMut(&Mesh, i32, i32, Impact, i32)) {
+        for &(i, first) in &self.blocks {
+            let c = &self.chips[i];
+            let g = &self.cache[i];
+            let p = c.pose.point(g.center);
+            if !(p - g.radius).gt(hi).any() && !(p + g.radius).lt(lo).any() {
+                add(&self.landed, first, first + c.shape.v.len() as i32, Impact::Fragment, i as i32);
+            }
+        }
+    }
     pub fn launch(&mut self, chip: WoodChip) {
         self.revision += chip.settled as i32;
         self.chips.push(chip);
@@ -119,6 +134,7 @@ impl WoodDebris {
     pub fn rebuild(&mut self) {
         self.generation += 1;
         self.revision += 1;
+        self.blocks.clear();
         self.landed.v.clear();
         self.flying.clear();
         self.cache.clear();
@@ -133,6 +149,7 @@ impl WoodDebris {
         if self.cache.len() != self.chips.len() || !self.flying.is_sorted_by(|a, b| a < b) { self.rebuild(); }
     }
     pub fn tick<W: DebrisWorld + ?Sized>(&mut self, world: &W, dt: f32) {
+        let _debris = crate::profile::Phase::Debris.begin();
         if !(dt > 0.) || !dt.is_finite() { return; }
         self.synchronize();
         if let Some(revision) = world.bed_revision().filter(|&r| r != self.last_bed) {
@@ -160,21 +177,42 @@ impl WoodDebris {
             let advance_block = |job: usize| for &id in &flying[job * block..flying.len().min((job + 1) * block)] {
                 // SAFETY: `synchronize` verified that `flying` is strictly ascending.
                 let chip = unsafe { chips.at(id) };
+                // During free flight every rotation stays within the fitted
+                // radius. Wind-driven leaves have no ballistic guarantee.
+                use crate::adaptive::{flight,level,Level};
+                let g=&cache[id];
+                let gap = if !chip.foliage && steps>1 && dt<=1./30. && !crate::scheduler::config().reference {
+                    flight(&still,chip.pose.point(g.center),chip.velocity,1.8*g.radius+0.002,dt)
+                } else { None };
+                let detail=level(chip.settled,false,gap,0.);
+                if detail==Level::Sleeping { continue; }
                 for _ in 0..steps {
                     if chip.settled { break; }
-                    advance(&still, clock, chip, &cache[id], cache[id].corners(corners), h);
+                    advance(&still, clock, chip, g, g.corners(corners), h, detail==Level::Aggregate);
                 }
             };
             let jobs = flying.len().div_ceil(block);
             if jobs >= 4 { work_ranges(jobs, advance_block); } else { (0..jobs).for_each(advance_block); }
         }
-        let (count, chips, landed) = (self.flying.len(), &self.chips, &mut self.landed);
+        // The archive stores chip order, not the frame on which each one
+        // landed. Merge new arrivals into that same order so equal-distance
+        // slab picks and swept hits have the same tie break after a reload.
+        let Some(&start) = self.flying.iter().find(|&&i| self.chips[i].settled) else { return };
+        let mut added = 0;
         self.flying.retain(|&id| {
-            let chip = &chips[id];
-            if chip.settled { shaping::rigid(landed, &chip.shape, &chip.pose); }
+            let chip = &self.chips[id];
+            if chip.settled { added += chip.shape.v.len(); }
             !chip.settled
         });
-        self.revision += (self.flying.len() != count) as i32;
+        let resting: Vec<_> = (start..self.chips.len()).filter(|&i|self.chips[i].settled).collect();
+        let suffix = resting.iter().map(|&i| self.chips[i].shape.v.len()).sum::<usize>() - added;
+        if suffix > 0 {
+            self.generation += 1;
+            self.landed.v.truncate(self.landed.v.len() - suffix);
+        }
+        self.blocks.truncate(self.blocks.partition_point(|&(i,_)|i < start));
+        self.append_resting(&resting);
+        self.revision += 1;
     }
     /// A newly opened rock face can remove support without any soil
     /// revision. Recheck only fragments whose footprints overlap the scar.
@@ -239,7 +277,9 @@ impl WoodDebris {
         let radius2 = self.corners[first..].iter().map(|&p| length_squared(p)).fold(0., f32::max);
         self.cache.push(Geometry { center, inverse: V3::splat(12.) / vmax(axis, V3::splat(1.0e-9)), radius: radius2.sqrt(),
             first: first as u32, end: self.corners.len() as u32 });
-        if chip.settled { shaping::rigid(&mut self.landed, &chip.shape, &chip.pose); }
+        if chip.settled {
+            if chip.mineral && chip.cell_seed == 0 && chip.atoms.len() >= 512 {self.blocks.push((id,self.landed.v.len() as i32))}
+            shaping::rigid(&mut self.landed, &chip.shape, &chip.pose); }
         else { self.flying.push(id); }
     }
     fn resettle<W: DebrisWorld + ?Sized>(&mut self, w: &W) {
@@ -284,7 +324,17 @@ impl WoodDebris {
         self.landed.v.clear();
         let (resting, flying): (Vec<_>, Vec<_>) = (0..self.chips.len()).partition(|&i| self.chips[i].settled);
         self.flying = flying;
-        append_poses(&mut self.landed, &self.chips, &resting);
+        self.blocks.clear();
+        self.append_resting(&resting);
+    }
+    fn append_resting(&mut self, resting:&[usize]) {
+        let mut first=self.landed.v.len() as i32;
+        for &i in resting {
+            let c=&self.chips[i];
+            if c.mineral && c.cell_seed==0 && c.atoms.len()>=512 { self.blocks.push((i,first)); }
+            first+=c.shape.v.len() as i32;
+        }
+        append_poses(&mut self.landed, &self.chips, resting);
     }
 }
 
@@ -296,7 +346,7 @@ fn lift<W: TimberWorld + ?Sized>(w: &W, pose: &shaping::Frame, center: V3, corne
     }).fold(f32::NEG_INFINITY, f32::max)
 }
 
-fn advance<W: TimberWorld + ?Sized>(w: &W, clock: Option<f32>, c: &mut WoodChip, m: &Geometry, corners: &[V3], dt: f32) {
+fn advance<W: TimberWorld + ?Sized>(w: &W, clock: Option<f32>, c: &mut WoodChip, m: &Geometry, corners: &[V3], dt: f32, clear:bool) {
     c.age += dt;
     let local = BranchStrain::local;
     if c.foliage {
@@ -335,6 +385,7 @@ fn advance<W: TimberWorld + ?Sized>(w: &W, clock: Option<f32>, c: &mut WoodChip,
     let f = &mut c.pose;
     f.origin = center - f.direction(m.center);
 
+    if clear { return; }
     let stone = near_stone(w, center, m.radius + 0.001);
     if !stone && center.y - w.ground(center.x, center.z) > 1.8 * m.radius + 0.001 { return; }
     let d = clamp(m.radius, 0.009, 0.052);

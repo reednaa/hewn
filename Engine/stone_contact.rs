@@ -3,6 +3,9 @@ pub use crate::mesh::*;
 /// The surroundings a loose timber can touch. A test bench supplies just the
 /// ground. The world adds displaced stones and solid buildings.
 pub trait TimberWorld {
+    /// Upper bound for soil and buildings over a horizontal square. Rock
+    /// geometry has its own index. Unknown worlds always take the full path.
+    fn surface_ceiling(&self, _p: V2, _radius: f32) -> Option<f32> { None }
     fn ground(&self, x: f32, z: f32) -> f32;
     fn stone_contact(&self) -> Option<&StoneContact> { None }
     /// Vertical displacement of the soil column a stone rests on, or

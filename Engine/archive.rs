@@ -720,7 +720,7 @@ impl<'a> Archive<'a> {
         check(Archery::can_shoot(&sh.object) && sh.drag > 0. && sh.drag < 0.1 && within(&[sh.time], 8.1))?;
         check(length(sh.point) < 1000. && length(sh.velocity) < 500.)?;
         let last = if body.active { Impact::Person } else if arm.active { Impact::Arm } else { Impact::Basket };
-        let Some(impact) = Impact::from_index(kind as u32).filter(|&i| i as u8 <= last as u8) else { return check(false) };
+        let Some(impact) = Impact::from_index(kind as u32).filter(|&i| i == Impact::Fragment || i as u8 <= last as u8) else { return check(false) };
         sh.impact = impact;
         let frame = match impact {
             Impact::Person => {
@@ -895,6 +895,7 @@ impl<'a> Archive<'a> {
             let bow = &mut w.actions.bow;
             (bow.bed, bow.nodes, bow.trees) = (w.bed.revision, w.survival.revision, w.forest.revision);
             (bow.structure, bow.baskets) = (w.housing.revision, w.storage.revision);
+            bow.fragments = w.forest.debris.solid_revision();
         }
         Ok(())
     }

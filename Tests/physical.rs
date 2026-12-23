@@ -1,7 +1,7 @@
 use hewn::archive;
 use hewn::exhibit::*;
 use hewn::interface::*;
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::sync::Arc;
 use hewn::workbench::work::*;
 
 fn landscape() -> Box<World> {
@@ -107,7 +107,7 @@ fn industry() {
     route.start().unwrap();
     let mut eye = route.building_view();
     let mut ui = Interface::default();
-    ui.bench.book = Some(Rc::new(RefCell::new(starters())));
+    ui.bench.book = Some(Arc::new(starters()));
     {
         let w = &mut *route.w;
         ui.show(w, -1);

@@ -1,7 +1,7 @@
 use hewn::archive;
 use hewn::exhibit::*;
 use hewn::workbench::work::*;
-use std::{cell::RefCell, rc::Rc};
+use std::sync::Arc;
 
 fn world(scene: i32) -> Box<World> {
     let mut p = Box::new(World::new());
@@ -12,7 +12,7 @@ fn world(scene: i32) -> Box<World> {
 }
 fn bench() -> Bench {
     let mut bench = Bench::default();
-    bench.book = Some(Rc::new(RefCell::new(starters())));
+    bench.book = Some(Arc::new(starters()));
     bench
 }
 fn role(kind: Item) -> Role { Role { kind, ..Default::default() } }

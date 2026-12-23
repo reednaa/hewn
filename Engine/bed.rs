@@ -285,6 +285,23 @@ impl Bed {
     pub fn offset_at(&self, source: i32) -> f32 {
         match self.addresses.find(source) { Some(id) => self.cells[id as usize].offset(), None => 0. }
     }
+    /// A bilinear patch never exceeds its largest corner. Include the
+    /// complete Voronoi fan at the perimeter. Edited patches fall back to
+    /// exact soil queries, including edits pending mesh publication.
+    pub(crate) fn ceiling(&self, p: V2, radius: f32) -> Option<f32> {
+        let g = self.terrain.as_ref()?;
+        let r = radius + 3. * Self::PITCH;
+        if !r.is_finite() || r > 4. || !WorldSpec::inside(p, r + 0.5) || g.elevation.is_empty()
+            || self.changed_near(p,r,0) { return None; }
+        let q = (p + WorldSpec::HALF as f32) * 2.;
+        let (lo,hi) = (q - r*2.,q + r*2.);
+        let mut high = f32::NEG_INFINITY;
+        for j in lo.y as usize..=hi.y as usize + 1 {
+            let row = j * WorldGenerator::N;
+            for &y in &g.elevation[row + lo.x as usize..=row + hi.x as usize + 1] { high = high.max(y); }
+        }
+        Some(high + 0.001)
+    }
     pub fn ground(&self, p: V2) -> f32 {
         let Some(terrain) = &self.terrain else { return self.sample(self.at(p), p) };
         if !WorldSpec::inside(p, 0.) { return terrain.height(p); }

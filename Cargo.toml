@@ -29,7 +29,8 @@ objc2-core-text = { version = "0.3", default-features = false, features = ["CTFo
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAlert", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSColorSpace", "NSControl", "NSCursor", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImageRep", "NSLayoutConstraint", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSStringDrawing", "NSText", "NSTextField", "NSView", "NSWindow", "bitflags", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "std"] }
 objc2-metal = { version = "0.3", default-features = false, features = ["MTLArgument", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLDepthStencil", "MTLDevice", "MTLDrawable", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes", "bitflags", "block2", "dispatch2", "objc2-core-foundation", "std"] }
 objc2-metal-kit = { version = "0.3", default-features = false, features = ["MTKView", "block2", "objc2-app-kit", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "std"] }
-objc2-quartz-core = { version = "0.3", default-features = false, features = ["CAMetalLayer", "CATransaction", "bitflags", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal", "std"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["CABase", "CAMetalLayer", "CATransaction", "bitflags", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal", "std"] }
+rayon-core = "1.13"
 
 [profile.release]
 lto = "fat"
@@ -46,6 +47,11 @@ overflow-checks = true
 panic = "unwind"
 
 # Every test is a program that also prints what it measured.
+[[test]]
+name = "adaptive"
+harness = false
+path = "Tests/adaptive.rs"
+
 [[test]]
 name = "archive"
 path = "Tests/archive.rs"

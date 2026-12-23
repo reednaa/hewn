@@ -149,8 +149,16 @@ struct Pipelines {
 #[derive(Default)]
 struct RiverUpload { data: Option<Buffer>, readers: Vec<Commands> }
 
+/// The matching renderer owns the prepared geometry, upload slots, HUD
+/// and targets exclusively until encode returns. No reference to World.
+pub(crate) struct Snapshot {
+    pub collected: Option<Instant>, pub oldest: Option<Instant>,
+    pub version: u64, u: Uniforms, sun: V3, valley: bool, bed_revision: i32, hud: bool,
+}
+
 pub struct Renderer {
     pub humans: HumanDraw,
+    flowers: Option<crate::flower_compute::Flowers>,
     pub valley_draw: ValleyDraw,
     river_uploads: [RiverUpload; 2],
     river_indices: Buffer,
@@ -336,7 +344,7 @@ impl Renderer {
             local_shadow: texture(&device, 512, 512, DEPTH, false)?,
             queue, shaders, ps, less,
             shadow_dirty: true, fixed_dirty: true, culling: true, last_sun: V3::ZERO,
-            terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
+            flowers:None, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
             litter: Geometry::default(), fragments: Geometry::default(), pickups: Geometry::default(), structures: Geometry::default(),
             baskets: Geometry::default(), forest: TreeBuffers::default(), downwood: TreeBuffers::default(),
             last_structure: -1, last_stone: -1, grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
@@ -765,6 +773,7 @@ impl Renderer {
     }
     /// Publish a new landscape.
     pub fn upload(&mut self, w: &World) -> Res {
+        self.flowers=crate::flower_compute::Flowers::new(&self.device,w);
         self.level_revision = -1;
         self.river_uploads = Default::default();
         self.wet_cells.clear();
@@ -924,24 +933,32 @@ impl Renderer {
         e.triangles(0, 3);
         e.endEncoding();
     }
-    /// Encode one frame. The caller commits the returned command buffer.
+    /// Synchronous encoding for headless captures and validation.
     pub fn render(&mut self, w: &World, eye: Eye, time: f32, dst: &TextureRef, ui: Option<&Interface>) -> Res<Commands> {
-        debug_assert!(dst.width() == self.frame.size.width as usize && dst.height() == self.frame.size.height as usize);
-        let cmd = self.queue.commandBuffer().ok_or_else(|| Error::new("Could not create a command buffer"))?;
-        self.with_upload(Some(&cmd), |r, upload| r.encode(&cmd, upload, w, eye, time, dst, ui))?;
+        let (cmd, snapshot) = self.prepare_frame(w, eye, time, dst, ui, 0)?;
+        self.encode(&cmd, dst, &snapshot)?;
         Ok(cmd)
     }
+    /// The only part of submission that reads the world. Pins the selected
+    /// upload slot to the command before publishing the immutable snapshot.
+    pub(crate) fn prepare_frame(&mut self, w: &World, eye: Eye, time: f32, dst: &TextureRef, ui: Option<&Interface>, version: u64) -> Res<(Commands,Snapshot)> {
+        debug_assert!(dst.width() == self.frame.size.width as usize && dst.height() == self.frame.size.height as usize);
+        let cmd = self.queue.commandBuffer().ok_or_else(|| Error::new("Could not create a command buffer"))?;
+        let snapshot = self.with_upload(Some(&cmd), |r, upload| r.snapshot(&cmd, upload, w, eye, time, ui, version))?;
+        Ok((cmd,snapshot))
+    }
     #[allow(clippy::too_many_arguments)]
-    fn encode(&mut self, cmd: &CommandsRef, upload: &mut FrameUpload, w: &World, player: Eye, time: f32, dst: &TextureRef, ui: Option<&Interface>) -> Res {
+    fn snapshot(&mut self, cmd: &CommandsRef, upload: &mut FrameUpload, w: &World, player: Eye, time: f32, ui: Option<&Interface>, version: u64) -> Res<Snapshot> {
+        let _upload = crate::profile::Phase::Upload.begin();
         self.sync(w, upload)?;
         let eye = if w.body.active && w.body.inspect { w.body.camera() } else { player };
         self.focus_ground(w, eye.p)?;
-        upload.geometry(&self.device, &w.moving)?;
+        self.moving.count=crate::flower_compute::upload(&mut self.flowers,&self.device,cmd,upload,w)? as i32;
         self.moving.vertices = upload.moving.clone();
-        self.moving.count = w.moving.v.len() as i32;
         let mut u = self.uniforms(w, eye, time);
         let person_view = Frustum::new(eye.p, u.axis.xyz(), u.right.xyz() * u.right.w, u.top.xyz() * u.top.w);
         self.humans.prepare(&self.device, w, upload, self.culling.then_some(&person_view))?;
+        drop(_upload);
         if self.humans.count != 0 { u.observer.w = 1.; }
         if self.temporal() {
             let p = &self.previous;
@@ -957,13 +974,21 @@ impl Renderer {
             } else { self.previous = u; }
         }
         self.draw_water(cmd, &mut u, w)?;
-        if w.sun != self.last_sun { self.fixed_dirty = true; self.shadow_dirty = true; self.last_sun = w.sun; }
+        let impaired = w.body.active && !w.body.inspect && w.body.vision() < 1.;
+        let ui = ui.filter(|ui| !ui.hidden || impaired);
+        if let Some(ui) = ui { let _hud = crate::profile::Phase::Hud.begin(); self.hud.paint(w, player, ui)?; }
+        Ok(Snapshot { collected:None, oldest:None, version, u, sun: w.sun, valley: w.terrain.is_some(), bed_revision: w.bed.revision, hud: ui.is_some() })
+    }
+    pub(crate) fn encode(&mut self, cmd: &CommandsRef, dst: &TextureRef, snapshot: &Snapshot) -> Res {
+        let _encode = crate::profile::Phase::Encode.begin();
+        let Snapshot { u, sun, valley, bed_revision, hud, .. } = *snapshot;
+        if sun != self.last_sun { self.fixed_dirty = true; self.shadow_dirty = true; self.last_sun = sun; }
         if take(&mut self.fixed_dirty) { self.sun_map(cmd, &u, true); }
         if take(&mut self.shadow_dirty) { self.sun_map(cmd, &u, false); }
         if !self.culling || self.inspect != 0 || self.temporal() || self.ps.water.is_none() { self.water = ReflectionWindow::default(); }
-        else if w.terrain.is_some() { if !self.water.ready { self.reflect_river(&u); } }
+        else if valley { if !self.water.ready { self.reflect_river(&u); } }
         else {
-            let camera = Camera { eye: u.eye.xyz(), right: u.right, top: u.top, axis: u.axis, revision: w.bed.revision };
+            let camera = Camera { eye: u.eye.xyz(), right: u.right, top: u.top, axis: u.axis, revision: bed_revision };
             if self.water.request(cmd, camera, u.screen.xy()) { self.find_water(cmd, &u); }
         }
         self.debris.groups = 0;
@@ -994,7 +1019,7 @@ impl Renderer {
             self.humans.draw(&e, false, true);
             e.endEncoding();
         }
-        if self.inspect == 0 && self.water.visible() && (w.terrain.is_none() || !self.wet_cells.is_empty()) { self.draw_scene(cmd, &u, true); }
+        if self.inspect == 0 && self.water.visible() && (!valley || !self.wet_cells.is_empty()) { self.draw_scene(cmd, &u, true); }
         self.draw_scene(cmd, &u, false);
         let glow = self.frame.glow.as_ref().unwrap();
         if self.look >= 2 && self.inspect == 0 {
@@ -1013,14 +1038,11 @@ impl Renderer {
         }
         // Keep the final pixels on the tile while blending the interface.
         // Prepare inspection tiles before opening the destination encoder.
-        let impaired = w.body.active && !w.body.inspect && w.body.vision() < 1.;
-        let ui = ui.filter(|ui| !ui.hidden || impaired);
-        if let Some(ui) = ui { self.hud.paint(w, player, ui)?; }
         let temporal = self.temporal();
-        let cards = if ui.is_some() && !temporal { self.hud.prepare(&self.device, cmd)? } else { None };
+        let cards = if hud && !temporal { self.hud.prepare(&self.device, cmd)? } else { None };
         let f = &self.frame;
         let direct = f.direct();
-        let river = if w.terrain.is_some() { f.river.as_deref() } else { f.depth.as_deref() };
+        let river = if valley { f.river.as_deref() } else { f.depth.as_deref() };
         let rp = MTLRenderPassDescriptor::renderPassDescriptor();
         attachment(&rp, 0, if direct { Some(dst) } else { f.finished.as_deref() });
         let e = encoder(cmd, &rp, ns_string!("Water and finish"));
@@ -1056,7 +1078,7 @@ impl Renderer {
             if let Some(cards) = &cards { self.hud.draw(&e, cards); }
             e.endEncoding();
         }
-        if ui.is_some() && temporal { self.hud.encode(&self.device, cmd, dst)?; }
+        if hud && temporal { self.hud.encode(&self.device, cmd, dst)?; }
         Ok(())
     }
     /// Sun depth of the fixed scenery, or of everything the player can edit.

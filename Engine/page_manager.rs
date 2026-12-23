@@ -6,13 +6,13 @@ use crate::visibility::{Bounds, Cluster};
 use crate::voronoi::Footprint;
 use objc2::{Message, rc::autoreleasepool};
 use std::sync::Arc;
-use std::thread::JoinHandle;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 /// The same global addresses are used for the rendered cap, its collision
 /// fan and displaced material. Only the immutable base is built off-thread.
 #[derive(Default)]
 pub struct PageManager {
-    running: Vec<(usize, JoinHandle<Res<Geometry>>)>,
+    running: Vec<(usize, Receiver<Res<Geometry>>)>,
     pub generator: Option<Arc<WorldGenerator>>,
     /// Pages whose full mesh is ready or on its way.
     pub queued: Vec<bool>,
@@ -139,23 +139,30 @@ impl PageManager {
         let center = Self::index(eye);
         let mut i = 0;
         while i < self.running.len() {
-            if !self.running[i].1.is_finished() { i += 1; continue; }
-            let (id, work) = self.running.remove(i);
-            match work.join() {
-                Ok(Ok(page)) if Self::range(center, id) <= 2 => accept(id, page),
-                Ok(Err(e)) if Self::range(center, id) <= 2 => { self.queued[id] = false; return Err(e); }
-                Ok(_) => self.queued[id] = false,
-                Err(panic) => std::panic::resume_unwind(panic),
+            let result = match self.running[i].1.try_recv() {
+                Ok(r) => r,
+                Err(TryRecvError::Empty) => { i += 1; continue; }
+                Err(TryRecvError::Disconnected) => Err(crate::error::Error::new("Terrain worker stopped")),
+            };
+            let (id, _) = self.running.remove(i);
+            if Self::range(center, id) > 2 { self.queued[id] = false; continue; }
+            match result {
+                Ok(page) => accept(id, page),
+                Err(e) => { self.queued[id] = false; return Err(e); }
             }
         }
         let Some(g) = &self.generator else { return Ok(()) };
         for d in 0..=2 { for i in 0..Self::COUNT {
             if self.running.len() >= 2 { return Ok(()); }
             if self.queued[i] || Self::range(i, center) != d || Self::distance2(eye, i) >= sq(14.) { continue; }
-            self.queued[i] = true;
-            let g = g.clone();
+            let generator = Arc::downgrade(g);
             let device = device.retain();
-            self.running.push((i, std::thread::spawn(move || autoreleasepool(|_| Self::fine(&device, &g, i)))));
+            let Some(work) = crate::scheduler::try_background(move || autoreleasepool(|_| {
+                let g = generator.upgrade().ok_or_else(|| crate::error::Error::new("World closed"))?;
+                Self::fine(&device, &g, i)
+            })) else { return Ok(()) };
+            self.queued[i] = true;
+            self.running.push((i, work));
         } }
         Ok(())
     }

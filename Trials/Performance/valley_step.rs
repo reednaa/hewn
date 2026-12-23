@@ -44,6 +44,7 @@ fn walk(seed: u64, every_frame: bool) -> Res {
                 digest(vertex_bytes(&world.moving.v)), digest(vertex_bytes(&world.forest.debris.landed.v)));
         } else if (i + 1) % 60 == 0 { moving.write(vertex_bytes(&world.moving.v)); }
     }
+    hewn::profile::report();
     assert!(world.water.conserved());
     if every_frame { return Ok(()); }
     let mean = times.iter().sum::<f64>() / STEPS as f64;

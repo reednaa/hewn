@@ -38,7 +38,7 @@ impl Default for GrassBend {
 pub struct GrassPress { pub direction: V2, pub gap: f32, pub strength: f32, pub severity: f32, pub duration: f32, pub owner: u64 }
 
 #[derive(Clone, Default, Debug)]
-pub struct GrassBends { pub records: Vec<GrassBend>, pub slot: Vec<i32>, pub revision: i32 }
+pub struct GrassBends { outcomes: Vec<i8>, pub records: Vec<GrassBend>, pub slot: Vec<i32>, pub revision: i32 }
 impl GrassBends {
     #[inline] pub fn pose(&self, id: i32, fraction: f32) -> GrassPose {
         let i = self.slot[id as usize];
@@ -62,7 +62,7 @@ impl GrassBends {
         &mut self.records[*slot as usize]
     }
     pub fn archive(&mut self, ar: &mut Archive) -> Res {
-        let GrassBends { records, slot, revision } = self;
+        let GrassBends { records, slot, revision, .. } = self;
         let reading = ar.reading;
         if reading { slot.fill(-1); }
         let mut index = 0;
@@ -143,15 +143,11 @@ impl GrassBends {
         }
     }
     pub fn relax(&mut self, stems: &[Stem], clock: f32, dt: f32) {
-        let mut index = 0;
-        while index < self.records.len() {
-            let b = &mut self.records[index];
-            if b.pin != 0 || b.quiet { index += 1; continue; }
-            if b.hold > 0. {
-                b.hold = max(0., b.hold - dt);
-                index += 1;
-                continue;
-            }
+        // A blade reads its own retained pose. Apply removals in the
+        // original swap-remove order so slots and save bytes stay identical.
+        let solve = |b: &mut GrassBend| -> i8 {
+            if b.pin != 0 || b.quiet { return 0; }
+            if b.hold > 0. { b.hold = max(0., b.hold - dt); return 0; }
             b.load = 0.;
             let s = &stems[b.id as usize];
             let freq = clamp((0.51 + 17. * length(s.shape.zw())) / max(0.035, s.base.w), 1.2, 9.8);
@@ -175,10 +171,37 @@ impl GrassBends {
                 changed |= code != b.pose.joints[k];
                 b.pose.joints[k] = code;
             }
-            if still && !permanent { let id = b.id; self.erase(id); continue; }
+            if still && !permanent { return -1; }
             b.quiet = still;
-            if changed { self.revision += 1; }
-            index += 1;
+            changed as i8
+        };
+        if self.records.len() < 512 || crate::scheduler::config().reference {
+            let mut i = 0;
+            while i < self.records.len() {
+                let result = solve(&mut self.records[i]);
+                if result < 0 { self.erase(self.records[i].id); }
+                else { self.revision += result as i32; i += 1; }
+            }
+            return;
         }
+        use crate::work_ranges::{Shared,work_ranges};
+        let mut outcomes = std::mem::take(&mut self.outcomes);
+        outcomes.resize(self.records.len(),0);
+        {
+            let records = Shared::new(&mut self.records);
+            let flags = Shared::new(&mut outcomes);
+            work_ranges(records.len().div_ceil(128), |k| {
+                let (a,b) = (k*128,records.len().min((k+1)*128));
+                // SAFETY: disjoint blocks in both equal-length slices.
+                let (chunk,out) = unsafe { (records.range(a,b),flags.range(a,b)) };
+                for (blade,flag) in chunk.iter_mut().zip(out) { *flag = solve(blade); }
+            });
+        }
+        let mut i = 0;
+        while i < outcomes.len() {
+            if outcomes[i] < 0 { self.erase(self.records[i].id); outcomes.swap_remove(i); }
+            else { self.revision += outcomes[i] as i32; i += 1; }
+        }
+        self.outcomes = outcomes;
     }
 }

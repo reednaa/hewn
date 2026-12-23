@@ -102,6 +102,7 @@ impl<'a> Surroundings<'a> {
     }
 }
 impl TimberWorld for Surroundings<'_> {
+    fn surface_ceiling(&self, p: V2, radius: f32) -> Option<f32> { self.bed.ceiling(p, radius) }
     #[inline] fn ground(&self, x: f32, z: f32) -> f32 {
         let p = v2(x, z);
         if self.w.terrain.is_some() { return self.bed.ground(p); }
@@ -116,6 +117,10 @@ impl TimberWorld for Surroundings<'_> {
     }
 }
 impl TimberWorld for World {
+    fn surface_ceiling(&self, p: V2, radius: f32) -> Option<f32> {
+        if !self.housing.solids.v.is_empty() { return None; }
+        self.bed.ceiling(p, radius)
+    }
     #[inline] fn ground(&self, x: f32, z: f32) -> f32 { Surroundings::new(self).ground(x, z) }
     #[inline] fn stone_contact(&self) -> Option<&StoneContact> { Some(&self.stone_contact) }
     #[inline] fn anchor_shift(&self, anchor: u32) -> f32 { Surroundings::new(self).anchor_shift(anchor) }
@@ -131,6 +136,9 @@ impl DebrisWorld for World {
 impl ForestWorld for World {
     fn forest(&self) -> &Forest { &self.forest }
     fn forest_mut(&mut self) -> &mut Forest { &mut self.forest }
+    fn parallel_surfaces(&self) -> Option<i32> {
+        self.housing.solids.v.is_empty().then_some(self.rock_revision)
+    }
     fn housing_revision(&self) -> i32 { self.housing.revision }
     fn soil_mut(&mut self) -> Option<&mut Bed> { Some(&mut self.bed) }
     fn timber_house(&mut self, hit: &TimberStrike, face: i32) { World::timber_house(self, hit, face) }

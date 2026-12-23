@@ -257,7 +257,7 @@ pub struct TimberDynamics {
     skins: Vec<Skin>,
     contacts: Vec<Contact>,
     /// The limb end farthest from the mass centre.
-    tip: V3, reach2: f32,
+    tip: V3, reach2: f32, envelope: f32,
     pub mass: f32, pub quiet: f32,
     pub local_center: V3, pub velocity: V3, pub omega: V3,
     pub reaction: V3, pub moment: V3,
@@ -272,7 +272,7 @@ impl Default for TimberDynamics {
     fn default() -> Self {
         let none = TimberStrike::default();
         TimberDynamics { tensor: Matrix::default(), inverse: Matrix::default(), support: vec![], corners: vec![], bark: Bark::default(), skins: vec![],
-            contacts: vec![], tip: V3::ZERO, reach2: 0., mass: 0., quiet: 0., local_center: V3::ZERO, velocity: V3::ZERO,
+            contacts: vec![], tip: V3::ZERO, reach2: 0., envelope: 0., mass: 0., quiet: 0., local_center: V3::ZERO, velocity: V3::ZERO,
             omega: V3::ZERO, reaction: V3::ZERO, moment: V3::ZERO, angle_change: 0., impact_impulse: 0., stone_hit: none, soil_hit: none,
             house_hit: none, timber_hit: none, house_face: -1, disturbed: false, branches: BranchStrain::default(), strikes: vec![] }
     }
@@ -610,6 +610,25 @@ impl TimberDynamics {
         let axis = |a: V3| pose.direction(self.inverse.mul(a.into()).narrow());
         Spin { x: axis(v3(pose.x.x, pose.y.x, pose.z.x)), y: axis(v3(pose.x.y, pose.y.y, pose.z.y)), z: axis(v3(pose.x.z, pose.y.z, pose.z.z)) }
     }
+    /// An independent solve needs only the peer's inertial and elastic
+    /// response. Meshes, contact history and fracture skins stay in place.
+    pub(crate) fn copy_response(&mut self, source:&Self) {
+        self.mass = source.mass;
+        self.local_center = source.local_center;
+        self.velocity = source.velocity;
+        self.omega = source.omega;
+        self.inverse = source.inverse;
+        self.tensor = source.tensor;
+        self.disturbed = false;
+        self.branches.clone_from(&source.branches);
+    }
+    /// Publish the impulse on the second endpoint only after revalidation.
+    pub(crate) fn apply_response(&mut self, solved:&mut Self) {
+        self.velocity = solved.velocity;
+        self.omega = solved.omega;
+        self.disturbed |= solved.disturbed;
+        std::mem::swap(&mut self.branches,&mut solved.branches);
+    }
     /// Velocity change along `n` per unit impulse, with yielding branches.
     #[inline] fn response(&self, spin: &Spin, pose: &Frame, limb: i32, arm: V3, point: V3, n: V3) -> f32 {
         let d = cross(arm, n);
@@ -657,6 +676,7 @@ impl TimberDynamics {
             // Sequential impulses solve the velocity and Coulomb friction cones
             // together. Alternate order to avoid a preferred end on a level log.
             for pass in 0..9 {
+                let mut converged = true;
                 for k in 0..contacts.len() {
                     let k = if pass & 1 != 0 { contacts.len() - 1 - k } else { k };
                     let c = &mut contacts[k];
@@ -671,9 +691,11 @@ impl TimberDynamics {
                     if length_squared(slip) > 1.0e-14 { next -= slip / response(self, peers, c, unit(slip)); }
                     let bound = 0.72 * c.normal_impulse;
                     if length_squared(next) > bound * bound { next = unit(next) * bound; }
+                    converged &= j == 0. && next == c.tangent;
                     push(self, peers, c, next - c.tangent);
                     c.tangent = next;
                 }
+                if converged && !crate::scheduler::config().reference { break; }
             }
         }
         // The resistance of bark to rolling is bounded by the actual
@@ -697,15 +719,18 @@ impl TimberDynamics {
         // from velocity so deep initial overlap cannot launch the body.
         let (mut shift, mut rotation) = (V3::ZERO, V3::ZERO);
         for _ in 0..4 {
+            let mut converged = true;
             for c in &contacts {
                 let depth = -c.gap - dot(c.normal, shift + cross(rotation, c.arm));
                 if depth <= 0.0002 { continue; }
+                converged = false;
                 let d = cross(c.arm, c.normal);
                 let turned = spin.mul(d);
                 let j = (depth - 0.0002) / (1. / self.mass + dot(d, turned));
                 shift += c.normal * (j / self.mass);
                 rotation += turned * j;
             }
+            if converged && !crate::scheduler::config().reference { break; }
         }
         // This is a correction of the configuration alone. Preserve
         // spin in the principal frame. Leaving it in the old world frame
@@ -881,6 +906,11 @@ impl TimberDynamics {
             self.rings(v, limb, i);
         }
         if self.support.is_empty() || !moments.finish(self, base) { return false; }
+        // Include the contact search margin for every ring, bark patch and
+        // scar. The envelope remains valid under arbitrary rigid rotation.
+        for s in self.support.iter().chain(self.skins.iter().map(|skin| &skin.s)) {
+            self.envelope = self.envelope.max(distance(s.point,self.local_center) + 1.8*s.radius + 0.012);
+        }
         for skin in &self.skins {
             let limb = &shape.limbs[skin.s.limb as usize];
             for end in [limb.a, limb.b] {
@@ -895,6 +925,7 @@ impl TimberDynamics {
     #[allow(clippy::too_many_arguments)]
     pub fn step<W: TimberWorld + ?Sized, P: Peers + ?Sized>(&mut self, world: &W, pose: &mut Frame, dt: f32, hinge: Option<&TimberTether>,
         stump: Option<&TimberStump>, neighbors: &[TimberNeighbor], peers: &mut P) -> bool {
+        let _collision = crate::profile::Phase::Collision.begin();
         for hit in [&mut self.stone_hit, &mut self.soil_hit, &mut self.house_hit, &mut self.timber_hit] { *hit = TimberStrike::default(); }
         self.house_face = -1;
         self.disturbed = false;
@@ -908,6 +939,19 @@ impl TimberDynamics {
         let dt = dt.min(0.5);
         let steps = clamp((dt * 240. - 0.0001).ceil() as i32, 1, 120);
         let h = dt / steps as f32;
+        if !crate::scheduler::config().reference && hinge.is_none() && stump.is_none() && neighbors.is_empty()
+            && self.branches.bends.is_empty() && self.envelope > 0. && dt <= 1. / 120. {
+            use crate::adaptive::{flight, level, Level};
+            let gap = flight(world, self.center(pose), self.velocity, self.envelope, dt);
+            if level(false, false, gap, 0.) == Level::Aggregate {
+                // One ballistic solve. Retain the reference midpoint rotation
+                // and floating-point rounding at the original drift boundaries.
+                self.contacts.clear();
+                self.quiet = 0.;
+                for _ in 0..steps { self.drift(pose, h); }
+                return false;
+            }
+        }
         // The stump is immutable across these substeps. Never reuse a
         // cached run after the caller can have cut or replaced the grid.
         let mut surface = stump.and_then(StumpSurface::new);

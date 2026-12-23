@@ -127,9 +127,58 @@ pub mod work {
         combined(&rotation(Y * (PI * 0.5), j.pin), &Frame { origin: j.pose.origin - j.pin, ..j.pose })
     }
 
+    // Graph identity is independent of geometry revisions. A secondary bearing
+    // can disappear during failure propagation without moving a single vertex.
+    #[derive(Clone, Debug, Default)]
+    struct Paths {
+        edges: Vec<(u64, u64, u64)>,
+        place: FastMap<u64, usize>,
+        components: Vec<Component>,
+    }
+    #[derive(Clone, Debug, Default)]
+    struct Component { indices: Vec<usize>, reactions: Vec<f32> }
+    impl Paths {
+        fn update(&mut self, nodes: &[Joint]) {
+            let edges = nodes.iter().map(|j| (j.article().id, j.parent, j.bearing));
+            let reference = crate::scheduler::config().reference;
+            if !reference && edges.clone().eq(self.edges.iter().copied()) { return; }
+            self.edges.clear();
+            self.edges.extend(edges);
+            self.place.clear();
+            self.place.extend(self.edges.iter().enumerate().map(|(i, e)| (e.0, i)));
+            // Union both supporting edges. The members of each component stay
+            // in placement order even when two buildings are interleaved.
+            let mut roots: Vec<_> = (0..nodes.len()).collect();
+            fn root(roots: &mut [usize], mut i: usize) -> usize {
+                while roots[i] != i { roots[i] = roots[roots[i]]; i = roots[i]; }
+                i
+            }
+            for (i, &(_, parent, bearing)) in self.edges.iter().enumerate() {
+                for id in [parent, bearing] {
+                    if let Some(&p) = self.place.get(&id) {
+                        let a = root(&mut roots, i);
+                        roots[a] = root(&mut roots, p);
+                    }
+                }
+            }
+            self.components.clear();
+            let mut groups = vec![usize::MAX; nodes.len()];
+            for i in 0..nodes.len() {
+                let group = &mut groups[if reference { 0 } else { root(&mut roots, i) }];
+                if *group == usize::MAX {
+                    *group = self.components.len();
+                    self.components.push(Component::default());
+                }
+                let c = &mut self.components[*group];
+                self.place.insert(self.edges[i].0, c.indices.len());
+                c.indices.push(i);
+            }
+        }
+    }
+
     #[derive(Clone, Debug)]
-    pub struct Structure { pub nodes: Vec<Joint>, pub revision: i32 }
-    impl Default for Structure { fn default() -> Self { Structure { nodes: Vec::new(), revision: -1 } } }
+    pub struct Structure { pub nodes: Vec<Joint>, pub revision: i32, paths: Paths }
+    impl Default for Structure { fn default() -> Self { Structure { nodes: Vec::new(), revision: -1, paths: Paths::default() } } }
     impl Structure {
         pub fn index(&self, id: u64) -> i32 { self.nodes.iter().position(|j| j.article().id == id).map_or(-1, |i| i as i32) }
         pub fn aim(&self, e: Eye) -> i32 {
@@ -204,34 +253,49 @@ pub mod work {
         /// Parents precede their children. Resolve reactions in reverse order,
         /// then walk forwards to dislodge every descendant of a failed joint.
         pub fn unstable(&mut self, w: &World) -> Vec<usize> {
-            let place: FastMap<u64, usize> = self.nodes.iter().enumerate().map(|(i, j)| (j.article().id, i)).collect();
-            for j in &mut self.nodes {
-                let mass = j.article().milligrams() + j.cord.as_ref().map_or(0, |c| c.milligrams());
-                j.load = j.hydraulic + mass as f32 * 9.81e-6;
-            }
-            for i in (0..self.nodes.len()).rev() {
-                let j = &self.nodes[i];
-                let Some(&p) = place.get(&j.parent) else { continue };
-                let (centre, mut diameter, mut load, mut support) = (j.pose.origin.xz(), j.article().diameter, j.load, j.pin.xz());
-                // On an upright panel the two rails resist sag along the
-                // upright edge. A flat cantilever still bears on its thickness.
-                if crate::joinery::panel(j.article().form) {
-                    diameter = max(diameter, 0.74 * j.article().length * j.pose.y.y.abs());
+            self.paths.update(&self.nodes);
+            let Paths { place, components, .. } = &mut self.paths;
+            let nodes = &self.nodes;
+            let solve = |_: usize, c: &mut Component| {
+                c.reactions.clear();
+                c.reactions.extend(c.indices.iter().map(|&i| {
+                    let j = &nodes[i];
+                    let mass = j.article().milligrams() + j.cord.as_ref().map_or(0, |c| c.milligrams());
+                    j.hydraulic + mass as f32 * 9.81e-6
+                }));
+                for (k, &i) in c.indices.iter().enumerate().rev() {
+                    let j = &nodes[i];
+                    let Some(&p) = place.get(&j.parent) else { continue };
+                    let (centre, mut diameter, mut load, mut support) = (j.pose.origin.xz(), j.article().diameter, c.reactions[k], j.pin.xz());
+                    // On an upright panel the two rails resist sag along the
+                    // upright edge. A flat cantilever still bears on its thickness.
+                    if crate::joinery::panel(j.article().form) {
+                        diameter = max(diameter, 0.74 * j.article().length * j.pose.y.y.abs());
+                    }
+                    if let Some(&second) = place.get(&j.bearing) {
+                        let span = j.rest.xz() - support;
+                        let share = saturate(dot(centre - support, span) / max(0.0001, length_squared(span)));
+                        c.reactions[second] += load * share;
+                        load *= 1. - share;
+                        support += span * share;
+                    }
+                    c.reactions[p] += load;
+                    c.reactions[k] = load * (1. + distance(centre, support) / max(0.03, diameter));
                 }
-                if let Some(&second) = place.get(&j.bearing) {
-                    let span = j.rest.xz() - support;
-                    let share = saturate(dot(centre - support, span) / max(0.0001, length_squared(span)));
-                    self.nodes[second].load += load * share;
-                    load *= 1. - share;
-                    support += span * share;
-                } else { self.nodes[i].bearing = 0; }
-                self.nodes[p].load += load;
-                self.nodes[i].load = load * (1. + distance(centre, support) / max(0.03, diameter));
+            };
+            if nodes.len() >= 64 { crate::work_ranges::work_each(components, solve); }
+            else { for (k,c) in components.iter_mut().enumerate() { solve(k,c); } }
+            for c in components {
+                for (&i, &load) in c.indices.iter().zip(&c.reactions) {
+                    let j = &mut self.nodes[i];
+                    j.load = load;
+                    if !place.contains_key(&j.bearing) { j.bearing = 0; }
+                }
             }
             let mut failed = Vec::new();
             let mut lost = FastSet::default();
             for (i, j) in self.nodes.iter().enumerate() {
-                let unsupported = if j.parent != 0 { !place.contains_key(&j.parent) || lost.contains(&j.parent) } else {
+                let unsupported = if j.parent != 0 { !self.paths.place.contains_key(&j.parent) || lost.contains(&j.parent) } else {
                     self.clearance(w, j, None) > 0.025 || (w.terrain.is_some() && w.ground(j.pin.x, j.pin.z) < j.pin.y - 0.015)
                 };
                 if j.load + j.damage > j.capacity || unsupported { failed.push(i); lost.insert(j.article().id); }

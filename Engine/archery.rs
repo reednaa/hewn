@@ -35,11 +35,12 @@ impl Shaft {
 pub struct Archery {
     pub shafts: Vec<Shaft>, pub outside: Stock, pub shots: i32,
     pub bed: i32, pub structure: i32, pub trees: i32, pub nodes: i32, pub baskets: i32,
+    pub fragments: i32,
     pub drawing: bool, pub draw: f32, pub recoil: f32,
 }
 impl Default for Archery {
     fn default() -> Archery {
-        Archery { shafts: Vec::new(), outside: Stock::new(), shots: 0, bed: -1, structure: -1, trees: -1, nodes: -1, baskets: -1, drawing: false, draw: 0., recoil: 0. }
+        Archery { shafts: Vec::new(), outside: Stock::new(), shots: 0, bed: -1, structure: -1, trees: -1, nodes: -1, baskets: -1, fragments: -1, drawing: false, draw: 0., recoil: 0. }
     }
 }
 impl Archery {
@@ -191,10 +192,10 @@ impl Archery {
         true
     }
     pub fn recheck(w: &mut World) {
-        let now = [w.bed.revision, w.housing.revision, w.forest.revision, w.survival.revision, w.storage.revision];
+        let now = [w.bed.revision, w.housing.revision, w.forest.revision, w.survival.revision, w.storage.revision, w.forest.debris.solid_revision()];
         let own = &mut w.actions.bow;
-        if now == [own.bed, own.structure, own.trees, own.nodes, own.baskets] { return; }
-        [own.bed, own.structure, own.trees, own.nodes, own.baskets] = now;
+        if now == [own.bed, own.structure, own.trees, own.nodes, own.baskets, own.fragments] { return; }
+        [own.bed, own.structure, own.trees, own.nodes, own.baskets, own.fragments] = now;
         let mut shafts = std::mem::take(&mut own.shafts);
         for s in &mut shafts {
             if matches!(s.impact, Impact::Flight | Impact::Arm | Impact::Person) { continue; }

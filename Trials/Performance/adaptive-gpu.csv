@@ -1,0 +1,14 @@
+executable,channel,gpu_span_ms,active_ms,active_percent
+baseline,Compute,5885.46,90.92,1.54
+baseline,Fragment,5885.46,3487.39,59.25
+baseline,Vertex,5885.46,2226.4,37.83
+baseline,all,5885.46,4189.46,71.18
+baseline,other,5885.46,76.79,1.3
+baseline,trial,5885.46,4182.44,71.06
+frame_rate,Compute,7178.56,243.72,3.4
+frame_rate,Fragment,7178.56,3572.85,49.77
+frame_rate,Vertex,7178.56,2209.5,30.78
+frame_rate,all,7178.56,6991.18,97.39
+frame_rate,concurrent_hewn,7178.56,4279.16,59.61
+frame_rate,other,7178.56,4448.59,61.97
+frame_rate,trial,7178.56,4851.07,67.58

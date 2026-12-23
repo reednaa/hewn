@@ -389,6 +389,7 @@ pub fn sweep_edge<W: StrokeWorld + ?Sized>(w: &W, blade: &StoneEdge, prev: &Stri
         let (rocks, index) = w.rocks();
         (strike.surface != Impact::House && w.trace_housing(prev.hand, end, &mut block))
             || (strike.surface != Impact::Rock && index.trace(rocks, prev.hand, end, &mut block))
+            || (strike.surface != Impact::Fragment && w.trace_fragments(prev.hand, end, &mut block))
             || (strike.surface != Impact::Basket && w.trace_storage(prev.hand, end, &mut block))
     };
     let speed = min(length(strike.motion), if driven { 14. } else { 150. });

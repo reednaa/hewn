@@ -115,7 +115,8 @@ pub mod wood {
                         if x < MARGIN || x > span || x > applied.span { continue; }
                         if limit.bending > 0. {
                             let bending = moment * (1. - x / applied.span) + force * limit.eccentricity;
-                            if sq(axial * limit.axial + bending * limit.bending) + sq(force * limit.shear) < worst.demand { continue; }
+                            let bound = sq(axial * limit.axial + bending * limit.bending) + sq(force * limit.shear);
+                            if crate::adaptive::section(Some(bound),worst.demand) == crate::adaptive::Level::Aggregate { continue; }
                         }
                         applied.section(&beam, row, x, &mut scratch, &mut slice);
                         if slice.fibres.is_empty() { continue; }

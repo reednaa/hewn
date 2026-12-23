@@ -7,11 +7,10 @@ use crate::error::{Error, Res, fail};
 use crate::metal::{MTLCommandBuffer, MTLDevice, QueueRef, finish};
 use crate::workbench::work;
 use objc2::rc::autoreleasepool;
-use std::cell::RefCell;
 use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub const AA_NAMES: [&str; 7] = ["Off", "FXAA", "4x MSAA", "2x2 SSAA", "Temporal", "MSAA + Temporal", "Ultra AA"];
 
@@ -158,7 +157,7 @@ struct Staged { world: Box<World>, player: Eye, time: f32, scene: i32, seed: u64
 pub struct Session {
     pub world: Box<World>,
     pub exhibit: Exhibit,
-    pub renderer: Renderer,
+    pub renderer: crate::pipeline::RenderLane,
     pub options: Options,
     pub ui: Interface,
     pub walker: Walker,
@@ -168,7 +167,7 @@ pub struct Session {
     pub slots: PlaySlots,
     pub valley_file: PathBuf,
     /// Shared with the workbench, which lists and opens its designs.
-    pub library: Rc<RefCell<work::Book>>,
+    pub library: Arc<work::Book>,
     pub library_readable: bool,
 }
 
@@ -189,7 +188,8 @@ impl Session {
     pub fn save_library(&mut self, next: work::Book) -> Res {
         if !self.library_readable { fail!("Move the unreadable library aside and reopen Hewn"); }
         files::write(&self.library_path(), &next)?;
-        *self.library.borrow_mut() = next;
+        self.library = Arc::new(next);
+        self.ui.bench.book = Some(self.library.clone());
         self.ui.bench.list();
         Ok(())
     }
@@ -211,9 +211,9 @@ impl Session {
             data => Self::stage(&options, &renderer.queue, options.scene, data.as_ref(), 0, slots.mode)?,
         };
         let mut s = Session {
-            world: Box::default(), exhibit: Exhibit::default(), renderer, options, ui: Interface::default(), walker: Walker::default(),
+            world: Box::default(), exhibit: Exhibit::default(), renderer: renderer.into(), options, ui: Interface::default(), walker: Walker::default(),
             player: Eye::default(), time: 0., times: Vec::new(), slots, valley_file: PathBuf::new(),
-            library: Rc::new(RefCell::new(work::starters())), library_readable: true,
+            library: Arc::new(work::starters()), library_readable: true,
         };
         s.install(staged)?;
         if s.world.body.practice && fresh { s.stage_body()?; }
@@ -225,9 +225,9 @@ impl Session {
         }
         let path = s.options.for_reading(&s.library_path());
         if path.exists() {
-            let starters = s.library.borrow().clone();
+            let starters = (*s.library).clone();
             match files::read(&path).and_then(|b| files::merged(starters, &b)) {
-                Ok(merged) => *s.library.borrow_mut() = merged,
+                Ok(merged) => { s.library = Arc::new(merged); s.ui.bench.book = Some(s.library.clone()); },
                 Err(e) => { s.library_readable = false; s.world.actions.flash(e.to_string()); }
             }
         }
@@ -289,7 +289,9 @@ impl Session {
             let mut caps = MetalBed::new(Some(queue), next.style);
             next.build(Some(&mut caps))?;
         }
-        if scene != 3 && destination == 0 && start == 0 && data.is_none() && !options.tools && !options.study && options.native_window() {
+        let fresh_survival = destination == 0 && start == 0 && data.is_none() && !options.tools && !options.study
+            && options.native_window() && options.shot == "walk";
+        if scene != 3 && fresh_survival {
             // Classic practice fixtures keep their measured stock and legacy plans.
             for node in &mut next.survival.nodes {
                 match node.item() {
@@ -302,7 +304,7 @@ impl Session {
             }
             Survival::restore_world(&mut next);
         }
-        if destination == 0 && start == 0 && data.is_none() && !options.tools && !options.study && options.native_window() {
+        if fresh_survival {
             next.survival.inv.put(crate::logbook::initial());
         }
         if options.sun.y > 0. { next.sun = options.sun; }
@@ -523,6 +525,55 @@ impl Session {
         })
     }
     /// Advance the staged scene by `dt` and return its camera at `t`.
+    /// Drive the same shovel or mower in capture and frame-time trials.
+    pub fn tool_trial(w:&mut World,shot:&str,t:f32,step:f64)->Res<Eye> {
+        match shot {
+            "mow" | "mowside" => {
+                let f = smooth(0.085, 0.708, t);
+                let operator_eye = w.grass_camera(f);
+                w.meadow.mower.equipped = t < 0.761;
+                w.meadow.mower.powered = (0.063..0.735).contains(&t);
+                w.step(operator_eye, step);
+                if shot == "mowside" {
+                    let mut observer = Eye::at(operator_eye.p + v3(1.73, -0.35, -0.78));
+                    observer.look_at(w.meadow.mower.pose.center + Y * 0.208);
+                    return Ok(observer);
+                }
+                let mut e = w.grass_camera(f - 0.94 * smooth(0.757, 0.981, t));
+                e.pitch += 0.327 * smooth(0.821, 1., t);
+                Ok(e)
+            }
+            "dig" | "cut" | "pile" => {
+                let z=3.45;
+                let x=w.path(z);
+                let site=Eye::new(v3(x,w.height(x,z)+1.58,z),0.,-1.02);
+                let mut e = site;
+                let (a, b) = (smooth(0.328, 0.472, t), smooth(0.699, 0.86, t));
+                e.yaw = 0.54 * a - 0.26 * b;
+                e.pitch += 0.115 * a - 0.31 * b;
+                let shovel = &mut w.tool;
+                shovel.equipped = shot != "dig" || t < 0.862;
+                if t >= 0.08 && shovel.strokes == 0 { shovel.start(&mut w.bed, e); }
+                shovel.tipping = (0.478..0.702).contains(&t);
+                if shot != "dig" {
+                    shovel.start(&mut w.bed, site);
+                    for i in 0..288 {
+                        e.yaw = if i < 92 { 0. } else { 0.54 };
+                        e.pitch = -1.02;
+                        shovel.tipping = shot == "pile" && (98..214).contains(&i);
+                        shovel.advance(&mut w.bed, e, 1. / 60.);
+                    }
+                    e.yaw = if shot == "cut" { 0. } else { 0.27 };
+                    e.pitch = -1.14;
+                    shovel.equipped = false;
+                    shovel.tipping = false;
+                }
+                w.step(e, step);
+                Ok(e)
+            }
+            _ => fail!("Unknown tool trial"),
+        }
+    }
     pub fn animate(&mut self, t: f32, dt: f32) -> Res<Eye> {
         let shot = self.options.shot.as_str();
         let step = dt as f64;
@@ -546,49 +597,7 @@ impl Session {
                 self.world.step(self.player, step);
                 Ok(self.player)
             }
-            "mow" | "mowside" => {
-                let w = &mut *self.world;
-                let f = smooth(0.085, 0.708, t);
-                let operator_eye = w.grass_camera(f);
-                w.meadow.mower.equipped = t < 0.761;
-                w.meadow.mower.powered = (0.063..0.735).contains(&t);
-                w.step(operator_eye, step);
-                if shot == "mowside" {
-                    let mut observer = Eye::at(operator_eye.p + v3(1.73, -0.35, -0.78));
-                    observer.look_at(w.meadow.mower.pose.center + Y * 0.208);
-                    return Ok(observer);
-                }
-                let mut e = w.grass_camera(f - 0.94 * smooth(0.757, 0.981, t));
-                e.pitch += 0.327 * smooth(0.821, 1., t);
-                Ok(e)
-            }
-            "dig" | "cut" | "pile" => {
-                let site = self.digging_view();
-                let mut e = site;
-                let (a, b) = (smooth(0.328, 0.472, t), smooth(0.699, 0.86, t));
-                e.yaw = 0.54 * a - 0.26 * b;
-                e.pitch += 0.115 * a - 0.31 * b;
-                let w = &mut *self.world;
-                let shovel = &mut w.tool;
-                shovel.equipped = shot != "dig" || t < 0.862;
-                if t >= 0.08 && shovel.strokes == 0 { shovel.start(&mut w.bed, e); }
-                shovel.tipping = (0.478..0.702).contains(&t);
-                if shot != "dig" {
-                    shovel.start(&mut w.bed, site);
-                    for i in 0..288 {
-                        e.yaw = if i < 92 { 0. } else { 0.54 };
-                        e.pitch = -1.02;
-                        shovel.tipping = shot == "pile" && (98..214).contains(&i);
-                        shovel.advance(&mut w.bed, e, 1. / 60.);
-                    }
-                    e.yaw = if shot == "cut" { 0. } else { 0.27 };
-                    e.pitch = -1.14;
-                    shovel.equipped = false;
-                    shovel.tipping = false;
-                }
-                w.step(e, step);
-                Ok(e)
-            }
+            "mow" | "mowside" | "dig" | "cut" | "pile" => Self::tool_trial(&mut self.world,shot,t,step),
             _ => {
                 let e = self.view(t)?;
                 self.world.step(e, step);

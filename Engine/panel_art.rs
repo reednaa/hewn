@@ -348,7 +348,7 @@ impl Ink {
             self.button(ui, (L::WORK_MORE, "Work on this piece", true, false));
             let next = ui.suggestion();
             if !next.is_empty() && let Some(book) = &b.book {
-                self.button(ui, (L::NEXT_RECIPE, &format!("Next   /   {}", book.borrow().entries[next].name), true, ui.axe_practice));
+                self.button(ui, (L::NEXT_RECIPE, &format!("Next   /   {}", book.entries[next].name), true, ui.axe_practice));
             }
         } else {
             self.buttons(ui, &[(L::MODEL_BUTTON, "Models", !b.grouped(), models), (L::REAL_BUTTON, "My items", true, !models),
@@ -483,7 +483,7 @@ impl Ink {
         self.buttons(ui, &[(L::SEARCH_BUTTON, &search, true, false), (L::PREVIOUS_LIST, "<", first > 0, false), (L::NEXT_LIST, ">", first + ROWS < count, false)]);
         let page = if count > 0 { format!("{} / {}", 1 + first / ROWS, (count + ROWS - 1) / ROWS) } else { "0".into() };
         self.label_in(625., 626., &page, 15., MUTED, Mono, 0.5);
-        let Some(book) = b.book.as_ref().filter(|_| count > 0).map(|book| book.borrow()) else {
+        let Some(book) = b.book.as_ref().filter(|_| count > 0) else {
             self.label_in(789., 181., "No recipes found", 25., CREAM, Book, 0.);
             return self.label(789., 223., "Clear the search to see all your recipes.", 17., MINT);
         };
