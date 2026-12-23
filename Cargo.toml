@@ -370,6 +370,10 @@ name = "expedition"
 path = "Trials/Landscape/expedition.rs"
 
 [[example]]
+name = "landscape_biomes"
+path = "Trials/Landscape/biomes.rs"
+
+[[example]]
 name = "landscape_plants"
 path = "Trials/Landscape/plants.rs"
 

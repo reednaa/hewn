@@ -33,6 +33,7 @@ pub mod connections;
 pub mod cue;
 pub mod display;
 pub mod distant_ground;
+pub mod ecology;
 pub mod edge_wear;
 pub mod exhibit;
 pub mod field_run;
