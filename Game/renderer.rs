@@ -217,6 +217,7 @@ pub struct Renderer {
     shadow: Texture,
     fine: Texture,
     leaves: Texture,
+    grid: Texture,
     local_shadow: Texture,
     pub shadow_dirty: bool,
     pub fixed_dirty: bool,
@@ -302,6 +303,23 @@ fn transient(device: &DeviceRef, w: i32, h: i32, format: MTLPixelFormat, ms: boo
     device.newTextureWithDescriptor(&td).ok_or_else(|| Error::new("Could not allocate transient render target"))
 }
 
+/// The random numbers behind the ground's noise. See `drawGrid`.
+fn draw_grid(device: &DeviceRef, shaders: &Library, queue: &Queue) -> Res<Texture> {
+    const SIDE: i32 = 256;
+    let td = texture_descriptor(SIDE, SIDE, MTLPixelFormat::R16Unorm, false);
+    td.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite);
+    td.setStorageMode(MTLStorageMode::Private);
+    let grid = device.newTextureWithDescriptor(&td).ok_or_else(|| Error::new("Noise texture allocation failed"))?;
+    let draw = kernel(device, shaders, "drawGrid").ok_or_else(|| Error::new("drawGrid is missing"))?;
+    let cmd = queue.commandBuffer().ok_or_else(|| Error::new("Could not draw the noise"))?;
+    let e = cmd.computeCommandEncoder().expect("compute encoder");
+    e.setComputePipelineState(&draw);
+    unsafe { e.setTexture_atIndex(Some(&grid), 0); }
+    e.dispatchThreads_threadsPerThreadgroup(size(SIDE as usize, SIDE as usize, 1), size(16, 16, 1));
+    e.endEncoding();
+    cmd.commit();
+    Ok(grid)
+}
 /// The needles and leaves of a shoot, at every size. See `drawLeaves`.
 fn draw_leaves(device: &DeviceRef, shaders: &Library, queue: &Queue) -> Res<Texture> {
     const SIDE: i32 = 512;
@@ -384,7 +402,7 @@ impl Renderer {
         let water = kernel(&device, &shaders, "findWater");
         let bright = function(&shaders, "extractLight").ok_or_else(|| Error::new("extractLight is missing"))?;
         let ps = Pipelines {
-            meadow: make("meadow", Some("surface"), LIT)?,
+            meadow: make("meadow", Some("plainSurface"), LIT)?,
             meadow_light: make("meadowLight", None, DEPTH_ONLY)?,
             sky: make("full", Some("sky"), LIT)?,
             surface: make("solid", Some("surface"), LIT)?,
@@ -405,7 +423,7 @@ impl Renderer {
         crate::body_plan::ready()?;
         let humans = HumanDraw {
             surface: Some(make("humanBounds", Some("humanPixel"), LIT)?),
-            skin: Some(make("skinned", Some("surface"), LIT)?),
+            skin: Some(make("skinned", Some("plainSurface"), LIT)?),
             skin_depth: Some(make("skinnedShadow", None, DEPTH_ONLY)?),
             ..HumanDraw::default()
         };
@@ -423,6 +441,7 @@ impl Renderer {
             fine: texture(&device, 2016, 2016, DEPTH, false)?,
             local_shadow: texture(&device, 512, 512, DEPTH, false)?,
             leaves: draw_leaves(&device, &shaders, &queue)?,
+            grid: draw_grid(&device, &shaders, &queue)?,
             queue, shaders, ps, less,
             shadow_dirty: true, fixed_dirty: true, culling: true, last_sun: V3::ZERO,
             flowers:None, marker_count: 0, space: false, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
@@ -828,12 +847,12 @@ impl Renderer {
             if ps.water.is_some() { ensure(&mut ps.ms_terrain_depth, "geometry", None, DEPTH_ONLY_MS)?; }
             ensure(&mut ps.ms_sky, "full", Some("sky"), LIT_MS)?;
             ensure(&mut self.humans.ms_surface, "humanBounds", Some("humanPixel"), LIT_MS)?;
-            ensure(&mut self.humans.ms_skin, "skinned", Some("surface"), LIT_MS)?;
+            ensure(&mut self.humans.ms_skin, "skinned", Some("plainSurface"), LIT_MS)?;
             ensure(&mut ps.ms_surface, "solid", Some("surface"), LIT_MS)?;
             ensure(&mut ps.ms_pierced, "pierced", Some("piercedSurface"), LIT_MS)?;
             ensure(&mut ps.ms_marker, "geometry", Some("strikeMarker"), LIT_MS)?;
             ensure(&mut ps.ms_ground, "ground", Some("groundSurface"), LIT_MS)?;
-            ensure(&mut ps.ms_meadow, "meadow", Some("surface"), LIT_MS)?;
+            ensure(&mut ps.ms_meadow, "meadow", Some("plainSurface"), LIT_MS)?;
             next.ms_color = Some(transient(device, w, h, HDR, true)?);
             next.ms_depth = Some(transient(device, w, h, DEPTH, true)?);
         }
@@ -988,6 +1007,7 @@ impl Renderer {
         e.fragment_texture(Some(&self.shadow), 0);
         e.fragment_texture(Some(&self.fine), 6);
         e.fragment_texture(Some(&self.local_shadow), 4);
+        e.fragment_texture(Some(&self.grid), 8);
     }
     fn draw_scene(&self, cmd: &CommandsRef, u: &Uniforms, mirror: bool) {
         let mut u = *u;
