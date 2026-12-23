@@ -79,11 +79,12 @@ impl Batches {
     /// once and prefix the per-worker counts in source order, so workers
     /// write nonoverlapping ranges with the same tie order as a serial sort.
     ///
+    /// The clusters are finest within 128 m of `middle`.
     /// `classify` returns -1 to skip, 0 for fixed and 1 for anchored.
     /// `allocate(kind, count)` hands out the destination of each stream.
-    pub fn group<'a>(mesh: &Mesh, fixed: &mut Batches, mut anchors: Option<&mut Batches>,
+    pub fn group<'a>(mesh: &[Vertex], middle: V2, fixed: &mut Batches, mut anchors: Option<&mut Batches>,
                      classify: impl Fn(&Vertex) -> i32 + Sync, mut allocate: impl FnMut(usize, usize) -> &'a mut [Vertex]) {
-        let triangles = mesh.v.len() / 3;
+        let triangles = mesh.len() / 3;
         let jobs = 8.min(triangles.div_ceil(4096));
         let mut offsets = vec![0i32; jobs * 2 * BINS];
         let mut keys = vec![0u16; triangles];
@@ -93,12 +94,12 @@ impl Batches {
                 let (first, last) = (triangles * job / jobs, triangles * (job + 1) / jobs);
                 // SAFETY: each job owns its own counts and its own run of keys.
                 let (counts, keys) = unsafe { (offsets.range(job * 2 * BINS, (job + 1) * 2 * BINS), keys.range(first, last)) };
-                for (key, v) in keys.iter_mut().zip(mesh.v[3 * first..3 * last].chunks_exact(3)) {
+                for (key, v) in keys.iter_mut().zip(mesh[3 * first..3 * last].chunks_exact(3)) {
                     let kind = classify(&v[0]);
                     if kind < 0 { *key = u16::MAX; continue; }
                     let bin = |s: f32| clamp((s / 12.).floor() as i32 + 32, 0, 63) as usize;
-                    let x = bin(v[0].x + v[1].x + v[2].x);
-                    let z = bin(v[0].z + v[1].z + v[2].z);
+                    let x = bin(v[0].x + v[1].x + v[2].x - 3. * middle.x);
+                    let z = bin(v[0].z + v[1].z + v[2].z - 3. * middle.y);
                     let bucket = x + 64 * z + kind as usize * BINS;
                     *key = bucket as u16;
                     counts[bucket] += 3;
@@ -133,7 +134,7 @@ impl Batches {
                 // SAFETY: a job owns its offsets, and the prefix sums give every
                 // (bucket, job) pair a disjoint run of the destination.
                 let at = unsafe { offsets.range(job * 2 * BINS, (job + 1) * 2 * BINS) };
-                for (&key, v) in keys[first..last].iter().zip(mesh.v[3 * first..3 * last].chunks_exact(3)) {
+                for (&key, v) in keys[first..last].iter().zip(mesh[3 * first..3 * last].chunks_exact(3)) {
                     if key == u16::MAX { continue; }
                     let key = key as usize;
                     let start = at[key] as usize;

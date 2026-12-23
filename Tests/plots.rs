@@ -96,6 +96,15 @@ fn tidy(w: &World) {
     let mut fresh = f.index.clone();
     fresh.build(&f.standing, 0, false);
     assert!(fresh.bins == f.index.bins, "the index lost count of the trees");
+    let mut fresh = w.rock_index.clone();
+    fresh.build(&w.props, 0, true);
+    assert!(fresh.bins == w.rock_index.bins, "the index lost count of the rocks");
+    let mut fresh = w.stone_contact.clone();
+    fresh.build(&w.props);
+    for t in w.props.v.chunks_exact(3).step_by(7) {
+        let p = (t[0].pos() + t[1].pos() + t[2].pos()) / 3.;
+        assert!(fresh.height(w, p.xz(), p.y - 0.5) == w.stone_contact.height(w, p.xz(), p.y - 0.5), "rock at {p:?} holds nothing up");
+    }
     for (i, t) in f.trees.iter().enumerate() {
         let s = &f.spans[i];
         assert!((s.end - s.first) as usize == t.shape.v.len() && f.standing.v[s.first as usize..s.end as usize].iter().zip(&t.shape.v).all(|(a, b)| a.pos() == b.pos()), "tree {i} stands elsewhere");

@@ -1189,16 +1189,15 @@ impl<'a> Archive<'a> {
                 }
             }
             for m in &mut moved { fields!(self; *m); }
+            f.calm.fill(0);
             for (z, row) in f.awake.iter_mut().enumerate() {
                 let (mut low, mut high) = (*row as u64, (*row >> 64) as u64);
                 fields!(self; low, high);
                 *row = low as u128 | (high as u128) << 64;
                 check(side == 128 || *row >> side == 0)?;
                 for x in 0..side {
-                    let calm = &mut f.calm[z * side + x];
                     let slept = &mut f.slept[z * side + x];
-                    if *row >> x & 1 != 0 { fields!(self; *calm); *slept = [0., WaterSystem::NEVER]; continue; }
-                    *calm = 0;
+                    if *row >> x & 1 != 0 { *slept = [0., WaterSystem::NEVER]; continue; }
                     // Nothing flows through water that was never touched.
                     if moved[(z * side + x) / 8] >> ((z * side + x) % 8) & 1 == 0 { *slept = [0., WaterSystem::NEVER]; continue; }
                     fields!(self; slept[0], slept[1]);

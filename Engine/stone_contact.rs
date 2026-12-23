@@ -52,12 +52,16 @@ struct Detail { lists: Vec<Vec<u32>>, windows: Vec<Vec<u32>> }
 pub struct StoneOverlap { pub point: V3, pub normal: V3, pub gap: f32 }
 impl Default for StoneOverlap { fn default() -> StoneOverlap { StoneOverlap { point: V3::ZERO, normal: V3::ZERO, gap: 0.0015 } } }
 
+struct Span { x0: i32, x1: i32, z0: i32, z1: i32, high: f32 }
+
 /// Project the rendered stone faces into a compact horizontal search grid.
 /// Per-face gradients preserve the actual planes including sloping edges.
 /// Support displacement is read at contact time, so excavation doesn't
 /// require rebuilding the index or baking the current bed into the mesh.
 #[derive(Clone, Default, Debug)]
 pub struct StoneContact { detail: Vec<Detail>, faces: Vec<Face>, slots: Vec<u32>, cells: Vec<Cell>, lift: f32,
+    /// Where each face begins in the mesh. Only kept for wide land.
+    corners: Vec<u32>,
     /// Land wider than the grid. The grid then repeats, and every face is
     /// still tested where it really is.
     pub wide: bool }
@@ -79,31 +83,16 @@ impl StoneContact {
     pub fn max_lift(&mut self, amount: f32) { self.lift = max(0., amount); }
     pub fn build(&mut self, mesh: &Mesh) {
         self.faces.clear();
+        self.corners.clear();
         self.detail.clear();
         self.cells.clear();
         self.cells.resize((WIDTH * WIDTH) as usize, EMPTY);
-        struct Span { x0: i32, x1: i32, z0: i32, z1: i32 }
-        let mut spans: Vec<Span> = vec![];
-        for t in mesh.v.chunks_exact(3) {
-            let (a, b, c) = (&t[0], &t[1], &t[2]);
-            if a.attrs & 255 != STONE { continue; }
-            let (x0, x1) = self.span(min3(a.x, b.x, c.x), max3(a.x, b.x, c.x));
-            let (z0, z1) = self.span(min3(a.z, b.z, c.z), max3(a.z, b.z, c.z));
-            if x1 < x0 || z1 < z0 { continue; }
-            let (v, w) = (v2(b.x - a.x, b.z - a.z), v2(c.x - a.x, c.z - a.z));
-            let determinant = v.x * w.y - v.y * w.x;
-            if determinant.abs() < 1.0e-10 { continue; }
-            let high = max3(a.y, b.y, c.y);
-            let p = v2(a.x, a.z);
-            let (du, dv) = (v2(w.y, -w.x) / determinant, v2(-v.y, v.x) / determinant);
-            let slope = du * (b.y - a.y) + dv * (c.y - a.y);
-            self.faces.push(Face { start: p, u: du, v: dv, y: a.y, dy: b.y - a.y, dz: c.y - a.y, anchor: a.attrs >> 16, high,
-                lo: vmin(p, vmin(p + v, p + w)), hi: vmax(p, vmax(p + v, p + w)), normal: unit(v3(-slope.x, 1., -slope.y)) });
-            spans.push(Span { x0, x1, z0, z1 });
-            for j in z0..=z1 {
-                for i in x0..=x1 {
+        let spans = self.project(mesh, 0);
+        for s in &spans {
+            for j in s.z0..=s.z1 {
+                for i in s.x0..=s.x1 {
                     let bin = &mut self.cells[slot(i, j)];
-                    bin.high = max(bin.high, high);
+                    bin.high = max(bin.high, s.high);
                     bin.end += 1;
                 }
             }
@@ -149,6 +138,56 @@ impl StoneContact {
                 self.detail.push(fine);
                 bin.sub = self.detail.len() as u32;
             }
+        }
+    }
+    /// Add the stone faces of the mesh from one corner on.
+    fn project(&mut self, mesh: &Mesh, first: usize) -> Vec<Span> {
+        let mut spans: Vec<Span> = vec![];
+        for (k, t) in mesh.v[first..].chunks_exact(3).enumerate() {
+            let (a, b, c) = (&t[0], &t[1], &t[2]);
+            if a.attrs & 255 != STONE { continue; }
+            let (x0, x1) = self.span(min3(a.x, b.x, c.x), max3(a.x, b.x, c.x));
+            let (z0, z1) = self.span(min3(a.z, b.z, c.z), max3(a.z, b.z, c.z));
+            if x1 < x0 || z1 < z0 { continue; }
+            let (v, w) = (v2(b.x - a.x, b.z - a.z), v2(c.x - a.x, c.z - a.z));
+            let determinant = v.x * w.y - v.y * w.x;
+            if determinant.abs() < 1.0e-10 { continue; }
+            let high = max3(a.y, b.y, c.y);
+            let p = v2(a.x, a.z);
+            let (du, dv) = (v2(w.y, -w.x) / determinant, v2(-v.y, v.x) / determinant);
+            let slope = du * (b.y - a.y) + dv * (c.y - a.y);
+            self.faces.push(Face { start: p, u: du, v: dv, y: a.y, dy: b.y - a.y, dz: c.y - a.y, anchor: a.attrs >> 16, high,
+                lo: vmin(p, vmin(p + v, p + w)), hi: vmax(p, vmax(p + v, p + w)), normal: unit(v3(-slope.x, 1., -slope.y)) });
+            if self.wide { self.corners.push((first + 3 * k) as u32); }
+            spans.push(Span { x0, x1, z0, z1, high });
+        }
+        spans
+    }
+    /// `build` after a change to the mesh from one corner on.
+    pub fn follow(&mut self, mesh: &Mesh, first: usize) {
+        if !self.wide || first == 0 || self.cells.is_empty() { return self.build(mesh); }
+        let keep = self.corners.partition_point(|&c| (c as usize) < first);
+        self.corners.truncate(keep);
+        self.faces.truncate(keep);
+        let spans = self.project(mesh, first);
+        let mut added: Vec<(u32, u32)> = Vec::new();
+        for (k, s) in spans.iter().enumerate() {
+            for j in s.z0..=s.z1 { for i in s.x0..=s.x1 {
+                let at = slot(i, j);
+                self.cells[at].high = max(self.cells[at].high, s.high);
+                added.push((at as u32, (keep + k) as u32));
+            } }
+        }
+        added.sort_unstable();
+        let old = std::mem::take(&mut self.slots);
+        self.slots.reserve(old.len() + added.len());
+        let mut added = added.into_iter().peekable();
+        for (at, bin) in self.cells.iter_mut().enumerate() {
+            let faces = &old[bin.first as usize..bin.end as usize];
+            bin.first = self.slots.len() as u32;
+            self.slots.extend_from_slice(&faces[..faces.partition_point(|&k| (k as usize) < keep)]);
+            while let Some((_, k)) = added.next_if(|a| a.0 as usize == at) { self.slots.push(k); }
+            bin.end = self.slots.len() as u32;
         }
     }
     pub fn may_touch(&self, p: V3, r: f32) -> bool {

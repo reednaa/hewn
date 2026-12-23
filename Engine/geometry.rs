@@ -93,13 +93,17 @@ impl Geometry {
     /// Publish `mesh` in spatial clusters. With `anchored`, `classify`
     /// divides the triangles between both streams, see `Batches::group`.
     pub fn group(&mut self, anchored: Option<&mut Geometry>, device: &DeviceRef, mesh: &Mesh, classify: impl Fn(&Vertex) -> i32 + Sync) -> Res {
+        self.group_near(V2::ZERO, anchored, device, &mesh.v, classify)
+    }
+    /// `group` for a part of a mesh around `middle`.
+    pub fn group_near(&mut self, middle: V2, anchored: Option<&mut Geometry>, device: &DeviceRef, mesh: &[Vertex], classify: impl Fn(&Vertex) -> i32 + Sync) -> Res {
         let mut failure = None;
         let mut spare = [Vec::new(), Vec::new()];
         let mut spares = spare.each_mut().map(Some);
         let (mut second, mut anchors) = (None, None);
         if let Some(g) = anchored { second = Some((&mut g.vertices, &mut g.count)); anchors = Some(&mut g.batches); }
         let mut streams = [Some((&mut self.vertices, &mut self.count)), second];
-        Batches::group(mesh, &mut self.batches, anchors, classify, |kind, n| {
+        Batches::group(mesh, middle, &mut self.batches, anchors, classify, |kind, n| {
             let (vertices, count) = streams[kind].take().unwrap();
             allocate(device, vertices, count, n).unwrap_or_else(|e| {
                 // Finish the sort in memory that is never drawn, then report.

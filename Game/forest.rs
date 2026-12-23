@@ -276,10 +276,12 @@ impl Forest {
         self.windup.as_mut().unwrap().advance();
     }
     /// Refresh the contact mesh of everything at rest. `roots` includes the trees.
-    pub fn rebuild(&mut self, roots: bool) { self.rebuild_from(roots,0); }
+    pub fn rebuild(&mut self, roots: bool) { self.rebuild_from(roots,0,None); }
+    /// `rebuild` after a change to no other trees than these.
+    pub(crate) fn rebuild_trees(&mut self, changed: &[std::ops::Range<usize>]) { self.rebuild_from(true, 0, Some(changed)); }
     // Only tick_wood can certify a stable prefix. Edits, archive loads and
     // reordering through the public rebuild API always invalidate every body.
-    fn rebuild_from(&mut self, roots: bool, mut first_body:usize) {
+    fn rebuild_from(&mut self, roots: bool, mut first_body:usize, changed: Option<&[std::ops::Range<usize>]>) {
         let roots = roots || self.root_revision == 0 || self.root_spans as usize != self.trees.len();
         let (standing, spans) = (&mut self.standing, &mut self.spans);
         let revision = self.revision + 1;
@@ -303,7 +305,13 @@ impl Forest {
             let kept: Vec<bool> = {
                 let mut kept = vec![false; self.trees.len()];
                 let (trees, spans, v) = (&self.trees, &*spans, &standing.v);
-                work_each(&mut kept, |i, kept| *kept = spans.get(i).is_some_and(|s| s.id == trees[i].shape.tree_id && same(&v[s.first as usize..s.end as usize], &trees[i].shape.v)));
+                if let Some(changed) = changed {
+                    let old = spans.len().min(kept.len());
+                    kept[..old].fill(true);
+                    for r in changed { kept[r.clone()].fill(false); }
+                } else {
+                    work_each(&mut kept, |i, kept| *kept = spans.get(i).is_some_and(|s| s.id == trees[i].shape.tree_id && same(&v[s.first as usize..s.end as usize], &trees[i].shape.v)));
+                }
                 kept
             };
             if self.loose {
@@ -989,7 +997,7 @@ impl Forest {
         f.wood = wood;
         let undated = |m: &Mesh| m.scars.iter().any(|s| s.born == 0);
         if f.wood.iter().any(|p| undated(&p.shape)) { f.date(); }
-        if changed { f.rebuild_from(false, if crate::scheduler::config().reference { 0 } else { first }); }
+        if changed { f.rebuild_from(false, if crate::scheduler::config().reference { 0 } else { first }, None); }
     }
     fn tick_wood<W: ForestWorld + ?Sized>(w: &mut W, wood: &mut Vec<Downwood>, dt: f32, breeze: Option<f32>, first: &mut usize) -> bool {
         let mut changed = false;

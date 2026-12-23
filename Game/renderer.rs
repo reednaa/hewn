@@ -212,6 +212,63 @@ pub(crate) struct Snapshot {
     pub version: u64, u: Uniforms, sun: V3, valley: bool, bed_revision: i32, hud: bool,
 }
 
+/// A stretch of a mesh that grows with the land, sorted for drawing.
+#[derive(Default)]
+pub struct Part {
+    /// Where it ends in the mesh, and a sum over what it holds.
+    end: usize,
+    sum: u64,
+    pub fixed: Geometry,
+    pub anchored: Geometry,
+    /// Bounds of each anchored group on untouched ground, and its anchors.
+    footing: Vec<(Bounds, Vec<u32>)>,
+    /// Which of the fixed groups have leaves to cut out.
+    leafy: Vec<bool>,
+}
+/// What was written to a geometry.
+fn written(g: &Geometry) -> &[Vertex] {
+    // SAFETY: only called once the stream was written, and it is only read from there on.
+    g.vertices.as_ref().map_or(&[][..], |b| unsafe { b.slice::<Vertex>(g.count as usize) })
+}
+impl Part {
+    /// Corners in a part of a wide land.
+    const SIZE: usize = 180_000;
+    /// Follow a mesh, and group only the parts that changed. New land comes
+    /// last, so it leaves the others alone. `solid` ends what stays in place.
+    fn follow(parts: &mut Vec<Part>, device: &DeviceRef, v: &[Vertex], solid: usize, wide: bool, classify: impl Fn(&Vertex) -> i32 + Sync) -> Res {
+        let mut ends: Vec<usize> = Vec::new();
+        if wide { ends.extend((1..solid.div_ceil(Self::SIZE)).map(|i| i * Self::SIZE)); }
+        if solid > 0 { ends.push(solid); }
+        if v.len() > solid { ends.push(v.len()); }
+        parts.resize_with(ends.len(), Part::default);
+        let mut sums = vec![0u64; ends.len()];
+        let ranges: Vec<std::ops::Range<usize>> = ends.iter().enumerate().map(|(i, &e)| if i > 0 { ends[i - 1] } else { 0 }..e).collect();
+        work_each(&mut sums, |i, sum| *sum = v[ranges[i].clone()].iter().fold(ranges[i].start as u64 + 1, |h, v| {
+            let word = |a: u32, b: u32| a as u64 | (b as u64) << 32;
+            [word(v.x.to_bits(), v.y.to_bits()), word(v.z.to_bits(), v.albedo), word(v.normal, v.attrs)].iter()
+                .fold(h, |h, w| (h.rotate_left(5) ^ w).wrapping_mul(0x517cc1b727220a95))
+        }));
+        for ((r, range), sum) in parts.iter_mut().zip(ranges).zip(sums) {
+            if r.end == range.end && r.sum == sum { continue; }
+            let v = &v[range.clone()];
+            let (lo, hi) = v.iter().fold((V2::splat(f32::INFINITY), V2::splat(f32::NEG_INFINITY)), |(lo, hi), v| (vmin(lo, v.pos().xz()), vmax(hi, v.pos().xz())));
+            let middle = if wide { v2(((lo.x + hi.x) * 0.125).round(), ((lo.y + hi.y) * 0.125).round()) * 4. } else { V2::ZERO };
+            r.fixed.group_near(middle, Some(&mut r.anchored), device, v, &classify)?;
+            let v = written(&r.anchored);
+            r.footing = r.anchored.batches.groups.iter().map(|g| {
+                let mut anchors: Vec<u32> = v[g.start as usize..(g.start + g.count) as usize].iter().map(Vertex::anchor).filter(|&a| a != 0).collect();
+                anchors.sort_unstable();
+                anchors.dedup();
+                (g.bounds, anchors)
+            }).collect();
+            let v = written(&r.fixed);
+            r.leafy = r.fixed.batches.groups.iter().map(|g| v[g.start as usize..(g.start + g.count) as usize].iter().any(cutout)).collect();
+            (r.end, r.sum) = (range.end, sum);
+        }
+        Ok(())
+    }
+}
+
 pub struct Renderer {
     pub humans: HumanDraw,
     flowers: Option<crate::flower_compute::Flowers>,
@@ -245,8 +302,8 @@ pub struct Renderer {
     pub culling: bool,
     last_sun: V3,
     less: DepthState,
-    pub terrain: Geometry, pub objects: Geometry, pub anchored: Geometry, pub moving: Geometry, pub litter: Geometry,
-    pub fragments: Geometry, pub pickups: Geometry, pub structures: Geometry, pub baskets: Geometry,
+    pub terrain: Geometry, pub moving: Geometry, pub litter: Geometry,
+    pub fragments: Geometry, pub structures: Geometry, pub baskets: Geometry,
     pub forest: TreeBuffers,
     pub wounds: Geometry,
     pub downwood: TreeBuffers,
@@ -262,8 +319,8 @@ pub struct Renderer {
     /// How far this view resolves compared with 60 degrees over 1440 lines,
     /// and the eye it is for.
     reach: f32, eye: V3,
-    /// Which clusters of `pickups` have leaves to cut out.
-    leafy: Vec<bool>,
+    pub pickups: Vec<Part>,
+    last_pickups: i32,
     last_structure: i32,
     last_stone: i32,
     /// Corners in the mesh of rocks and flowers when it was last seen.
@@ -292,7 +349,7 @@ pub struct Renderer {
     supports: Option<Buffer>,
     anchors: Option<Buffer>,
     /// Bounds of each cluster of `anchored` as generated, and its anchors.
-    footing: Vec<(Bounds, Vec<u32>)>,
+    pub rocks: Vec<Part>,
     last_bed: i32,
     pub frame: Targets,
     previous: Uniforms,
@@ -467,15 +524,15 @@ impl Renderer {
             leaves: draw_leaves(&device, &shaders, &queue)?,
             queue, shaders, ps, less,
             shadow_dirty: true, fixed_dirty: true, culling: true, last_sun: V3::ZERO,
-            flowers:None, marker_count: 0, space: false, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
-            litter: Geometry::default(), fragments: Geometry::default(), pickups: Geometry::default(), structures: Geometry::default(),
-            baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), downwood: TreeBuffers::default(), grove: Grove::default(), reduced: true, waits: false, forms: Vec::new(), reach: 1., eye: V3::ZERO, leafy: Vec::new(),
+            flowers:None, marker_count: 0, space: false, terrain: Geometry::default(), moving: Geometry::default(),
+            litter: Geometry::default(), fragments: Geometry::default(), pickups: Vec::new(), last_pickups: -1, structures: Geometry::default(),
+            baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), downwood: TreeBuffers::default(), grove: Grove::default(), reduced: true, waits: false, forms: Vec::new(), reach: 1., eye: V3::ZERO,
             last_structure: -1, last_stone: -1, rock_corners: 0, grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
             debris, active, stem_slot: Vec::new(), water: ReflectionWindow::default(), look: 1, inspect: 0,
             stems: None, retained: None, last_grass: -1, stem_count: 0, grown: 0,
             edits: (0..PATCH_COUNT).map(|_| Geometry::default()).collect(), horizon: Geometry::default(),
             far_patch: vec![Cluster::default(); PATCH_COUNT], detail: vec![false; PATCH_COUNT],
-            shadow_center: V2::ZERO, shadow_height: 1., supports: None, anchors: None, footing: Vec::new(), last_bed: -1,
+            shadow_center: V2::ZERO, shadow_height: 1., supports: None, anchors: None, rocks: Vec::new(), last_bed: -1,
             frame: Targets::default(), previous: Uniforms::default(), sequence: 0,
             device,
         })
@@ -687,21 +744,11 @@ impl Renderer {
         if self.last_stone == w.stone_damage.revision { return Ok(()); }
         // Each triangle has one material and one anchor ID.
         let flowers = &w.meadow.flowers;
-        self.objects.group(Some(&mut self.anchored), &self.device, &w.props, |v| {
+        // Surfaces exposed by damage come after all original rock.
+        Part::follow(&mut self.rocks, &self.device, &w.props.v, w.stone_damage.original(&w.props), w.plots.used(), |v| {
             let anchor = v.anchor();
             if anchor == 0 { 0 } else if flowers.stem(anchor) >= 0 { -1 } else { 1 }
         })?;
-        self.footing.clear();
-        if let Some(b) = &self.anchored.vertices {
-            // SAFETY: the stream was written above and is only read from here on.
-            let v = unsafe { b.slice::<Vertex>(self.anchored.count as usize) };
-            self.footing.extend(self.anchored.batches.groups.iter().map(|g| {
-                let mut anchors: Vec<u32> = v[g.start as usize..(g.start + g.count) as usize].iter().map(Vertex::anchor).filter(|&a| a != 0).collect();
-                anchors.sort_unstable();
-                anchors.dedup();
-                (g.bounds, anchors)
-            }));
-        }
         self.last_stone = w.stone_damage.revision;
         self.fixed_dirty = true;
         self.shadow_dirty = true;
@@ -797,8 +844,8 @@ impl Renderer {
         }
     }
     pub fn triangles(&self) -> i32 {
-        let mut vertices = self.terrain.count + self.objects.count + self.anchored.count + self.forest.count + self.downwood.count
-            + self.fragments.count + self.pickups.count + self.structures.count + self.baskets.count;
+        let mut vertices = self.terrain.count + self.rocks.iter().map(|r| r.fixed.count + r.anchored.count).sum::<i32>() + self.forest.count + self.downwood.count
+            + self.fragments.count + self.pickups.iter().map(|p| p.fixed.count).sum::<i32>() + self.structures.count + self.baskets.count;
         for j in 0..PATCH_COUNT { vertices += if self.detail[j] { self.edits[j].count } else { self.far_patch[j].count }; }
         vertices / 3 + self.stem_count as i32 * 6
     }
@@ -808,23 +855,25 @@ impl Renderer {
         let device = &self.device;
         self.litter.append(device, &w.litter.mesh, w.litter.revision, upload.submitted.as_ref())?;
         let mut fixed = false;
-        let mut refresh = |g: &mut Geometry, mesh: &Mesh, revision: i32, spread: bool| -> Res {
+        if self.last_pickups != w.survival.revision {
+            let v = &w.survival.mesh.v;
+            Part::follow(&mut self.pickups, device, v, v.len(), w.plots.used(), |_| 0)?;
+            // A small landscape shows all of them.
+            if w.terrain.is_none() { for p in &mut self.pickups { p.fixed.batches.groups.clear(); } }
+            self.last_pickups = w.survival.revision;
+            fixed = true;
+        }
+        let mut refresh = |g: &mut Geometry, mesh: &Mesh, revision: i32| -> Res {
             if g.revision == revision { return Ok(()); }
-            if spread { g.group(None, device, mesh, |_| 0)?; }
-            else { g.batches.groups.clear(); g.set(device, mesh)?; }
+            g.batches.groups.clear();
+            g.set(device, mesh)?;
             g.revision = revision;
             fixed = true;
             Ok(())
         };
-        if self.pickups.revision != w.survival.revision {
-            refresh(&mut self.pickups, &w.survival.mesh, w.survival.revision, w.terrain.is_some())?;
-            // SAFETY: the stream was written above and is only read from here on.
-            let v = self.pickups.vertices.as_ref().map_or(&[][..], |b| unsafe { b.slice::<Vertex>(self.pickups.count as usize) });
-            self.leafy = self.pickups.batches.groups.iter().map(|g| v[g.start as usize..(g.start + g.count) as usize].iter().any(cutout)).collect();
-        }
-        refresh(&mut self.baskets, &w.storage.mesh, w.storage.revision, false)?;
-        refresh(&mut self.wounds, &w.forest.wounds, w.forest.revision, false)?;
-        refresh(&mut self.structures, &w.housing.solids, w.housing.revision, false)?;
+        refresh(&mut self.baskets, &w.storage.mesh, w.storage.revision)?;
+        refresh(&mut self.wounds, &w.forest.wounds, w.forest.revision)?;
+        refresh(&mut self.structures, &w.housing.solids, w.housing.revision)?;
         if self.forest.revision != w.forest.root_revision {
             self.forest.sync(device, &w.forest, true)?;
             self.forest.revision = w.forest.root_revision;
@@ -847,7 +896,7 @@ impl Renderer {
         self.anchors = upload.anchors.clone().or_else(|| self.supports.clone());
         // A rock follows the ground that carries it. Its bounds take the same
         // shift as the vertices do, or a sunken rock would lose its shadow.
-        for (group, (rest, anchors)) in self.anchored.batches.groups.iter_mut().zip(&self.footing) {
+        for (group, (rest, anchors)) in self.rocks.iter_mut().flat_map(|r| r.anchored.batches.groups.iter_mut().zip(&r.footing)) {
             let (lo, hi) = anchors.iter().map(|&a| w.anchor_support(a).x).fold((0f32, 0f32), |(lo, hi), y| (min(lo, y), max(hi, y)));
             group.bounds = Bounds { lo: rest.lo + Y * lo, hi: rest.hi + Y * hi };
         }
@@ -871,10 +920,10 @@ impl Renderer {
         if pass != Pass::Editable {
             let opaque = pass == Pass::Opaque;
             self.terrain.draw(e, view);
-            self.objects.draw(e, view);
+            for r in &self.rocks { r.fixed.draw(e, view); }
             if opaque { self.valley_draw.far.draw_plants(e, view, self.valley_draw.eye); }
             self.draw_trees(e, trees, if opaque { Tissue::Wood } else { Tissue::All }, ms);
-            if opaque { self.draw_pickups(e, view, ms, false); } else { self.pickups.draw(e, view); }
+            if opaque { self.draw_pickups(e, view, ms, false); } else { for p in &self.pickups { p.fixed.draw(e, view); } }
             self.structures.draw(e, None);
             self.baskets.draw(e, None);
         }
@@ -886,7 +935,7 @@ impl Renderer {
         self.draw_ground(e, view, flat);
         if flat { e.setRenderPipelineState(if ms { self.ps.ms_surface.as_ref().unwrap() } else { &self.ps.surface }); }
         e.vertex_buffer(self.anchors.as_ref(), 0, 2);
-        self.anchored.draw(e, view);
+        for r in &self.rocks { r.anchored.draw(e, view); }
         e.vertex_buffer(self.supports.as_ref(), 0, 2);
         if pass == Pass::Opaque {
             self.litter.draw(e, None);
@@ -1006,21 +1055,29 @@ impl Renderer {
     }
     /// What lies loose on the ground, up to where it is too small to see.
     fn draw_pickups(&self, e: &EncoderRef, view: Option<&Frustum>, ms: bool, leaves: bool) {
-        let groups = &self.pickups.batches.groups;
-        if groups.is_empty() || !self.reduced { self.pickups.draw(e, view); return; }
-        e.vertex_buffer(self.pickups.vertices.as_ref(), 0, 0);
+        if !self.reduced { for p in &self.pickups { p.fixed.draw(e, view); } return; }
         let range = FORAGE * self.reach;
         let mut fading = Vec::new();
-        for (g, _) in groups.iter().zip(&self.leafy).filter(|(g, leafy)| (**leafy || !leaves) && view.is_none_or(|v| v.sees(&g.bounds))) {
-            let (lo, hi) = (g.bounds.lo - self.eye, g.bounds.hi - self.eye);
-            if length(vmax(vabs(lo), vabs(hi))) < range.x { e.triangles(g.start as usize, g.count as usize); }
-            else if length(vmax(vmax(lo, -hi), V3::ZERO)) < range.y { fading.push(g); }
+        for (k, p) in self.pickups.iter().enumerate() {
+            if p.fixed.batches.groups.is_empty() { p.fixed.draw(e, view); continue; }
+            let mut bound = false;
+            for (g, _) in p.fixed.batches.groups.iter().zip(&p.leafy).filter(|(g, leafy)| (**leafy || !leaves) && view.is_none_or(|v| v.sees(&g.bounds))) {
+                let (lo, hi) = (g.bounds.lo - self.eye, g.bounds.hi - self.eye);
+                if length(vmax(vabs(lo), vabs(hi))) < range.x {
+                    if !std::mem::replace(&mut bound, true) { e.vertex_buffer(p.fixed.vertices.as_ref(), 0, 0); }
+                    e.triangles(g.start as usize, g.count as usize);
+                } else if length(vmax(vmax(lo, -hi), V3::ZERO)) < range.y { fading.push((k, g)); }
+            }
         }
         if fading.is_empty() { return; }
         let ps = if ms { self.ps.ms_grove.as_ref().expect("multisampled trees") } else { &self.ps.grove };
         e.setRenderPipelineState(if leaves { &ps.scattered_leaves } else { &ps.scattered });
         e.vertex_bytes(&range, 4);
-        for g in fading { e.triangles(g.start as usize, g.count as usize); }
+        let mut bound = usize::MAX;
+        for (k, g) in fading {
+            if std::mem::replace(&mut bound, k) != k { e.vertex_buffer(self.pickups[k].fixed.vertices.as_ref(), 0, 0); }
+            e.triangles(g.start as usize, g.count as usize);
+        }
         self.bind(e, ms, leaves);
     }
     /// The ordinary pipeline of the opaque pass or of its cut-out leaves.
@@ -1175,9 +1232,10 @@ impl Renderer {
         self.litter = Geometry::default();
         self.last_structure = -1;
         for t in [&mut self.forest, &mut self.downwood] { *t = TreeBuffers { revision: -1, ..TreeBuffers::default() }; }
-        for g in [&mut self.fragments, &mut self.pickups, &mut self.structures, &mut self.baskets] { g.revision = -1; }
+        for g in [&mut self.fragments, &mut self.structures, &mut self.baskets] { g.revision = -1; }
         self.terrain.group(None, &self.device, &w.land, |_| 0)?;
         self.last_stone = -1;
+        self.last_pickups = -1;
         self.valley_draw.reset(&self.device, w)?;
         if w.terrain.is_none() { self.base_ground(&w.bed)?; }
         self.focus_ground(w, w.camera(0.).p)?;

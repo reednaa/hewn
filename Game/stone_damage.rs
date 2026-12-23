@@ -165,6 +165,8 @@ impl StoneDamage {
         }
         self.revision += 1;
     }
+    /// Corners of the rock before any was struck. Exposed surfaces follow.
+    pub(crate) fn original(&self, m: &Mesh) -> usize { if self.rocks.is_empty() { m.v.len() } else { self.base_size.min(m.v.len()) } }
     /// Take the exposed surfaces off the end of the mesh, so that more rock
     /// can be added after the original faces. Returns where it begins.
     pub(crate) fn open_end(&mut self, m: &mut Mesh) -> usize {

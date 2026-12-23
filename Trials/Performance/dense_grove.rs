@@ -122,9 +122,11 @@ fn main() -> Res {
     r.upload(&w)?;
     eprintln!("{density} trees per hectare, {trees} in all, uploaded in {:.0} ms, Metal {:.0} MiB", (seconds() - begin) * 1000.,
         hewn::metal::MTLDevice::currentAllocatedSize(&*r.device) as f64 / 1048576.);
-    let streams = [("terrain", &r.terrain), ("objects", &r.objects), ("anchored", &r.anchored), ("litter", &r.litter), ("fragments", &r.fragments),
-        ("pickups", &r.pickups), ("structures", &r.structures), ("baskets", &r.baskets), ("wounds", &r.wounds)];
+    let streams = [("terrain", &r.terrain), ("litter", &r.litter), ("fragments", &r.fragments),
+        ("structures", &r.structures), ("baskets", &r.baskets), ("wounds", &r.wounds)];
     let mut counts: Vec<(&str, i32)> = streams.iter().map(|(n, g)| (*n, g.count / 3)).collect();
+    let sum = |parts: &[Part]| parts.iter().map(|p| (p.fixed.count + p.anchored.count) / 3).sum();
+    counts.extend([("rocks", sum(&r.rocks)), ("pickups", sum(&r.pickups))]);
     counts.extend([("standing", r.forest.count / 3), ("downwood", r.downwood.count / 3), ("moving", w.moving.v.len() as i32 / 3), ("blades", w.meadow.stems.len() as i32 * 6), ("flower heads", w.meadow.flowers.heads.len() as i32)]);
     eprintln!("resident triangles {counts:?}");
     let dst = r.texture(width, height, Renderer::PIXEL, true)?;

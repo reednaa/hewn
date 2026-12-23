@@ -206,7 +206,11 @@ impl Plots {
             w.plots.asleep[k as usize] = true;
         }
         w.plots.revision += 1;
-        w.forest.rebuild(true);
+        Self::rebuild(w, list);
+    }
+    fn rebuild(w: &mut World, list: &[i32]) {
+        let changed: Vec<_> = list.iter().filter(|&&k| w.plots.done[k as usize]).map(|&k| w.plots.range(k as usize)).collect();
+        w.forest.rebuild_trees(&changed);
     }
     /// Give sleeping plants their wood back. The caller rebuilds the forest.
     fn wake(w: &mut World, g: &WorldGenerator, list: &[i32]) {
@@ -239,7 +243,7 @@ impl Plots {
         w.plots.revision += 1;
         if !old.is_empty() {
             Self::wake(w, g, &old);
-            if list.is_empty() { w.forest.rebuild(true); }
+            Self::rebuild(w, &old);
         }
         if list.is_empty() { return Ok(()); }
         Self::fresh(w, g, &list, false)
@@ -247,7 +251,7 @@ impl Plots {
     /// Append plots that never grew before. `asleep` leaves out their wood.
     fn fresh(w: &mut World, g: &WorldGenerator, list: &[i32], asleep: bool) -> Res {
         let e = Ecology::new(g);
-        w.stone_damage.open_end(&mut w.props);
+        let kept = w.stone_damage.open_end(&mut w.props);
         let mut grown = Ok(());
         for &k in list {
             w.plots.done[k as usize] = true;
@@ -268,11 +272,11 @@ impl Plots {
         }
         w.stone_damage.close_end(&mut w.props);
         w.meadow.revision += 1;
-        w.forest.rebuild(true);
+        Self::rebuild(w, list);
         let (mut lo, mut hi) = (V2::splat(f32::INFINITY), V2::splat(f32::NEG_INFINITY));
         for &k in list { lo = vmin(lo, w.plots.low(k)); hi = vmax(hi, w.plots.low(k) + SIDE as f32); }
         // A rock may lean over the edge of its plot.
-        w.index_rocks_near(lo - 5., hi + 5.);
+        w.index_rocks_from(kept, lo - 5., hi + 5.);
         w.update_cover();
         WaterSystem::barriers(w);
         grown

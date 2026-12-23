@@ -32,7 +32,7 @@ fn main() -> Res {
     let mut eye = w.spawn;
     let (mut step, mut draw, mut gpu, mut all) = (vec![], vec![], vec![], vec![]);
     let dry = |w: &World, p: V2| w.water.height(p) < w.ground(p.x, p.y) + 0.3 && 500. - max(p.x.abs(), p.y.abs()) > 30.;
-    println!("metres,step,draw,gpu,frame (each p50/p95/max ms),plots,trees,triangles,metal_mib");
+    println!("metres,step,draw,gpu,frame (each p50/p95/max ms),plots,trees,triangles,metal_mib,water,wood");
     // A run of 5 m/s at 60 frames a second.
     const STRIDE: f32 = 5. / 60.;
     let frames = (metres / STRIDE) as i32;
@@ -63,8 +63,9 @@ fn main() -> Res {
         all.push(max(world as f32 + cost.0 as f32, cost.1 as f32) as f64);
         let every = (100. / STRIDE) as i32;
         if k % every == every - 1 || k == frames {
-            println!("{:.0},{},{},{},{},{},{},{},{:.0}", k as f32 * STRIDE, row(&mut step), row(&mut draw), row(&mut gpu), row(&mut all),
-                w.plots.grown.len(), w.forest.trees.len(), r.triangles(), r.device.currentAllocatedSize() as f64 / 1048576.);
+            println!("{:.0},{},{},{},{},{},{},{},{:.0},{},{}", k as f32 * STRIDE, row(&mut step), row(&mut draw), row(&mut gpu), row(&mut all),
+                w.plots.grown.len(), w.forest.trees.len(), r.triangles(), r.device.currentAllocatedSize() as f64 / 1048576.,
+                w.water.waking().unwrap_or(0), w.forest.wood.iter().filter(|b| b.moving()).count());
             for v in [&mut step, &mut draw, &mut gpu, &mut all] { v.clear(); }
             if let Some(dir) = args.get(4) {
                 std::fs::create_dir_all(dir)?;

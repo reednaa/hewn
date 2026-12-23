@@ -95,6 +95,8 @@ pub struct World {
     pub rock_revision: i32,
     /// Where rock changed since the water last looked at it.
     pub(crate) rock_changes: Vec<(V2, V2)>,
+    /// The first corner of `props` that changed since the water last looked.
+    pub(crate) rocks_kept: usize,
     pub moving: Mesh,
     pub(crate) deferred_heads: Option<usize>,
     pub style: BedStyle,
@@ -168,7 +170,7 @@ impl World {
             arm: Forearm::default(), sitter: None, body: anatomy::Human::default(), figures: Vec::new(), actions: Actions::default(), ordnance: Default::default(), room: None, drill: None, notebook: work::Notebook::default(), book_clock: 0., limbing: None, breaking: None, carving: Default::default(),
             structure_revision: 0, built: RefCell::default(), built_stamp: Cell::new(None), frame_hit: WoodImpact::default(), support_mask: Vec::new(),
             anchor_cells: Vec::new(), anchor_stone: Vec::new(), trunks: Vec::new(), plots: Default::default(), support_revision: -1, covered: Vec::new(), aim: AimCache::default(),
-            rock_revision: 0, rock_changes: Vec::new(), deferred_heads:None, moving: Mesh::default(), style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),
+            rock_revision: 0, rock_changes: Vec::new(), rocks_kept: 0, deferred_heads:None, moving: Mesh::default(), style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),
         }
     }
     /// The eye of the picture. The view around a body stays inside its room.
@@ -267,11 +269,14 @@ impl World {
     const BOULDER: f32 = 5.;
     pub fn index_rocks(&mut self) { self.index_rocks_near(V2::splat(f32::NEG_INFINITY), V2::splat(f32::INFINITY)); }
     /// Index all rock again after a change between two corners.
-    pub fn index_rocks_near(&mut self, low: V2, high: V2) {
+    pub fn index_rocks_near(&mut self, low: V2, high: V2) { self.index_rocks_from(0, low, high); }
+    /// The same where the mesh only changed from one corner on.
+    pub fn index_rocks_from(&mut self, first: usize, low: V2, high: V2) {
         self.rock_revision += 1;
         if self.plots.used() { self.rock_changes.push((low, high)); }
-        self.rock_index.build(&self.props, 0, true);
-        self.stone_contact.build(&self.props);
+        self.rocks_kept = self.rocks_kept.min(first);
+        self.rock_index.build(&self.props, first as i32, true);
+        self.stone_contact.follow(&self.props, first);
         self.sync_anchors();
     }
     pub fn strike_stone(&mut self, hit: &StoneStrike) -> StoneEffect {
