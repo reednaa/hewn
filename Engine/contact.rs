@@ -14,11 +14,13 @@ pub struct ContactIndex {
     /// offsets never changes a triangle's XZ bin.
     pub shifts: Vec<f32>,
     occupied: Vec<usize>,
+    /// Nothing further than this from the middle is indexed.
+    pub reach: f32,
 }
 impl Default for ContactIndex {
     fn default() -> Self {
         let n = (Self::N * Self::N) as usize;
-        ContactIndex { bins: vec![Vec::new(); n], bounds: vec![Vec::new(); n], shifts: Vec::new(), occupied: Vec::new() }
+        ContactIndex { bins: vec![Vec::new(); n], bounds: vec![Vec::new(); n], shifts: Vec::new(), occupied: Vec::new(), reach: (Self::N / 2) as f32 }
     }
 }
 /// `ContactIndex::Triangle`. Corner, two edges and their unscaled normal.
@@ -49,14 +51,27 @@ impl ContactIndex {
     /// order of equal-depth hits or material ids.
     pub const RUN: usize = 16;
     pub fn new() -> ContactIndex { Self::default() }
-    #[inline(always)] pub fn cell(x: f32) -> i32 { clamp((x.floor() as i32).saturating_add(Self::N / 2), 0, Self::N - 1) }
+    /// Number of a square metre along one axis. It may lie outside the grid.
+    #[inline(always)] pub fn cell(x: f32) -> i32 { (clamp(x, -1.0e6, 1.0e6).floor() as i32) + Self::N / 2 }
+    /// The grid repeats, so places a whole grid apart share a bin. Every face
+    /// is tested exactly, so sharing costs time and never a wrong contact.
+    #[inline(always)] pub fn slot(x: i32, z: i32) -> usize {
+        let wrap = |v: i32| if (v as u32) < Self::N as u32 { v } else { v.rem_euclid(Self::N) };
+        (wrap(z) * Self::N + wrap(x)) as usize
+    }
+    /// The cells that a range covers, each bin at most once.
+    #[inline(always)] pub fn cells(&self, lo: f32, hi: f32) -> std::ops::RangeInclusive<i32> {
+        let last = Self::cell(self.reach) - 1;
+        let a = Self::cell(max(lo, -self.reach)).min(last);
+        a..=Self::cell(hi).min(last).min(a + Self::N - 1)
+    }
     #[inline(always)] pub fn point(v: &Vertex) -> V3 { v.pos() }
     #[inline(always)] fn shift(&self, anchor: u32) -> f32 {
         if anchor != 0 { self.shifts.get(anchor as usize - 1).copied().unwrap_or(0.) } else { 0. }
     }
     #[inline] pub fn offset(&self, a: &Vertex) -> f32 { self.shift(a.anchor()) }
-    #[inline(always)] fn beyond(lo: V3, hi: V3) -> bool {
-        let edge = (Self::N / 2) as f32;
+    #[inline(always)] fn beyond(&self, lo: V3, hi: V3) -> bool {
+        let edge = self.reach;
         lo.x > edge || hi.x < -edge || lo.z > edge || hi.z < -edge
     }
     /// Index the vertices from `first` on. Zero rebuilds everything.
@@ -81,10 +96,10 @@ impl ContactIndex {
             if t[0].anchor() != 0 && !(include_anchored_stone && material == STONE) { continue; }
             let (a, b, c) = (t[0].pos(), t[1].pos(), t[2].pos());
             let (lo, hi) = (vmin(a, vmin(b, c)), vmax(a, vmax(b, c)));
-            if Self::beyond(lo, hi) { continue; }
-            for z in Self::cell(lo.z)..=Self::cell(hi.z) {
-                for x in Self::cell(lo.x)..=Self::cell(hi.x) {
-                    let bin = (z * Self::N + x) as usize;
+            if self.beyond(lo, hi) { continue; }
+            for z in self.cells(lo.z, hi.z) {
+                for x in self.cells(lo.x, hi.x) {
+                    let bin = Self::slot(x, z);
                     if self.bins[bin].is_empty() { self.occupied.push(bin); }
                     else if *self.bins[bin].last().unwrap() < first {
                         self.bounds[bin].truncate(self.bins[bin].len() / Self::RUN);
@@ -119,23 +134,23 @@ impl ContactIndex {
     }
     /// Visit every face index binned near the box.
     #[inline] pub fn nearby(&self, lo: V3, hi: V3, mut test: impl FnMut(i32)) {
-        if Self::beyond(lo, hi) { return; }
-        for i in Self::cell(lo.z)..=Self::cell(hi.z) {
-            for j in Self::cell(lo.x)..=Self::cell(hi.x) {
-                for &k in &self.bins[(i * Self::N + j) as usize] { test(k); }
+        if self.beyond(lo, hi) { return; }
+        for i in self.cells(lo.z, hi.z) {
+            for j in self.cells(lo.x, hi.x) {
+                for &k in &self.bins[Self::slot(j, i)] { test(k); }
             }
         }
     }
     /// `nearby`, skipping whole runs which are clear of the box.
     #[inline] pub fn nearby_narrow(&self, lo: V3, hi: V3, mut test: impl FnMut(i32)) {
-        if Self::beyond(lo, hi) { return; }
+        if self.beyond(lo, hi) { return; }
         // trace() admits t up to 1.00001. Also allow for
         // rounding when a face is translated by an anchor.
         let pad = 0.0005f32 + (hi - lo) * 0.000011f32;
         let (low, high) = (lo - pad, hi + pad);
-        for i in Self::cell(lo.z)..=Self::cell(hi.z) {
-            for j in Self::cell(lo.x)..=Self::cell(hi.x) {
-                let slot = (i * Self::N + j) as usize;
+        for i in self.cells(lo.z, hi.z) {
+            for j in self.cells(lo.x, hi.x) {
+                let slot = Self::slot(j, i);
                 let (b, groups) = (&self.bins[slot], &self.bounds[slot]);
                 if groups.is_empty() { for &k in b { test(k); } continue; }
                 for (cuboid, run) in groups.iter().zip(b.chunks(Self::RUN)) {

@@ -233,7 +233,7 @@ impl Meadow {
                 if chance(i as u64, age, 3) < SPELL / pace::GROW * s.cells() as f32 { if step > 0.98 { 1. } else { s.interface_at(step) } } else { before }
             };
             if next <= before { continue; }
-            let head = if next == 1. { i.checked_sub(self.flowers.first as usize).and_then(|k| self.flowers.heads.get(k)).map_or(0, |h| h.micrograms) } else { 0 };
+            let head = if next == 1. { self.flowers.find(i as i32).map_or(0, |h| h.micrograms) } else { 0 };
             self.withered -= s.micrograms(next) - s.micrograms(before) + head;
             self.retained[i] = next;
             grown.push(s.base.xyz().xz());

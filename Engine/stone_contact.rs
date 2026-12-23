@@ -57,14 +57,25 @@ impl Default for StoneOverlap { fn default() -> StoneOverlap { StoneOverlap { po
 /// Support displacement is read at contact time, so excavation doesn't
 /// require rebuilding the index or baking the current bed into the mesh.
 #[derive(Clone, Default, Debug)]
-pub struct StoneContact { detail: Vec<Detail>, faces: Vec<Face>, slots: Vec<u32>, cells: Vec<Cell>, lift: f32 }
+pub struct StoneContact { detail: Vec<Detail>, faces: Vec<Face>, slots: Vec<u32>, cells: Vec<Cell>, lift: f32,
+    /// Land wider than the grid. The grid then repeats, and every face is
+    /// still tested where it really is.
+    pub wide: bool }
 
 #[inline(always)] fn cell(x: f32) -> i32 { ((x * SCALE).floor() as i32).wrapping_add(WIDTH / 2) }
 #[inline(always)] fn part(x: f32, i: i32) -> i32 { clamp(((x * SCALE - (i - WIDTH / 2) as f32) * CUTS as f32) as i32, 0, CUTS - 1) }
 #[inline(always)] fn min3(a: f32, b: f32, c: f32) -> f32 { min(min(a, b), c) }
 #[inline(always)] fn max3(a: f32, b: f32, c: f32) -> f32 { max(max(a, b), c) }
 
+/// Slot of a cell in a grid that repeats.
+#[inline(always)] fn wrap(v: i32) -> i32 { if (v as u32) < WIDTH as u32 { v } else { v.rem_euclid(WIDTH) } }
+#[inline(always)] fn slot(i: i32, j: i32) -> usize { (wrap(j) * WIDTH + wrap(i)) as usize }
+
 impl StoneContact {
+    /// Cells between two coordinates.
+    #[inline(always)] fn span(&self, lo: f32, hi: f32) -> (i32, i32) {
+        if self.wide { (cell(lo), cell(hi).min(cell(lo) + WIDTH - 1)) } else { (max(0, cell(lo)), min(WIDTH - 1, cell(hi))) }
+    }
     pub fn max_lift(&mut self, amount: f32) { self.lift = max(0., amount); }
     pub fn build(&mut self, mesh: &Mesh) {
         self.faces.clear();
@@ -76,10 +87,8 @@ impl StoneContact {
         for t in mesh.v.chunks_exact(3) {
             let (a, b, c) = (&t[0], &t[1], &t[2]);
             if a.attrs & 255 != STONE { continue; }
-            let x0 = max(0, cell(min3(a.x, b.x, c.x)));
-            let x1 = min(WIDTH - 1, cell(max3(a.x, b.x, c.x)));
-            let z0 = max(0, cell(min3(a.z, b.z, c.z)));
-            let z1 = min(WIDTH - 1, cell(max3(a.z, b.z, c.z)));
+            let (x0, x1) = self.span(min3(a.x, b.x, c.x), max3(a.x, b.x, c.x));
+            let (z0, z1) = self.span(min3(a.z, b.z, c.z), max3(a.z, b.z, c.z));
             if x1 < x0 || z1 < z0 { continue; }
             let (v, w) = (v2(b.x - a.x, b.z - a.z), v2(c.x - a.x, c.z - a.z));
             let determinant = v.x * w.y - v.y * w.x;
@@ -92,7 +101,8 @@ impl StoneContact {
                 lo: vmin(p, vmin(p + v, p + w)), hi: vmax(p, vmax(p + v, p + w)), normal: unit(v3(-slope.x, 1., -slope.y)) });
             spans.push(Span { x0, x1, z0, z1 });
             for j in z0..=z1 {
-                for bin in &mut self.cells[(j * WIDTH + x0) as usize..=(j * WIDTH + x1) as usize] {
+                for i in x0..=x1 {
+                    let bin = &mut self.cells[slot(i, j)];
                     bin.high = max(bin.high, high);
                     bin.end += 1;
                 }
@@ -108,7 +118,8 @@ impl StoneContact {
         self.slots.resize(count as usize, 0);
         for (k, s) in spans.iter().enumerate() {
             for j in s.z0..=s.z1 {
-                for bin in &mut self.cells[(j * WIDTH + s.x0) as usize..=(j * WIDTH + s.x1) as usize] {
+                for i in s.x0..=s.x1 {
+                    let bin = &mut self.cells[slot(i, j)];
                     self.slots[bin.end as usize] = k as u32;
                     bin.end += 1;
                 }
@@ -117,7 +128,8 @@ impl StoneContact {
         for j in 0..WIDTH {
             for i in 0..WIDTH {
                 let bin = &mut self.cells[(j * WIDTH + i) as usize];
-                if bin.end - bin.first < 110 { continue; }
+                // Fine tables hold positions within one cell, not in several.
+                if self.wide || bin.end - bin.first < 110 { continue; }
                 let slots = &self.slots[bin.first as usize..bin.end as usize];
                 let small = slots.iter().filter(|&&k| {
                     let f = &self.faces[k as usize];
@@ -141,11 +153,11 @@ impl StoneContact {
     }
     pub fn may_touch(&self, p: V3, r: f32) -> bool {
         if self.cells.is_empty() { return false; }
-        let (x0, x1) = (max(0, cell(p.x - r)), min(WIDTH - 1, cell(p.x + r)));
-        let (z0, z1) = (max(0, cell(p.z - r)), min(WIDTH - 1, cell(p.z + r)));
+        let (x0, x1) = self.span(p.x - r, p.x + r);
+        let (z0, z1) = self.span(p.z - r, p.z + r);
         if x1 < x0 { return false; }
         let low = p.y - r;
-        (z0..=z1).any(|j| self.cells[(j * WIDTH + x0) as usize..=(j * WIDTH + x1) as usize].iter().any(|c| c.high + self.lift >= low))
+        (z0..=z1).any(|j| (x0..=x1).any(|i| self.cells[slot(i, j)].high + self.lift >= low))
     }
     /// The greater of `floor` and the highest stone face above `p`.
     #[inline] pub fn height<W: TimberWorld + ?Sized>(&self, w: &W, p: V2, floor: f32) -> f32 { self.top(w, p, floor).0 }
@@ -158,8 +170,8 @@ impl StoneContact {
     fn top<W: TimberWorld + ?Sized>(&self, w: &W, p: V2, mut floor: f32) -> (f32, Option<V3>) {
         if self.cells.is_empty() { return (floor, None); }
         let (i, j) = (cell(p.x), cell(p.y));
-        if i as u32 >= WIDTH as u32 || j as u32 >= WIDTH as u32 { return (floor, None); }
-        let bin = self.cells[(j * WIDTH + i) as usize];
+        if !self.wide && (i as u32 >= WIDTH as u32 || j as u32 >= WIDTH as u32) { return (floor, None); }
+        let bin = self.cells[slot(i, j)];
         if bin.high + self.lift <= floor { return (floor, None); }
         let ids: &[u32] = if bin.sub != 0 { &self.detail[bin.sub as usize - 1].lists[(part(p.y, j) * CUTS + part(p.x, i)) as usize] }
             else { &self.slots[bin.first as usize..bin.end as usize] };
@@ -183,12 +195,12 @@ impl StoneContact {
     pub fn intersect<W: TimberWorld + ?Sized>(&self, world: &W, a: V3, b: V3, c: V3, result: &mut StoneOverlap) {
         if self.cells.is_empty() { return; }
         let (low, high) = (vmin(a, vmin(b, c)), vmax(a, vmax(b, c)));
-        let (x0, x1) = (max(0, cell(low.x)), min(WIDTH - 1, cell(high.x)));
-        let (z0, z1) = (max(0, cell(low.z)), min(WIDTH - 1, cell(high.z)));
+        let (x0, x1) = self.span(low.x, high.x);
+        let (z0, z1) = self.span(low.z, high.z);
         let minimum = low.y - 0.0015;
         for j in z0..=z1 {
             for i in x0..=x1 {
-                let bin = self.cells[(j * WIDTH + i) as usize];
+                let bin = self.cells[slot(i, j)];
                 if bin.high + self.lift < minimum { continue; }
                 let mut ids: &[u32] = &self.slots[bin.first as usize..bin.end as usize];
                 if bin.sub != 0 {

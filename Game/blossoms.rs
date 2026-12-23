@@ -5,22 +5,23 @@ use crate::meadow::Meadow;
 use crate::world::World;
 
 #[derive(Clone, Copy, Debug)]
-pub struct Head { pub first: usize, pub end: usize, pub micrograms: i64, pub radius: f32 }
+pub struct Head { pub stem: i32, pub first: usize, pub end: usize, pub micrograms: i64, pub radius: f32 }
 #[derive(Clone, Copy, Debug)]
 pub struct BlossomPoint { pub p: V3, pub n: V3, pub tint: C }
 
 /// The head belongs to the distal interval of one stem. Store the local
 /// geometry only once, and use its frame for drawing, collision and landing.
 #[derive(Clone, Debug)]
-pub struct Blossoms { pub points: Vec<BlossomPoint>, pub heads: Vec<Head>, pub stems_by_anchor: Vec<i32>, pub first: i32 }
+pub struct Blossoms { pub points: Vec<BlossomPoint>, pub heads: Vec<Head>, pub stems_by_anchor: Vec<i32> }
 impl Default for Blossoms { fn default() -> Self { Self::NONE } }
 impl Blossoms {
     /// In the top byte of a petal's colour, which holds none. Such a petal is
     /// drawn only as far as the grass around it, see `placed` in World.metal.
     pub const ROOTED: u32 = 1 << 24;
-    pub const NONE: Blossoms = Blossoms { points: Vec::new(), heads: Vec::new(), stems_by_anchor: Vec::new(), first: -1 };
+    pub const NONE: Blossoms = Blossoms { points: Vec::new(), heads: Vec::new(), stems_by_anchor: Vec::new() };
     #[inline] pub fn find(&self, id: i32) -> Option<&Head> {
-        if self.first < 0 || id < self.first { None } else { self.heads.get((id - self.first) as usize) }
+        // Later stems belong to later heads, also after more land has grown.
+        self.heads.binary_search_by_key(&id, |h| h.stem).ok().map(|k| &self.heads[k])
     }
     /// The flower of a cutting stays with its tip.
     #[inline] pub fn carried(&self, c: &Cutting) -> Option<&Head> { if c.hi == 1. { self.find(c.source) } else { None } }
@@ -35,10 +36,13 @@ impl Blossoms {
     /// Give every flower among the props a living stem of its own.
     pub fn grow(w: &mut World) {
         if w.base.study { return; }
-        w.meadow.flowers.first = w.meadow.stems.len() as i32;
-        w.meadow.flowers.stems_by_anchor = vec![-1; w.anchor_cells.len() + 1];
+        w.meadow.flowers.stems_by_anchor.clear();
+        Self::grow_from(w, 0);
+    }
+    /// `grow` for the props that were added since the vertex `i`.
+    pub(crate) fn grow_from(w: &mut World, mut i: usize) {
+        w.meadow.flowers.stems_by_anchor.resize(w.anchor_cells.len() + 1, -1);
         let kind = |v: &Vertex| (v.attrs & 255, v.attrs >> 16);
-        let mut i = 0;
         while i + 8 < w.props.v.len() {
             let v = &w.props.v;
             let (material, anchor) = kind(&v[i]);
@@ -70,7 +74,7 @@ impl Blossoms {
                 }
                 area += 0.5 * length(cross(q[1] - q[2], q[0] - q[2]));
             }
-            m.flowers.heads.push(Head { first: start, end: m.flowers.points.len(), micrograms: (2.8e7 * area as f64).round() as i64, radius: r });
+            m.flowers.heads.push(Head { stem: id, first: start, end: m.flowers.points.len(), micrograms: (2.8e7 * area as f64).round() as i64, radius: r });
             let bin = m.bin(&w.bed, cell);
             let root = m.bins[bin].last_mut().unwrap();
             root.bound += r;
@@ -86,7 +90,7 @@ impl Blossoms {
         out.v.extend(self.vertices(h, *f).map(|v| Vertex { albedo: v.albedo & !Self::ROOTED, ..v }));
     }
     pub(crate) fn visible(m:&Meadow,mask:&[V2],i:usize)->bool {
-        let id = m.flowers.first as usize + i;
+        let id = m.flowers.heads[i].stem as usize;
         m.retained[id] == 1. && !mask.get(m.stems[id].cell as usize).is_some_and(|s| s.y > 1.99)
     }
     /// Draw the heads of uncut stems outside the covered cells of `mask`.
@@ -96,7 +100,7 @@ impl Blossoms {
         append_runs(out, flowers.heads.len(), |i| {
             if !Self::visible(m,mask,i) { return 0; }
             flowers.heads[i].end - flowers.heads[i].first
-        }, |i| flowers.vertices(&flowers.heads[i], Self::frame(&m.ribbon(bed, flowers.first + i as i32))));
+        }, |i| flowers.vertices(&flowers.heads[i], Self::frame(&m.ribbon(bed, flowers.heads[i].stem))));
     }
     pub fn test(&self, h: &Head, f: &shaping::Frame, sweep: &PlantSweep, hit: &mut SweepHit) {
         if !sweep.near(f.origin - h.radius, f.origin + h.radius) { return; }

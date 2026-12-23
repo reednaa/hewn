@@ -170,7 +170,7 @@ impl Meadow {
     /// Grow the generated valley's grass before flowers or cuts refer to
     /// any of the stems. Keep the original order within every root bin.
     pub(crate) fn plant_field(&mut self, bed: &mut Bed, mut field: Vec<Stem>) {
-        debug_assert!(self.expanded && self.stems.is_empty());
+        debug_assert!(self.expanded && self.retained.len() == self.stems.len());
         field.retain(|s| bed.contains(s.base.xyz().xz()));
         bed.plant_sites(field.iter_mut().map(|s| (s.base.xyz().xz(), &mut s.cell)));
         let mut blocks: Vec<_> = field.chunks_mut(512).collect();
@@ -180,7 +180,7 @@ impl Meadow {
         self.retained.reserve(field.len());
         self.flex.slot.reserve(field.len());
         for s in &field { self.register(bed, s); }
-        self.stems = field;
+        self.stems.append(&mut field);
     }
     fn register(&mut self, bed: &Bed, stem: &Stem) {
         // The two wind waves sum to at most 1.44. The lean and sway
@@ -322,8 +322,8 @@ impl Meadow {
     }
     pub fn standing(&self) -> i64 {
         let blades: i64 = self.stems.iter().zip(&self.retained).map(|(s, &r)| s.micrograms(r)).sum();
-        let heads: i64 = self.flowers.heads.iter().enumerate()
-            .filter(|(i, _)| self.retained[self.flowers.first as usize + i] == 1.).map(|(_, h)| h.micrograms).sum();
+        let heads: i64 = self.flowers.heads.iter()
+            .filter(|h| self.retained[h.stem as usize] == 1.).map(|h| h.micrograms).sum();
         blades + heads
     }
     fn cuttings(&self) -> impl Iterator<Item = &Cutting> { self.airborne.iter().chain(&self.settled).chain(&self.outside) }

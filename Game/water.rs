@@ -420,8 +420,8 @@ impl WaterSystem {
         // once when the advancing front first comes within that distance.
         for &i in &water.route[water.mapped..] {
             let (lo, hi) = (water.position(i) - Self::PITCH, water.position(i) + Self::PITCH);
-            for z in ContactIndex::cell(lo.y)..=ContactIndex::cell(hi.y) { for x in ContactIndex::cell(lo.x)..=ContactIndex::cell(hi.x) {
-                let slot = (z * ContactIndex::N + x) as usize;
+            for z in grid.cells(lo.y, hi.y) { for x in grid.cells(lo.x, hi.x) {
+                let slot = ContactIndex::slot(x, z);
                 if std::mem::replace(&mut water.inspected[slot], true) { continue; }
                 for &k in &grid.bins[slot] {
                     let k = k as usize;

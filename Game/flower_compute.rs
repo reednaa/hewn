@@ -65,7 +65,7 @@ impl Flowers {
                 continue;
             }
             let count = h.end - h.first;
-            let frame = Blossoms::frame(&m.ribbon(&w.bed, m.flowers.first + i as i32));
+            let frame = Blossoms::frame(&m.ribbon(&w.bed, h.stem));
             self.runs.push(Run {
                 frame,
                 range: [h.first.try_into().ok()?, count.try_into().ok()?, dst.try_into().ok()?, 0],
@@ -133,7 +133,7 @@ mod tests {
             let mut u = FrameUpload::default();
             for k in 0..3 {
                 if k == 1 {
-                    w.meadow.retained[w.meadow.flowers.first as usize] = 0.;
+                    { let id = w.meadow.flowers.heads[0].stem as usize; w.meadow.retained[id] = 0.; }
                 }
                 w.step(w.camera(0.), 1. / 60.);
                 let mut cpu = Mesh::default();

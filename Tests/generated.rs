@@ -232,7 +232,7 @@ fn check_field(w: &World) {
     for (&id, &stone) in w.anchor_cells.iter().zip(&w.anchor_stone) {
         if stone { assert_eq!(bed.activate(w.bed.cells[id as usize].source as i32), id); }
     }
-    let grass = &w.meadow.stems[..w.meadow.flowers.first as usize];
+    let grass = &w.meadow.stems[..w.meadow.flowers.heads[0].stem as usize];
     for s in grass {
         let p = s.base.xyz().xz();
         assert_eq!(bed.at(p), s.cell);

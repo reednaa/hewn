@@ -131,7 +131,7 @@ fn interaction() {
     }
     assert!(border > 10000 && w.meadow.flowers.heads.len() > 500);
     let grams = w.meadow.total();
-    let id = w.meadow.flowers.first;
+    let id = w.meadow.flowers.heads[0].stem;
     let h = *w.meadow.flowers.find(id).unwrap();
     let shape = Blossoms::frame(&w.meadow.ribbon(&w.bed, id));
     let [a, b, c] = [0, 1, 2].map(|k| shape.point(w.meadow.flowers.points[h.first + k].p));
