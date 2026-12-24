@@ -87,8 +87,8 @@ impl Hauling {
         self.id = 0;
         true
     }
-    pub fn draw(&self, mesh: &mut Mesh, inv: &Inventory) {
-        if let Some(object) = inv.hauled().filter(|o| o.id == self.id) { shaping::rigid(mesh, &object.shape, &self.pose); }
+    pub fn draw(&self, mesh: &mut Mesh, inv: &Inventory, look: Option<crate::slicing::Look>) {
+        if let Some(object) = inv.hauled().filter(|o| o.id == self.id) { crate::opened::object(look, mesh, &object, &self.pose); }
     }
 }
 
@@ -119,6 +119,7 @@ impl TimberWorld for Surroundings<'_> {
 }
 impl TimberWorld for World {
     fn surface_ceiling(&self, p: V2, radius: f32) -> Option<f32> {
+        if !self.machines.all.is_empty() { return None; }
         if let Some(r) = self.room { return Some(r.deck.y); }
         if !self.housing.solids.v.is_empty() { return None; }
         self.bed.ceiling(p, radius)
@@ -139,7 +140,7 @@ impl ForestWorld for World {
     fn forest(&self) -> &Forest { &self.forest }
     fn forest_mut(&mut self) -> &mut Forest { &mut self.forest }
     fn parallel_surfaces(&self) -> Option<i32> {
-        self.housing.solids.v.is_empty().then_some(self.rock_revision)
+        (self.housing.solids.v.is_empty() && self.machines.all.is_empty()).then_some(self.rock_revision)
     }
     fn housing_revision(&self) -> i32 { self.housing.revision }
     fn soil_mut(&mut self) -> Option<&mut Bed> { Some(&mut self.bed) }

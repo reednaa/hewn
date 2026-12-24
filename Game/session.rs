@@ -21,6 +21,11 @@ pub struct Options {
     pub build: crate::skin::Build, pub explicit_build: bool,
     pub explicit_size: bool, pub explicit_aa: bool, pub explicit_zoom: bool, pub explicit_scale: bool,
     pub width: i32, pub height: i32, pub scene: i32, pub style: i32, pub frames: i32, pub fps: i32, pub benchmark: i32, pub live_test: i32,
+    /// Moments that a filmed frame gathers while its shutter is open.
+    pub blur: i32,
+    /// Open whatever the camera looks at: how far below its surface, how far
+    /// around that place, and how many degrees the cut turns away.
+    pub open: Option<[f32; 3]>,
     pub start: f32, pub end: f32,
     pub look: i32, pub inspect: i32, pub island: i32, pub aa: i32,
     pub looping: bool, pub study: bool, pub cull: bool, pub hud: bool, pub tools: bool,
@@ -36,7 +41,7 @@ impl Default for Options {
     fn default() -> Options {
         Options {
             display: DisplaySettings::default(), build: Default::default(), explicit_build: false, explicit_size: false, explicit_aa: false, explicit_zoom: false, explicit_scale: false,
-            width: 1280, height: 720, scene: 0, style: BedStyle::Voronoi as i32, frames: 0, fps: 30, benchmark: 0, live_test: 0,
+            width: 1280, height: 720, scene: 0, style: BedStyle::Voronoi as i32, frames: 0, fps: 30, benchmark: 0, live_test: 0, blur: 1, open: None,
             start: 0., end: 1., look: 2, inspect: 0, island: 1, aa: AA_ULTRA,
             looping: false, study: false, cull: true, hud: false, tools: false, generated: false, explicit_world: false, world_seed: 0,
             sun: V3::ZERO, output: String::new(), raw: String::new(), shot: "walk".into(), report: String::new(), resume: String::new(),
@@ -68,7 +73,7 @@ impl Options {
                 "--hud" => { o.hud = true; continue; }
                 "--no-cull" => { o.cull = false; continue; }
                 "--size" | "--aa" | "--render-scale" | "--ui-scale" | "--sun" | "--shot" | "--scene" | "--seed" | "--world-revision" | "--world-mode" | "--world-size"
-                    | "--look" | "--inspect" | "--island" | "--style" | "--time" | "--end" | "--frames" | "--fps" | "--png" | "--raw" | "--resume"
+                    | "--look" | "--inspect" | "--island" | "--style" | "--time" | "--end" | "--frames" | "--fps" | "--blur" | "--open" | "--png" | "--raw" | "--resume"
                     | "--save" | "--save-dir" | "--body" | "--bench" | "--window-test" | "--report" => {}
                 _ => fail!("Unrecognised option {a}"),
             }
@@ -121,6 +126,13 @@ impl Options {
                 "--end" => o.end = number(a, v)?,
                 "--frames" => o.frames = number(a, v)?,
                 "--fps" => (o.fps, explicit_fps) = (number(a, v)?, true),
+                "--blur" => o.blur = number(a, v)?,
+                "--open" => {
+                    let mut p = [0., 0.12, 0.];
+                    if v.split(',').count() > 3 { fail!("Use --open depth,reach,degrees"); }
+                    for (p, s) in p.iter_mut().zip(v.split(',')) { *p = number(a, s)?; }
+                    o.open = Some(p);
+                }
                 "--bench" => o.benchmark = number(a, v)?,
                 "--window-test" => o.live_test = number(a, v)?,
                 "--save-dir" => o.save_root = v.into(),
@@ -141,7 +153,7 @@ impl Options {
         }
         if o.live_test != 0 && !explicit_fps { o.fps = 60; }
         if !(0..=2).contains(&o.scene) || !(0..=3).contains(&o.look) || !(0..=3).contains(&o.inspect) || !(0..=3).contains(&o.style)
-            || !(1..=240).contains(&o.fps) || o.frames < 0 || o.benchmark < 0 || o.live_test < 0 { fail!("Invalid scene, style or timing"); }
+            || !(1..=240).contains(&o.fps) || !(1..=64).contains(&o.blur) || o.frames < 0 || o.benchmark < 0 || o.live_test < 0 { fail!("Invalid scene, style or timing"); }
         // Film captures and explicitly sized window benchmarks retain
         // their old defaults. In play, spend the same samples on real pixels.
         if !o.explicit_world && o.native_window() && !o.study && !o.tools && o.live_test == 0 && !o.looping && o.resume.is_empty() && o.shot == "walk" {
@@ -592,6 +604,19 @@ impl Session {
         }
     }
     pub fn animate(&mut self, t: f32, dt: f32) -> Res<Eye> {
+        let Some([depth, reach, turn]) = self.options.open else { return self.act(t, dt) };
+        self.world.look = None;
+        let eye = self.act(t, dt)?;
+        // A shot that looks into something itself keeps its own look.
+        if self.world.look.is_none() {
+            let seen = self.world.viewpoint(eye);
+            self.world.look = crate::opened::Opened::ahead(&self.world, seen, depth, reach, turn.to_radians());
+            // Draw the same moment again, for the same hands.
+            if self.exhibit.gas.is_some() { self.act(t, 0.)?; } else { let own = self.world.seen_from; self.world.step(own, 0.); }
+        }
+        Ok(eye)
+    }
+    fn act(&mut self, t: f32, dt: f32) -> Res<Eye> {
         let shot = self.options.shot.as_str();
         let step = dt as f64;
         if Exhibit::has(shot) { return self.exhibit.animate(&mut self.world, shot, t, dt); }
@@ -702,12 +727,11 @@ impl Session {
         };
         let initial = self.time;
         let mut pixels = Vec::new();
+        let mut exposure = Exposure::default();
         for i in if bench { -30 } else { 0 }..frames {
             autoreleasepool(|_| -> Res {
                 let mut start = seconds();
                 let at = max(i, 0);
-                let t = blend(self.options.start, self.options.end, at as f32 / max(1, frames - 1) as f32);
-                self.time = initial + at as f32 / self.options.fps as f32;
                 let sunlight = self.options.shot == "sunlight";
                 if sunlight {
                     const LIGHTS: [V3; 6] = [v3(-0.79, 0.66, 0.28), v3(-0.48, 0.93, -0.52), v3(0.71, 0.879, 0.367),
@@ -715,10 +739,30 @@ impl Session {
                     self.world.sun = unit(LIGHTS[(at / 3 % 6) as usize]);
                 }
                 let looks = self.options.shot == "looks";
-                if looks { self.renderer.look = at / 3 % 4; self.time = 0.; }
+                if looks { self.renderer.look = at / 3 % 4; }
                 let still = i < 0 || (i == 0 && (!self.options.resume.is_empty() || self.options.shot == "breach"));
-                let eye = if sunlight || looks { self.view_sun(at) }
-                    else { self.animate(t, if still { 0. } else { 1. / self.options.fps as f32 })? };
+                let moments = if still || bench || frames == 1 || sunlight || looks { 1 } else { self.exhibit.shutter(self.options.blur) };
+                exposure.open();
+                // The shutter is open all the time from one frame to the next.
+                let moment = |s: &mut Self, k: i32| -> Res<(f32, Eye)> {
+                    let at = at as f32 + k as f32 / moments as f32;
+                    let t = blend(s.options.start, s.options.end, at / max(1, frames - 1) as f32);
+                    s.time = if looks { 0. } else { initial + at / s.options.fps as f32 };
+                    if sunlight || looks { return Ok((t, s.view_sun(at as i32))); }
+                    let eye = s.animate(t, if still { 0. } else { 1. / (s.options.fps * moments) as f32 })?;
+                    // In slow motion everything slows down, also what only the picture moves.
+                    if let Some(passed) = s.exhibit.clock() { s.time = initial + passed as f32; }
+                    Ok((t, eye))
+                };
+                for k in 0..moments - 1 {
+                    let eye = moment(self, k)?.1;
+                    let cmd = self.renderer.render(&self.world, eye, self.time, &target, self.options.hud.then_some(&self.ui))?;
+                    cmd.commit();
+                    finish(&cmd)?;
+                    self.renderer.read_into(&target, &mut pixels);
+                    exposure.gather(&pixels);
+                }
+                let (t, eye) = moment(self, moments - 1)?;
                 if i == frames - 1 && !self.options.save.is_empty() {
                     archive::store(Path::new(&self.options.save), &archive::capture(&mut self.world, eye, self.time)?)?;
                 }
@@ -739,12 +783,18 @@ impl Session {
                 let ready = seconds();
                 if i < 0 { return Ok(()); }
                 self.times.push(FrameTime { cpu: (encoded - start) * 1000., gpu: (cmd.GPUEndTime() - cmd.GPUStartTime()) * 1000., wall: (ready - start) * 1000. });
+                if moments > 1 {
+                    self.renderer.read_into(&target, &mut pixels);
+                    exposure.gather(&pixels);
+                    exposure.develop(&mut pixels);
+                }
                 if !bench && !self.options.output.is_empty() {
                     let name = if frames > 1 { format!("{}-{i:03}.png", self.options.output) } else { self.options.output.clone() };
-                    self.renderer.png(&target, &name)?;
+                    if moments > 1 { std::fs::write(&name, Renderer::encode_png(pixels.clone(), self.options.width as usize, self.options.height as usize)?)?; }
+                    else { self.renderer.png(&target, &name)?; }
                 }
                 if let Some(out) = &mut stream {
-                    self.renderer.read_into(&target, &mut pixels);
+                    if moments == 1 { self.renderer.read_into(&target, &mut pixels); }
                     out.write_all(&pixels).map_err(|_| Error::new("BGRA write failed"))?;
                 }
                 Ok(())
@@ -784,6 +834,28 @@ impl Session {
             eprintln!("{} strokes | {:.3} kg on blade | {} airborne | {:.3} kg across boundary | {} active cells", tool.strokes, tool.load.kg(),
                 tool.parcels.len(), tool.escaped.kg(), w.bed.active.len());
         }
+    }
+}
+/// Light that falls on a film while the shutter is open. Pictures add up as
+/// light does, not as the numbers that encode it.
+#[derive(Default)]
+struct Exposure { sum: Vec<f32>, count: u32, light: Vec<f32> }
+impl Exposure {
+    fn open(&mut self) {
+        if self.light.is_empty() { self.light = (0..256).map(|i| { let v = i as f32 / 255.; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } }).collect(); }
+        self.count = 0;
+    }
+    fn gather(&mut self, pixels: &[u8]) {
+        if self.count == 0 { self.sum.clear(); self.sum.resize(pixels.len(), 0.); }
+        self.count += 1;
+        let light: &[f32; 256] = self.light[..].try_into().expect("a table of light");
+        for (s, p) in self.sum.iter_mut().zip(pixels) { *s += light[*p as usize]; }
+    }
+    fn develop(&self, pixels: &mut [u8]) {
+        let k = 1. / self.count.max(1) as f32;
+        // Steps of the code by light, fine enough to find the nearest one.
+        let code: Vec<u8> = (0..=4095).map(|i| { let v = (i as f32 / 4095.).powi(2); (255. * if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1. / 2.4) - 0.055 } + 0.5) as u8 }).collect();
+        for (p, s) in pixels.iter_mut().zip(&self.sum) { *p = code[((s * k).sqrt() * 4095. + 0.5) as usize & 4095]; }
     }
 }
 /// Gather and prepare parts, then open the first hatchet recipe with them.

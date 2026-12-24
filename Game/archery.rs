@@ -26,6 +26,12 @@ impl Shaft {
         self.axis = unit(v3(dot(pose.x, self.velocity), dot(pose.y, self.velocity), dot(pose.z, self.velocity)));
         self.follow(pose);
     }
+    /// What held it is gone, or never did.
+    pub fn slip(&mut self) {
+        self.impact = Impact::Flight;
+        self.velocity = unit(self.velocity) * -0.27 - Y * 0.24;
+        self.time = 0.;
+    }
     pub fn follow(&mut self, pose: &shaping::Frame) {
         self.point = pose.point(self.anchor);
         self.velocity = pose.direction(self.axis);
@@ -106,7 +112,7 @@ impl Archery {
                     body.transfer(&pass,closing,s.kilograms());
                     if pass.part>=0{
                         s.part=pass.part;s.patient=id;
-                        s.lodge(&body.pose[s.part as usize],pass.anchor,Impact::Person);
+                        s.lodge(&body.carried().frame(s.part as usize,pass.anchor),pass.anchor,Impact::Person);
                         return
                     }
                     if pass.initial>0.{s.velocity=drift+closing*(pass.energy/pass.initial).sqrt();}
@@ -119,7 +125,18 @@ impl Archery {
         w.shaft_plants(s, brushed, stop);
         s.impact = impact;
         s.point = stop;
+        let part = if impact == Impact::Machine { w.trace_machine(start, end) } else { None };
         if impact != Impact::Flight { on_impact(w, s, start, end); }
+        // It goes along with the part it stuck in, or drops off hard metal.
+        if s.impact == Impact::Machine {
+            match part.and_then(|(i, t)| Some((i, t.part, w.machines.holds(i, t.part)?))) {
+                Some((i, part, pose)) => {
+                    (s.patient, s.part) = (i as u64, part as i32);
+                    s.lodge(&pose, shaping::inverse_point(&pose, s.point), Impact::Machine);
+                }
+                None => { s.point -= unit(s.velocity) * 0.002; s.slip(); }
+            }
+        }
     }
     /// Fire one of the player's actual arrows from a practice rest in
     /// front of the player. Motion and cover still affect the flight.
@@ -136,7 +153,7 @@ impl Archery {
             body.priority = -1;
             let t = &anatomy::TARGETS[body.target as usize];
             target = body.mark();
-            dir = body.pose[t.part].z * if t.behind { -1. } else { 1. };
+            dir = body.carried().direction(t.part, Z) * if t.behind { -1. } else { 1. };
             if t.part >= anatomy::L_FOOT { dir = unit(dir - Y * 0.35); }
             if let Some(custom) = custom { (target, dir) = custom; }
         }
@@ -213,7 +230,7 @@ impl Archery {
         [own.bed, own.structure, own.trees, own.nodes, own.baskets, own.fragments] = now;
         let mut shafts = std::mem::take(&mut own.shafts);
         for s in &mut shafts {
-            if matches!(s.impact, Impact::Flight | Impact::Arm | Impact::Person) { continue; }
+            if matches!(s.impact, Impact::Flight | Impact::Arm | Impact::Person | Impact::Machine) { continue; }
             let axis = unit(s.velocity);
             let mut hit = V3::ZERO;
             let mut impact = sweep_contact(w, s.point - axis * 0.088, s.point + axis * 0.088, &mut hit);
@@ -236,8 +253,7 @@ impl Archery {
             s.impact = impact;
             if impact == Impact::Flight {
                 // Removing a wall or a log releases embedded arrows.
-                s.velocity = -axis * 0.27 - Y * 0.24;
-                s.time = 0.;
+                s.slip();
             } else { s.point = hit; }
         }
         w.actions.bow.shafts = shafts;
@@ -261,7 +277,7 @@ impl Archery {
         arm.pose = Forearm::position(eye, nock, if holding { arm.reach } else { 0. }, smooth(0., 1., arm.turn));
         let pose = arm.pose;
         let mut fluid = std::mem::take(&mut arm.fluid);
-        fluid.step(w, dt, |_, old| if old { *previous } else { pose }, |_, d| d.film = false);
+        fluid.step(w, dt, |_, _, old| if old { *previous } else { pose }, |_, d| d.film = false);
         w.arm.fluid = fluid;
     }
     /// Pose the whole body, or let it fall, and bleed it.
@@ -294,13 +310,14 @@ impl Archery {
             let lift = if body.inspect { body.reach } else { 1. };
             body.place(eye, hold.frame.origin, hold.nock + eye.right() * 0.030, lift);
         } else { body.place(eye, V3::ZERO, V3::ZERO, 0.); }
-        // A tool moves the arm that holds it, so hits must find it there.
+        // A tool moves the arm that holds it, and the arm falls from there.
         body.build.skin().raise(&mut body);
         body.physics.step(w, &mut body.pose, dt, limp);
         body.follow(dt);
         if !body.fluid.drops.is_empty() {
             let mut fluid = std::mem::take(&mut body.fluid);
-            fluid.step(w, dt, |i, old| if old { body.previous[i as usize] } else { body.pose[i as usize] }, |p, d| body.contact(p, d, dt));
+            let flesh = [body.came(), body.carried()];
+            fluid.step(w, dt, |i, p, old| flesh[!old as usize].frame(i as usize, p), |p, d| body.contact(&flesh, p, d, dt));
             body.fluid = fluid;
         }
         w.body = body;
@@ -320,7 +337,8 @@ impl Archery {
         shafts.retain_mut(|s| {
             match s.impact {
                 Impact::Arm => s.follow(&w.arm.pose),
-                Impact::Person => if let Some(b)=w.person(s.patient) {s.follow(&b.pose[s.part as usize])},
+                Impact::Person => if let Some(b)=w.person(s.patient) {s.follow(&b.carried().frame(s.part as usize,s.anchor))},
+                Impact::Machine => match w.machines.holds(s.patient as usize, s.part as usize) { Some(pose) => s.follow(&pose), None => s.slip() },
                 _ => {}
             }
             if s.impact != Impact::Flight { return true; }

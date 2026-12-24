@@ -55,6 +55,6 @@ pub mod gear {
         joint(mesh, thumb[2], 0.013, WARM);
 
         for hole in &arm.fluid.holes { blood_art::puncture(mesh, first, &pose, hole); }
-        blood_art::outside(mesh, &arm.fluid, |_| pose, false);
+        blood_art::outside(mesh, &arm.fluid, |_, _| pose, false, None);
     }
 }

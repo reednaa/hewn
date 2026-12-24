@@ -189,18 +189,19 @@ impl Blood {
             p.y = next;
         }
     }
-    /// `frame(part, previous)` places a section. `contact` may deflect a drop.
-    pub fn step<W: ContactWorld + ?Sized>(&mut self, w: &W, dt: f32, frame: impl Fn(i32, bool) -> shaping::Frame, mut contact: impl FnMut(&mut V3, &mut BloodDrop)) {
+    /// `frame(part, near, previous)` places a section around a place in it.
+    /// `contact` may deflect a drop.
+    pub fn step<W: ContactWorld + ?Sized>(&mut self, w: &W, dt: f32, frame: impl Fn(i32, V3, bool) -> shaping::Frame, mut contact: impl FnMut(&mut V3, &mut BloodDrop)) {
         let mut i = 0;
         while i < self.drops.len() {
             let d = &mut self.drops[i];
             if d.travel > 0. {
                 d.travel -= dt;
                 if d.travel > 0. { d.p += dt * d.v; i += 1; continue; }
-                let current = frame(d.part, false);
+                let current = frame(d.part, d.mouth, false);
                 let normal = current.direction(d.normal);
                 let mouth = current.point(d.mouth);
-                let mut velocity = (mouth - frame(d.part, true).point(d.mouth)) / dt;
+                let mut velocity = (mouth - frame(d.part, d.mouth, true).point(d.mouth)) / dt;
                 velocity *= min(1., 3. / max(0.01, length(velocity)));
                 let noise = |n: u32| Self::random(d.seed.wrapping_add(n));
                 let spread = v3(noise(17), noise(953), noise(7331));

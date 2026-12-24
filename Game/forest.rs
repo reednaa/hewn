@@ -7,6 +7,7 @@ pub use crate::stone_contact::*;
 pub use crate::wood_debris::*;
 use crate::grove::DistantTree;
 use crate::work_ranges::work_each;
+use crate::opened::{Opened, Source};
 use shaping::Frame;
 use std::mem::take;
 
@@ -252,6 +253,8 @@ pub struct Forest {
     pub now: u64,
     /// Wounds of all wood at rest, drawn over `standing`.
     pub wounds: Mesh,
+    /// The end of each tree's and each log's part in `wounds`: tree, body, end.
+    pub wounded: Vec<(i32, i32, u32)>,
     islands: crate::islands::Islands,
     /// Standing trees that have a mesh, in the order of `standing`.
     order: Vec<i32>,
@@ -263,7 +266,7 @@ impl Default for Forest {
         Forest { trees: vec![], wood: vec![], spans: vec![], standing: Mesh::default(), index: ContactIndex::default(),
             revision: 0, active: 0, bed_revision: 0, root_revision: 0, root_vertices: 0, root_spans: 0, support_revision: -1, house_revision: -1,
             cuts: 0, debris: WoodDebris::default(), chips: RNG::new(187043), returned: [0; 2], last: Default::default(), landing: Default::default(),
-            feedback: String::new(), windup: None, now: 0, wounds: Mesh::default(), islands: Default::default(), order: Vec::new(), loose: false }
+            feedback: String::new(), windup: None, now: 0, wounds: Mesh::default(), wounded: Vec::new(), islands: Default::default(), order: Vec::new(), loose: false }
     }
 }
 
@@ -429,8 +432,15 @@ impl Forest {
         for t in &mut self.trees { crate::scars::settle(&mut t.shape, now, true); }
         for p in &mut self.wood { crate::scars::settle(&mut p.shape, now, false); }
         self.wounds.v.clear();
-        for t in &self.trees { crate::scars::dress(&t.shape, now, &mut self.wounds, |_, p| p, |_, n| n); }
-        for p in self.wood.iter().filter(|p| !p.moving()) { p.wounds(now, &mut self.wounds); }
+        self.wounded.clear();
+        for (i, t) in (0..).zip(&self.trees) {
+            crate::scars::dress(&t.shape, now, &mut self.wounds, |_, p| p, |_, n| n);
+            self.wounded.push((i, -1, self.wounds.v.len() as u32));
+        }
+        for (i, p) in (0..).zip(&self.wood).filter(|(_, p)| !p.moving()) {
+            p.wounds(now, &mut self.wounds);
+            self.wounded.push((-1, i, self.wounds.v.len() as u32));
+        }
     }
     /// All wood at rest, as the renderer sees it. In the order of `spans`.
     pub fn distant(&self) -> Vec<DistantTree<'_>> {
@@ -1186,13 +1196,20 @@ impl Forest {
         p.pose.origin.y += p.leaves.joint_lift;
         Self::release_leaves(&mut w.forest_mut().debris, p)
     }
-    pub fn draw(&self, mesh: &mut Mesh) {
-        self.debris.draw(mesh);
-        for p in self.wood.iter().filter(|p| p.moving()) { p.wounds(self.now, mesh); }
-        for t in self.trees.iter().filter(|t| t.stir > 0.) { t.leaves.submit(mesh, &t.shape, &Frame::default(), None); }
-        let drawn = || self.wood.iter().filter(|p| p.moving() || p.stir > 0.);
-        if self.active < 4 || crate::scheduler::config().reference {
-            for p in drawn() { p.submit(mesh); }
+    /// Whatever moves, except what a look has opened.
+    pub fn draw(&self, mesh: &mut Mesh, opened: &Opened, look: Option<crate::slicing::Look>) {
+        self.debris.draw(mesh, look);
+        if look.is_none() { for p in self.wood.iter().filter(|p| p.moving()) { p.wounds(self.now, mesh); } }
+        let shown = |tree: usize| opened.count(Source::Wood) == 0 || !self.spans.iter().any(|s| s.tree == tree as i32 && opened.hides(Source::Wood, s.first));
+        for (_, t) in self.trees.iter().enumerate().filter(|(i, t)| t.stir > 0. && shown(*i)) { t.leaves.submit(mesh, &t.shape, &Frame::default(), None); }
+        // A log at rest is opened as it lies, and its leaves with it.
+        let whole = |body: usize| opened.count(Source::Wood) == 0 || !self.spans.iter().any(|s| s.body == body as i32 && opened.hides(Source::Wood, s.first));
+        let drawn = || self.wood.iter().enumerate().filter(|(i, p)| p.moving() || (p.stir > 0. && whole(*i))).map(|(_, p)| p);
+        if self.active < 4 || look.is_some() || crate::scheduler::config().reference {
+            for p in drawn() {
+                let open = crate::opened::moving(look, mesh, &p.pose, hash32(p.id as u32), |g| p.submit(g));
+                if look.is_some() && p.moving() { crate::opened::surface(look.filter(|_| open), mesh, |g| p.wounds(self.now, g)); }
+            }
             return;
         }
         // Assign destinations before issuing transforms. Flexible sprays and

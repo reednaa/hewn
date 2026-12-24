@@ -640,7 +640,9 @@ impl Play {
             game.time += dt;
             if game.options.live_test != 0 {
                 let t = self.frames as f32 / game.options.live_test as f32;
+                let was = game.exhibit.clock();
                 game.player = game.animate(t, 1. / game.options.fps as f32)?;
+                if let (Some(a), Some(b)) = (was, game.exhibit.clock()) { game.time += (b - a) as f32 - dt; }
             } else {
                 game.player = game.world.camera(0.5 - 0.5 * (self.elapsed * 0.32).cos() as f32);
                 game.world.display_tick(game.player, step,publish);
@@ -674,6 +676,7 @@ impl Play {
         game.ui.locked = self.locked || live != 0;
         let overlay = (!self.tour || game.options.hud).then_some(&game.ui);
         let eye = game.world.carving.view(game.player);
+        game.renderer.humans.wait = false;
         let (cmd,mut snapshot) = game.renderer.prepare_frame(&game.world,eye,game.time,&texture,overlay,0)?;
         snapshot.collected=stamp.frame;
         snapshot.oldest=stamp.oldest;

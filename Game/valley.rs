@@ -85,14 +85,14 @@ impl<'a> Area<'a> {
     pub fn whole(g: &'a WorldGenerator) -> Self { Area { g, plot: None } }
     /// Whether a place is this far from every trunk.
     pub fn clear(&self, trunks: &[Support], p: V2, margin: f32) -> bool {
-        clear(self.plot.as_ref().map_or(trunks, |n| &n.trunks), p, margin)
+        clear(self.plot.as_ref().map_or(trunks, |n| &n.trunks), p, margin) && self.plot.as_ref().is_none_or(|n| !n.paved(p, margin))
     }
     /// Whether a fallen trunk can lie over a place.
-    pub fn free(&self, p: V2) -> bool { self.plot.as_ref().is_none_or(|n| n.rocks.iter().all(|&(q, size)| distance(p, q) > size + 0.2)) }
-    /// Whether rock lies over the ground at a place.
+    pub fn free(&self, p: V2) -> bool { self.plot.as_ref().is_none_or(|n| n.rocks.iter().all(|&(q, size)| distance(p, q) > size + 0.2) && !n.paved(p, 0.2)) }
+    /// Whether rock or laid stone covers the ground at a place.
     pub fn stony(&self, stone: &StoneContact, surroundings: &Surroundings, p: V2, h: f32) -> bool {
         match &self.plot {
-            Some(n) => n.rocks.iter().any(|&(q, size)| distance_squared(p, q) < sq(size)),
+            Some(n) => n.rocks.iter().any(|&(q, size)| distance_squared(p, q) < sq(size)) || n.paved(p, 0.),
             None => stone.height(surroundings, p, h) > h + 0.01,
         }
     }

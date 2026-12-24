@@ -122,6 +122,7 @@ impl World {
         self.bed.contains(q)
             && self.water_depth(q) < 0.08
             && distance(self.constrain(q, q, 0.), q) < 0.02
+            && !self.occupied(up(q, self.floor(q)), 0.25)
             && !self.party.players.iter().any(|p| p.id != id && p.present() && distance(p.body.view.p.xz(), q) < 0.55)
     }
     pub fn spawn_near(&self, origin: Eye, host: Eye, id: u64) -> Res<Eye> {
@@ -361,6 +362,15 @@ impl World {
             }
         }
     }
+    /// The plane that opens the picture of someone. The player looks out of
+    /// their own head and is opened only when seen from outside.
+    pub fn opens(&self, body: &anatomy::Human, player: bool) -> Option<crate::slicing::Plane> {
+        let near = |l: &crate::slicing::Look| {
+            let (lo, hi) = body.pose.iter().fold((body.pose[0].origin, body.pose[0].origin), |(lo, hi), f| (vmin(lo, f.origin), vmax(hi, f.origin)));
+            l.near(lo - 0.1, hi + 0.1)
+        };
+        self.look.filter(|l| (!player || body.inspect) && near(l)).map(|l| l.plane).filter(|&p| crate::open_body::meets(body, p))
+    }
     /// Probe exactly the tissue sweep with zero work. The first contact wins
     /// against scenery. Only the winning contact can spend the tool's energy.
     pub(crate) fn sweep_people(&mut self, blade: &StoneEdge, a: &StrikePose, b: &StrikePose, dt: f32, driven: bool, hit: &mut WoodImpact) {
@@ -488,6 +498,20 @@ impl World {
                 })
                 .collect();
             self.debris_hits(dt, &contacts, |w, _, j| w.housing.release.falling.chips[i].velocity += j / mass);
+        }
+    }
+    /// A wheel, a rod or a load on a rope hits whoever is in its way.
+    pub fn machine_contact(&mut self, dt: f32) {
+        if self.machines.all.is_empty() || !self.body.active { return; }
+        let mut people = vec![];
+        self.each_body(|id, body| people.push((id, body.pose[anatomy::HIPS].origin, body.drift)));
+        for (person, hips, drift) in people {
+            let sweeps = self.machines.sweeps(hips, REACH.sqrt());
+            let contacts: Vec<_> = sweeps.iter().enumerate().map(|(k, &(p, v, mass, _, _))| Bump { p, v, mass, radius: 0., limb: k as i32, person, drift }).collect();
+            self.debris_hits(dt, &contacts, |w, bump, j| {
+                let (_, _, _, machine, part) = sweeps[bump.limb as usize];
+                w.machines.recoil(machine, part, bump.p, j);
+            });
         }
     }
     /// A splinter of wood or stone in the air is as real as a falling tree.

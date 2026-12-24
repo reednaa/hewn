@@ -10,6 +10,7 @@ use crate::undergrowth;
 use crate::valley::{boulders, buried, rocks, Area};
 use crate::work_ranges::work_each;
 use crate::world::*;
+use crate::yard::Pavement;
 
 /// Side of a plot in metres.
 pub const SIDE: i32 = 20;
@@ -21,8 +22,10 @@ pub const REST: f32 = 100.;
 const STONES: usize = 31;
 
 /// A plot and what its neighbours will hold near its edge.
-pub(crate) struct Near { pub low: V2, pub margin: f32, pub trunks: Vec<Support>, pub rocks: Vec<(V2, f32)> }
+pub(crate) struct Near { pub low: V2, pub margin: f32, pub trunks: Vec<Support>, pub rocks: Vec<(V2, f32)>, pub paved: Vec<Pavement> }
 impl Near {
+    /// Whether laid stone keeps everything this far from a place.
+    pub fn paved(&self, p: V2, margin: f32) -> bool { self.paved.iter().any(|f| f.covers(p, margin)) }
     pub fn holds(&self, p: V2) -> bool {
         let q = p - self.low;
         q.ge(-self.margin).all() && q.lt(SIDE as f32 + self.margin).all()
@@ -84,6 +87,15 @@ impl Plots {
         out.into_iter().map(|x| x.1).collect()
     }
 
+    /// No trunk will come up through laid stone. What grew before stays.
+    pub(crate) fn keep_off(&mut self, ground: &Pavement) {
+        let Plots { stems, bushes, held, done, .. } = self;
+        for (held, _) in held.iter_mut().zip(done).filter(|(_, done)| !**done) {
+            held.0.retain(|&i| !ground.covers(stems[i as usize].p, 0.04 * stems[i as usize].height));
+            held.1.retain(|&i| !ground.covers(bushes[i as usize].p, 0.05 + 0.045 * bushes[i as usize].height));
+        }
+    }
+
     /// Settle what stands where, fill the rivers and grow the first land.
     pub fn open(w: &mut World, g: &WorldGenerator) -> Res {
         let e = Ecology::new(g);
@@ -139,7 +151,8 @@ impl Plots {
     /// Grow the nearest bare plot around the people, one in a few ticks, and
     /// at once whatever something in motion is about to meet.
     pub fn advance(w: &mut World, eye: Eye, dt: f32) {
-        if !w.plots.used() { return; }
+        // Drawing the same moment again grows nothing.
+        if !w.plots.used() || dt <= 0. { return; }
         let moving = Self::moving(w, dt);
         let mut urgent: Vec<i32> = moving.iter().flat_map(|&(p, reach)| w.plots.missing(p, reach)).collect();
         if !urgent.is_empty() {
@@ -304,7 +317,7 @@ impl Plots {
                 trunks.push(Support { p: t.p, radius: if bush { 0.05 + 0.045 * t.height } else { 0.04 * t.height }, tree: 0 });
             });
         } }
-        Area { g, plot: Some(Near { low: self.low(k), margin, trunks, rocks: Vec::new() }) }
+        Area { g, plot: Some(Near { low: self.low(k), margin, trunks, rocks: Vec::new(), paved: Vec::new() }) }
     }
     /// Places and sizes of the boulders in a plot.
     pub(crate) fn boulders(&self, g: &WorldGenerator, e: &Ecology, k: i32) -> Vec<(V2, f32)> { boulders(&self.area(g, k, 0.), e) }
@@ -312,6 +325,7 @@ impl Plots {
         let (mut stems, mut bushes) = (Vec::new(), Vec::new());
         w.plots.each(k as usize, |t, bush| if bush { bushes.push(*t) } else { stems.push(*t) });
         let mut area = w.plots.area(g, k, 4.);
+        area.plot.as_mut().unwrap().paved = w.paved.clone();
         let covered = boulders(&area, e);
         let near = area.plot.as_mut().unwrap();
         near.margin = 0.;

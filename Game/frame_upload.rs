@@ -16,6 +16,7 @@ pub struct FrameUpload {
     pub poses: Option<Buffer>,
     pub supports: Option<Buffer>,
     pub anchors: Option<Buffer>,
+    pub clouds: Option<Buffer>, pub parts: Option<Buffer>,
     pub grass_revision: i32,
     pub cuts: i32, pub grown: i32,
     pub bed_revision: i32,
@@ -29,7 +30,7 @@ pub struct FrameUpload {
 impl Default for FrameUpload {
     fn default() -> FrameUpload {
         FrameUpload {
-            submitted: None, people: None, wearers: None, moving: None, flowers: None, poses: None, supports: None, anchors: None,
+            submitted: None, people: None, wearers: None, moving: None, flowers: None, poses: None, supports: None, anchors: None, clouds: None, parts: None,
             grass_revision: -1, cuts: -1, grown: -1, bed_revision: -1, support_count: 0, anchor_count: 0, structure_revision: -1,
             patches: [0; PATCHES], fractions: Vec::new(), bent: Vec::new(),
         }

@@ -4,7 +4,6 @@
 //!
 //! Nothing here knows what a player made. A hole stays open for as long as
 //! something solid holds its walls and a roof keeps the weather out.
-use crate::contact::ContactWorld;
 use crate::matter::{LITTER, LOAM, SUBSTANCES, Units};
 use crate::world::*;
 
@@ -49,7 +48,7 @@ pub struct Exposure { pub wet: f32, pub roofed: bool, pub drowned: bool, pub flo
 /// Whether anything solid covers a point from the rain.
 pub fn roofed(w: &World, p: V3) -> bool {
     let (from, to) = (p + Y * 0.04, p + Y * 9.);
-    w.trace_housing(from, to, &mut { V3::ZERO }) || w.rock_index.trace(&w.props, from, to, &mut { V3::ZERO })
+    crate::actions::blocked(w, from, to)
 }
 pub fn exposure(w: &World, p: V3, moisture: f32) -> Exposure {
     let depth = w.water.height(p.xz()) - p.y;
@@ -58,16 +57,16 @@ pub fn exposure(w: &World, p: V3, moisture: f32) -> Exposure {
     Exposure { wet: if drowned { 1. } else if roofed { 0.18 * moisture } else { 0.25 + 0.75 * moisture }, roofed, drowned,
         flow: if drowned { length(w.water.current(p.xz())) } else { 0. } }
 }
-/// Whether a wall, sheet, rock or timber between two columns holds the higher
+/// Whether a wall, sheet, machine, rock or timber between two columns holds the higher
 /// one back. Soil that would slide and soil that creeps ask the same question.
-pub(crate) fn solid(housing: &Housing, plates: &[crate::ordnance::Plate], index: &ContactIndex, rocks: &Mesh, forest: &Forest, high: V3, low: V3) -> bool {
+pub fn solid(housing: &Housing, plates: &[crate::ordnance::Plate], machines: &crate::machines::Machines, index: &ContactIndex, rocks: &Mesh, forest: &Forest, high: V3, low: V3) -> bool {
     let y = 0.5 * (high.y + low.y);
     let (a, b) = (v3(high.x, y, high.z), v3(low.x, y, low.z));
     let hit = &mut { V3::ZERO };
     housing.trace(a, b).is_some() || plates.iter().any(|p| p.shell.trace(a, b, 0., f32::INFINITY, f32::INFINITY).is_some())
-        || index.trace(rocks, a, b, hit) || forest.index.trace(&forest.standing, a, b, hit)
+        || machines.trace(a, b).is_some() || index.trace(rocks, a, b, hit) || forest.index.trace(&forest.standing, a, b, hit)
 }
-fn held(w: &World, high: V3, low: V3) -> bool { solid(&w.housing, &w.ordnance.plates, &w.rock_index, &w.props, &w.forest, high, low) }
+fn held(w: &World, high: V3, low: V3) -> bool { solid(&w.housing, &w.ordnance.plates, &w.machines, &w.rock_index, &w.props, &w.forest, high, low) }
 /// A fixed draw for one thing in one visit, so a reloaded world goes on alike.
 pub(crate) fn chance(key: u64, age: u64, kind: i32) -> f32 {
     random2((key ^ key >> 32) as i32, (age / PERIOD) as i32 ^ kind << 24, 0x6e617475)
@@ -93,8 +92,8 @@ pub fn elapse(w: &mut World, hours: f32) {
         advance(w);
         if w.terrain.is_some() { w.water.banks(&mut w.bed); }
         for _ in 0..8 {
-            let (housing, plates, index, props, forest) = (&w.housing, &w.ordnance.plates, &w.rock_index, &w.props, &w.forest);
-            w.bed.settle_behind(|a, b| solid(housing, plates, index, props, forest, a, b));
+            let (housing, plates, machines, index, props, forest) = (&w.housing, &w.ordnance.plates, &w.machines, &w.rock_index, &w.props, &w.forest);
+            w.bed.settle_behind(|a, b| solid(housing, plates, machines, index, props, forest, a, b));
         }
     }
     w.bed.update_meshes();

@@ -84,24 +84,33 @@ pub fn split_start(w: &mut World) -> Res<Eye> {
     w.step(eye, 0.);
     Ok(eye)
 }
+/// A living body at `eye` with a bow and arrows for the practice rest.
+pub fn practice_target(w: &mut World, eye: Eye) -> Res<Eye> {
+    let mut field = FieldRun::new(w);
+    field.first_tools()?;
+    field.equip(Item::Bow)?;
+    w.body.start(eye, true);
+    w.actions.notice = 0.;
+    w.step(eye, 0.);
+    Ok(eye)
+}
 pub fn practice_start(w: &mut World, mode: usize) -> Res<Eye> {
     let play = &PLAY_MODES[mode];
     if play.shot==Some("split-rock"){return split_start(w)}
     if play.shot == Some("breach") { return crate::breach::practice(w); }
     if play.arm() || play.human() {
-        let mut field = FieldRun::new(w);
-        field.first_tools()?;
-        field.equip(Item::Bow)?;
         let mut eye = w.camera(0.);
         eye.p.y = w.floor(eye.p.xz()) + 1.58;
         if play.human() {
             eye.pitch = 0.;
-            w.body.start(eye, true);
-        } else {
-            w.arm.active = true;
-            w.arm.view = eye;
-            w.arm.pose = Forearm::position(eye, V3::ZERO, 0., 0.);
+            return practice_target(w, eye);
         }
+        let mut field = FieldRun::new(w);
+        field.first_tools()?;
+        field.equip(Item::Bow)?;
+        w.arm.active = true;
+        w.arm.view = eye;
+        w.arm.pose = Forearm::position(eye, V3::ZERO, 0., 0.);
         w.actions.notice = 0.;
         w.step(eye, 0.);
         return Ok(eye);

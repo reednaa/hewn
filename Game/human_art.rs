@@ -36,17 +36,19 @@ impl<'a> Figure<'a> {
         }
         self.f = save;
     }
-    pub fn moving(&mut self) {
+    /// `plane` opens the picture of the body, and takes away what it bleeds in
+    /// front of it.
+    pub fn moving(&mut self, plane: Option<crate::slicing::Plane>) {
         let body = self.body;
-        let cutaway = body.inspect && body.inside;
+        let (cutaway, flesh) = (body.inspect && body.inside, body.carried());
         if cutaway {
             for pool in &body.circuit.trapped {
-                self.f = body.pose[pool.part as usize];
+                self.f = flesh.frame(pool.part as usize, pool.at);
                 let r = 0.0054 * (pool.units as f32).cbrt();
                 self.oval(pool.at, v3(r, r * 0.7, r), 0x680d26);
             }
         }
-        blood_art::outside(self.mesh, &body.fluid, |i| body.pose[i as usize], cutaway);
+        blood_art::outside(self.mesh, &body.fluid, |i, p| flesh.frame(i as usize, p), cutaway, plane);
     }
 }
 }

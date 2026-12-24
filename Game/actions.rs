@@ -43,8 +43,11 @@ impl HintTargets {
 impl Default for HintTargets {
     fn default() -> HintTargets { HintTargets { body: Self::UNTESTED, resource: Self::UNTESTED, tree: Self::UNTESTED, sight: Default::default() } }
 }
-/// A wall or a stone between two points.
-pub(crate) fn blocked(w: &World, a: V3, b: V3) -> bool { w.housing.trace(a, b).is_some() || w.rock_index.trace(&w.props, a, b, &mut { V3::ZERO }) }
+/// A wall, a sheet, a stone or a machine between two points.
+pub(crate) fn blocked(w: &World, a: V3, b: V3) -> bool {
+    let hit = &mut { V3::ZERO };
+    w.trace_housing(a, b, hit) || w.rock_index.trace(&w.props, a, b, hit) || w.trace_machines(a, b, hit)
+}
 
 impl Actions {
     pub const PERIOD: f32 = 0.53;
@@ -201,7 +204,7 @@ impl Actions {
         }
         ok
     }
-    /// No wall, stone or standing wood between two points.
+    /// No wall, stone, machine or standing wood between two points.
     pub fn clear(w: &World, a: V3, b: V3) -> bool { !blocked(w, a, b) && !w.forest.index.trace(&w.forest.standing, a, b, &mut { V3::ZERO }) }
     pub fn visible(w: &World, e: Eye, point: V3) -> bool { Self::clear(w, e.p, point + unit(e.p - point) * 0.04) }
     pub fn resource(w: &World, e: Eye) -> i32 {
@@ -623,6 +626,12 @@ impl Actions {
                     else if change.work > 0. { "Stone cracked".into() } else { "Glancing blow".into() };
                 return w.actions.flash_for(text, 1.3);
             }
+            Impact::Machine => {
+                let spent = crate::machines::Machines::struck(w, &impact, load.area);
+                let hardness = crate::materials::STEEL_BAR.hardness;
+                Self::abrade(w, &load, &impact, hardness, load.normal - spent);
+                return w.actions.sound(Cue::Stone);
+            }
             Impact::Soil => {
                 let strike = TimberStrike { point: impact.point, normal: impact.normal, joules: load.normal, impulse: impact.momentum, ..Default::default() };
                 let amount = press_soil(&mut w.bed, &strike, load.area, impact.edge.xz() * impact.span);
@@ -789,6 +798,7 @@ impl Actions {
             }
             w.falling_contact(TICK);
             w.chip_contact(TICK);
+            w.machine_contact(TICK);
             Forest::tick(w, TICK);
             w.finish_timber();
             Airborne::step(w, TICK);
@@ -825,7 +835,13 @@ impl Actions {
         let mut mesh = std::mem::take(&mut w.moving);
         w.body.suit(w.build_of(w.party.active));
         w.body.hold = Self::draw_into(w, eye, &mut mesh);
-        if w.body.active { w.body.draw_care(&mut mesh); }
+        if w.body.active {
+            let mut care = Mesh::default();
+            w.body.draw_care(&mut care);
+            // Cloth has no inside to show, so it only ends at the plane.
+            if let Some(plane) = w.opens(&w.body, w.party.active == 0) { care = crate::slicing::part(&care, plane, false, f32::INFINITY, |_, _, a, b| a / (a - b)).back; }
+            mesh.v.append(&mut care.v);
+        }
         else {
             for (i, hold) in w.body.hold.iter().enumerate() {
                 if let Some(h) = hold { gear::grasp(&mut mesh, w.body.build, eye, h, i == 0); }
@@ -844,9 +860,10 @@ impl Actions {
         }
         if w.arm.active && !striking { gear::forearm(mesh, &w.arm); }
         if let Some(s) = &w.sitter { s.draw(mesh); }
-        if w.body.active { anatomy::Figure::new(mesh, &w.body).moving(); }
-        if w.party.active==0 {own.airborne.draw(mesh);}
-        own.haul.draw(mesh, inv);
+        if let Some(b) = &w.bench { b.draw(w.look, mesh); }
+        if w.body.active { anatomy::Figure::new(mesh, &w.body).moving(w.opens(&w.body, w.party.active == 0)); }
+        if w.party.active==0 {own.airborne.draw(mesh, w.look);}
+        own.haul.draw(mesh, inv, w.look);
         if w.carving.active() {
             return w.carving.draw(mesh, inv, w.carving.view(eye));
         }

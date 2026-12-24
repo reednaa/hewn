@@ -45,6 +45,19 @@ fn main() {
         assert!((3..2500).contains(&marked), "{marked} vertices marked");
         println!("{build:?}: poses, grips and wounds hold");
     }
+    // An arm without a body stays in one piece, wherever in the world it is.
+    for build in [Build::Man, Build::Woman] { for left in [false, true] {
+        let side = if left { -1f32 } else { 1. };
+        let mut eye = hewn::world::Eye { p: v3(31., 4., -47.), ..Default::default() };
+        eye.look_at(eye.p + v3(0.6, -0.3, 0.7));
+        let at = eye.p + eye.forward() * 0.45 + eye.right() * (0.16 * side) - eye.top() * 0.25;
+        let mut arm = hewn::mesh::Mesh::default();
+        hewn::gear::gear::grasp(&mut arm, build, eye, &hewn::gear::gear::hold(eye, at, unit(v3(0.2, 1., 0.1)), left), left);
+        let longest = arm.v.chunks_exact(3).flat_map(|t| [distance(t[0].pos(), t[1].pos()), distance(t[1].pos(), t[2].pos()), distance(t[2].pos(), t[0].pos())]).fold(0., max);
+        let far = arm.v.iter().map(|v| distance(v.pos(), eye.p)).fold(0., max);
+        println!("{build:?}: an arm of {} faces, longest edge {:.1} mm, {far:.2} m from the eye", arm.v.len() / 3, longest * 1000.);
+        assert!(arm.v.len() > 3000 && longest < 0.06 && far < 1.1, "an arm is stretched");
+    } }
     // Every way of pointing a tool gives each hand a sound grip.
     let eye = hewn::world::Eye { p: v3(0., 1.58, 0.), ..Default::default() };
     for i in 0..400 {
@@ -58,7 +71,27 @@ fn main() {
             }
         }
     }
-    // Hits find a raised arm where it is seen.
+    // Hits find every limb where it is seen. Fingers bend, and their section
+    // does not, so hands are left out.
+    for build in [Build::Man, Build::Woman] { for (moving, crouch) in [(0., 0.), (1., 0.), (0., 0.45)] {
+        let (mut b, skin) = (person(build, moving, crouch), build.skin());
+        b.previous = b.pose;
+        let (m, plan) = (skin.pose(&b), b.plan());
+        let bones: [Bone; BONES] = std::array::from_fn(|i| Bone::new(&m[i]));
+        let (mut off, mut met) = (0, 0);
+        for p in skin.levels[1].points.iter().step_by(5) {
+            let inside = |i: usize| !vabs(plan.local(i, p.at())).gt(plan.bounds[i]).any();
+            if !(anatomy::L_ARM..=anatomy::R_FORE).chain(anatomy::L_THIGH..=anatomy::R_CALF).any(inside) || (anatomy::HEAD..=anatomy::HIPS).chain(anatomy::L_HAND..=anatomy::R_HAND).any(inside) { continue; }
+            let f = Bone::mix(&bones, p);
+            let (at, out) = (f.point(p.at()), f.turn(p.normal()));
+            let mut t = 1.;
+            b.clone().sweep(at + out * 0.03, at - out * 0.05, 1., 0.001, |u| { t = u; 0. });
+            met += 1;
+            off += ((t * 0.08 - 0.03).abs() > 0.008) as u32;
+        }
+        println!("{build:?}, moving {moving}, crouch {crouch}: {off} of {met} shots at arms and legs meet the skin more than 8 mm from where it is seen");
+        assert!(met > 200 && off * 10 < met, "hits do not find the skin that is seen");
+    } }
     let mut b = person(Build::Man, 0., 0.);
     let (rest, at) = (b.pose[anatomy::R_HAND].origin, v3(0.16, 1.35, -0.48));
     b.hold[1] = Some(Hold { at, along: Y, palm: -X, back: Z });

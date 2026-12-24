@@ -5,6 +5,17 @@ pub use crate::wood_grid::*;
 pub type Material = u32;
 macro_rules! materials { ($($n:ident)*) => { materials!(@ 0u32; $($n)*); }; (@ $i:expr; $n:ident $($r:ident)*) => { pub const $n: Material = $i; materials!(@ $i + 1; $($r)*); }; (@ $i:expr;) => {}; }
 materials!(EARTH STONE TIMBER LEAF GRASS PETAL PLASTER METAL WATER SNOW LAMP HIGHLAND BLOOM FOLIAGE WHEEL FALLEN FALLS STEEL HANDLE LOOSE CONTACT_LINE DAMAGE_LINE RELEASE_PATCH WOUND);
+/// A worked surface with its own polish. `worked` packs how it looks.
+pub const FINISH: Material = 25;
+/// How a worked surface looks. `rough` runs from a mirror at 0 to chalk at 1,
+/// `metal` from paint or clay at 0 to bare metal at 1. `heat` is the share of
+/// 1500 K above 700 K, where things begin to glow.
+#[inline] pub fn worked(rough: f32, metal: f32, heat: f32) -> u32 {
+    let byte = |v: f32| (clamp(v, 0., 1.) * 255.).round() as u32;
+    FINISH | byte(rough) << 8 | byte(metal) << 16 | byte(heat) << 24
+}
+/// Is anything in this mesh a worked surface?
+pub fn has_finish(v: &[Vertex]) -> bool { v.iter().step_by(3).any(|v| v.attrs & 255 == FINISH) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 #[repr(C)]
@@ -18,6 +29,9 @@ impl Vertex {
         let [x, y, z, albedo]: [u32; 4] = unsafe { core::mem::transmute(vsetq_lane_u32(c, vreinterpretq_u32_f32(p.q()), 3)) };
         Vertex { x: f32::from_bits(x), y: f32::from_bits(y), z: f32::from_bits(z), albedo, normal: Self::encode(n), attrs: mat }
     }
+    /// Name the moving part, from 1 to 255, that a worked surface belongs to.
+    /// Its grain and tool marks then move with it. Zero stays in the world.
+    #[inline] pub fn on_part(self, part: u8) -> Vertex { Vertex { albedo: self.albedo & 0xffffff | (part as u32) << 24, ..self } }
     #[inline(always)] pub fn pos(&self) -> V3 { v3(self.x, self.y, self.z) }
     #[inline(always)] pub fn set_pos(&mut self, p: V3) { self.x = p.x; self.y = p.y; self.z = p.z; }
     #[inline(always)] pub fn pack(n: f32) -> u32 { (127.5 + 127. * n) as u32 }

@@ -158,7 +158,7 @@ mod tests {
                 let cmd = queue.commandBuffer().unwrap();
                 let n = gpu.encode(&device, &cmd, &mut u, &w, 0).unwrap();
                 cmd.commit();
-                finish(&cmd).unwrap();
+                crate::metal::finish(&cmd).unwrap();
                 assert_eq!(n, cpu.v.len());
                 // SAFETY: the command completed, and the slot is local to this test.
                 let vertices = unsafe { u.moving.as_ref().unwrap().slice::<Vertex>(n) };

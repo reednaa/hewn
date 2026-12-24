@@ -93,6 +93,9 @@ pub fn parallel(jobs: usize, run: &(impl Fn(usize) + Sync)) {
         }
     }
     let n = jobs.min(config().workers);
+    if n < 2 {
+        return lane();
+    }
     if pool.current_thread_index().is_some() {
         split(n, &lane);
     } else {
@@ -103,6 +106,16 @@ pub fn parallel(jobs: usize, run: &(impl Fn(usize) + Sync)) {
             lane();
         });
     }
+}
+
+/// The results of many small jobs, in their order.
+pub fn map<T: Clone + Send>(count: usize, blank: T, run: &(impl Fn(usize) -> T + Sync)) -> Vec<T> {
+    const SPAN: usize = 128;
+    let mut out = vec![blank; count];
+    let parts: Vec<std::sync::Mutex<&mut [T]>> = out.chunks_mut(SPAN).map(std::sync::Mutex::new).collect();
+    parallel(parts.len(), &|c| for (i, v) in parts[c].lock().unwrap().iter_mut().enumerate() { *v = run(c * SPAN + i); });
+    drop(parts);
+    out
 }
 
 /// Workers that stay awake through thousands of short rounds. Waking them for

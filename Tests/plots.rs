@@ -3,7 +3,10 @@
 use hewn::archive;
 use hewn::field_run::*;
 use hewn::plots::{REACH, SIDE};
+use hewn::stone_damage::{StoneDriver, StoneStrike};
 use hewn::valley::WorldSpec;
+use engine::ballistics::{Fragment, Origin};
+use engine::frames::Frame;
 use std::time::Instant;
 
 fn world(seed: u64) -> Box<World> {
@@ -232,6 +235,55 @@ fn apart() {
     println!("{} cut plants kept their places", cut.len());
 }
 fn clamp_land(p: V2) -> V2 { v2(clamp(p.x, -400., 400.), clamp(p.y, -400., 400.)) }
+/// A yard laid beside broken rock, over land that has not grown yet. Nothing
+/// comes up through it, and it lasts while the land grows on.
+fn laid() {
+    let mut w = world(7);
+    let start = w.spawn;
+    let faces: Vec<usize> = (0..w.props.v.len() / 3).filter(|&i| w.props.v[3 * i].attrs & 255 == STONE).step_by(97).take(60).collect();
+    for i in faces {
+        let t = &w.props.v[3 * i..3 * i + 3];
+        let (a, b, c) = (t[0].pos(), t[1].pos(), t[2].pos());
+        let n = unit(cross(b - a, c - a));
+        w.strike_stone(&StoneStrike { face: 3 * i as i32, point: (a + b + c) / 3., motion: -n, energy: 140., area: 0.0018, driver: StoneDriver::Pick, ..Default::default() });
+        if w.stone_damage.rocks.len() > 1 { break; }
+    }
+    assert!(!w.stone_damage.rocks.is_empty(), "no rock took the blow");
+    // Where a twin of this land grows trees far from here.
+    let (away, bare) = (start.p.xz() * -1. + v2(37., 11.), |w: &World, p: V2| !w.plots.is_grown(p));
+    let mut twin = world(7);
+    let first = twin.forest.trees.len();
+    stand(&mut twin, away, 240);
+    let p = twin.forest.trees[first..].iter().map(|t| t.base.xz()).find(|&p| bare(&w, p)).expect("a tree on new land");
+    let top = (0..25).map(|k| w.ground(p.x + (k % 5) as f32 - 2., p.y + (k / 5) as f32 - 2.)).fold(f32::MIN, f32::max);
+    let at = Frame { origin: up(p, top + 0.03), ..Default::default() };
+    w.pave(&at, V2::splat(-2.), V2::splat(2.), (4, 4), 5);
+    w.gallows(&at, v2(-1.5, 1.5), 0., 2.4, 6);
+    let yard = w.paved[0];
+    let corners = |w: &World| { let mut all: Vec<_> = w.props.v.iter().map(|v| v.pos()).filter(|q| yard.covers(q.xz(), 0.1)).map(|q| [q.x, q.y, q.z].map(f32::to_bits)).collect(); all.sort_unstable(); all };
+    let before = corners(&w);
+    // The same moment drawn twice is the same land.
+    let grown = w.plots.grown.len();
+    w.age -= w.age % 12;
+    let eye = Eye::at(up(away, w.ground(away.x, away.y) + 1.58));
+    w.step(eye, 0.);
+    assert_eq!(w.plots.grown.len(), grown, "looking twice grew land");
+    stand(&mut w, away, 240);
+    assert!(!bare(&w, p) && w.plots.grown.len() > grown);
+    assert!(before.len() > 500 && corners(&w) == before, "the yard changed while the land grew");
+    let through = |w: &World| (w.forest.trees.iter().filter(|t| yard.covers(t.base.xz(), 0.)).count(), w.survival.nodes.iter().filter(|n| yard.covers(n.p.xz(), 0.)).count());
+    println!("on the yard: {:?} trees and finds, without it {:?}", through(&w), through(&twin));
+    assert!(through(&w) == (0, 0) && through(&twin).0 > 0);
+    tidy(&w);
+    // A piece of metal that comes loose in a corner of the land stays there.
+    let corner = V2::splat(-460.);
+    let mut chip = Mesh::default();
+    chip.cuboid(V3::ZERO, X * 0.01, Y * 0.01, Z * 0.01, 0, 0);
+    w.ordnance.release(Fragment::new(0, Origin::Casing, 0.03, chip, vec![], Frame { origin: up(corner, w.ground(corner.x, corner.y) + 3.), ..Default::default() }, V3::ZERO, V3::ZERO));
+    for _ in 0..30 { w.step(eye, 1. / 60.); }
+    assert_eq!(w.ordnance.swarm.all.len(), 1, "a piece was cleared away inside the land");
+    assert!(archive::capture(&mut w, eye, 1.).is_err(), "a save that could not load again");
+}
 fn main() {
     if std::env::var_os("HEWN_FALL").is_some() { for ring in [60., 420.] { falls(WorldSpec::WIDE, 7, ring); } return; }
     if let Some(seed) = std::env::args().nth(2).and_then(|a| a.parse().ok()) { return river(seed); }
@@ -241,9 +293,9 @@ fn main() {
         for _ in 0..(metres / 100.) as i32 { eye = walk(&mut w, eye, 100.); survey(&w, "so far"); }
         return;
     }
-    absence();
-    apart();
-    river(7);
+    std::thread::scope(|s| for (name, f) in [("absence", absence as fn()), ("apart", apart), ("laid", laid), ("river", || river(7))] {
+        std::thread::Builder::new().name(name.into()).stack_size(16 << 20).spawn_scoped(s, f).unwrap();
+    });
     for seed in [7u64, 12] {
         let t = Instant::now();
         let mut w = world(seed);

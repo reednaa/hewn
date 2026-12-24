@@ -17,6 +17,12 @@ impl Frame {
     let v = p - f.origin;
     v3(dot(v, f.x), dot(v, f.y), dot(v, f.z))
 }
+/// The same for a frame whose axes were stretched.
+pub fn inverse_stretched(f: &Frame, p: V3) -> V3 {
+    let v = p - f.origin;
+    let (a, b, c) = (cross(f.y, f.z), cross(f.z, f.x), cross(f.x, f.y));
+    v3(dot(v, a), dot(v, b), dot(v, c)) / dot(f.x, a)
+}
 #[inline] pub fn along(center: V3, axis: V3) -> Frame { along_ref(center, axis, X) }
 /// `along` with an explicit reference for the roll.
 pub fn along_ref(center: V3, axis: V3, mut reference: V3) -> Frame {

@@ -72,15 +72,16 @@ pub mod blood_art {
             mesh.tri(base, base + a * 0.64, base + b * 0.64, 0x390812, LOOSE);
         }
     }
-    pub fn outside(mesh: &mut Mesh, flow: &Blood, frame: impl Fn(i32) -> shaping::Frame, cutaway: bool) {
+    pub fn outside(mesh: &mut Mesh, flow: &Blood, frame: impl Fn(i32, V3) -> shaping::Frame, cutaway: bool, plane: Option<crate::slicing::Plane>) {
         for d in &flow.drops {
             if d.travel > 0. {
                 if cutaway {
-                    let f = frame(d.part);
+                    let f = frame(d.part, d.p);
                     mesh.cuboid(f.point(d.p), f.x * 0.0055, f.y * 0.0055, f.z * 0.0055, 0xff3428, LOOSE);
                 }
                 continue;
             }
+            if plane.is_some_and(|p| p.above(d.p) > 0.) { continue; }
             // Elongate the voxel along its velocity, keeping the cross section
             // narrower in the faster part of the jet.
             let speed = length(d.v);

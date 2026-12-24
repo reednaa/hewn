@@ -38,7 +38,7 @@ vertex float4 groveLight(uint vid [[vertex_id]],uint k [[instance_id]],device co
 // Two forms of one tree divide the samples of every pixel between them. The
 // ordered pattern gives neighbouring pixels different shares of their four
 // samples, so the resolved edge changes in many small steps.
-uint veil(uint attrs,uint2 at,uint samples){
+uint sharing(uint attrs,uint2 at,uint samples){
     uint word=attrs>>24;
     if(!word)return ~0u;
     float share=float(word&127u)/127.;
@@ -53,13 +53,16 @@ uint veil(uint attrs,uint2 at,uint samples){
 }
 // Never end a pixel early here. Its neighbours need it to size their texture.
 struct Veiled { float4 color [[color(0)]]; uint mask [[sample_mask]]; };
-fragment Veiled veiledSurface(Hit i [[stage_in]],constant U& u [[buffer(1)]],depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
-                              depth2d<float> fine [[texture(6)]],texture2d<float> grid [[texture(8)]]){
-    uint mask=veil(i.attrs,uint2(i.position.xy),get_num_samples());
-    return {shadeSurface<Solids>(i,u,shadow,local,fine,grid),mask};
+uint shared(Hit i){return sharing(i.attrs,uint2(i.position.xy),get_num_samples());}
+fragment Veiled veiledSurface(Hit i [[stage_in]],LIGHT,texture2d<float> grid [[texture(12)]]){
+    return {shadeSurface<Solids,false>(i,u,shadow,local,fine,near,veil,grid),shared(i)};
 }
-fragment Veiled veiledLeaves(Hit i [[stage_in]],constant U& u [[buffer(1)]],depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
-                             depth2d<float> fine [[texture(6)]],texture2d_array<float> leaves [[texture(7)]]){
-    uint mask=veil(i.attrs,uint2(i.position.xy),get_num_samples());
-    return {shadeSurface<Cutouts>(i,u,shadow,local,fine,{},leaves),mask};
+fragment Veiled veiledSurfaceWarm(Hit i [[stage_in]],LIGHT,texture2d<float> grid [[texture(12)]]){
+    return {shadeSurface<Solids,true>(i,u,shadow,local,fine,near,veil,grid),shared(i)};
+}
+fragment Veiled veiledLeaves(Hit i [[stage_in]],LIGHT,texture2d_array<float> leaves [[texture(7)]]){
+    return {shadeSurface<Cutouts,false>(i,u,shadow,local,fine,near,veil,{},leaves),shared(i)};
+}
+fragment Veiled veiledLeavesWarm(Hit i [[stage_in]],LIGHT,texture2d_array<float> leaves [[texture(7)]]){
+    return {shadeSurface<Cutouts,true>(i,u,shadow,local,fine,near,veil,{},leaves),shared(i)};
 }

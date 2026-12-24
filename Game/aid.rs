@@ -94,7 +94,7 @@ fn reachable(w: &World, e: Eye, b: &Human, part: usize, at: V3, own: bool) -> bo
     if !(0..2).any(|k| w.body.clasp(k) > 0.1 && !(own && (part == L_HAND + k || part == L_FORE + k || part == L_ARM + k))) {
         return false;
     }
-    let p = b.pose[part].point(at);
+    let p = b.carried().point(part, at);
     own || (distance(p, e.p) <= 2.05 && Actions::visible(w, e, p) && dot(unit(p - e.p), e.forward()) > 0.70)
 }
 pub fn start(w: &mut World, e: Eye, kind: Aid, patient: u64, part: usize) -> Res {

@@ -40,6 +40,21 @@ pub struct Passage { pub initial: f32, pub energy: f32, pub part: i32, pub ancho
 impl Default for Passage {
     fn default() -> Passage { Passage { initial: 0., energy: 0., part: -1, anchor: V3::ZERO, spent: [0.; PARTS], center: [V3::ZERO; PARTS], tissue: [AIR; PARTS] } }
 }
+/// Where the flesh of each section is in the world. The skin bends its limbs
+/// at its own joints, so the flesh lies beside `Human::pose` there. All that
+/// hits, stops in, bleeds from or touches a body goes by this.
+#[derive(Clone, Copy)]
+pub struct Carried { plan: &'static Plan, motion: Pose }
+impl Carried {
+    pub fn point(&self, part: Part, p: V3) -> V3 { self.motion[part].point(self.plan.model(part, p)) }
+    pub fn local(&self, part: Part, p: V3) -> V3 { self.plan.local(part, shaping::inverse_point(&self.motion[part], p)) }
+    pub fn direction(&self, part: Part, v: V3) -> V3 { self.motion[part].direction(self.plan.axes(part).direction(v)) }
+    /// The frame of a section, true around the place `near` in it.
+    pub fn frame(&self, part: Part, near: V3) -> Frame {
+        let [x, y, z] = [X, Y, Z].map(|v| self.direction(part, v));
+        Frame { origin: self.point(part, near) - (x * near.x + y * near.y + z * near.z), x, y, z }
+    }
+}
 #[derive(Clone)]
 pub struct Human {
     pub care:crate::aid::Care,
@@ -63,14 +78,14 @@ pub struct Human {
     pub last_part: i32, pub last_tissue: i32, pub priority: i32,
     /// Name of the structure last hit. Not saved.
     pub last_name: &'static str,
-    /// The body this person has. The tool in each hand is set whenever they
-    /// are drawn, and not saved.
+    /// The body this person has.
     pub build: crate::skin::Build,
     /// How deep the view into the body goes. 0 shows muscles, 1 what lies
     /// beneath. Not saved.
     pub peel: u8,
+    /// The tool in each hand, set whenever they are drawn.
     pub hold: [Option<crate::skin::Hold>; 2],
-    /// How far the hands are raised to what `place` gave them. Not saved.
+    /// How far the hands are raised to what `place` gave them.
     pub lift: f32,
 }
 impl Default for Human {
@@ -294,8 +309,11 @@ impl Human {
     }
     pub fn mark(&self) -> V3 {
         let t = &TARGETS[self.target as usize];
-        self.pose[t.part].point(self.plan().aim[self.target as usize])
+        self.carried().point(t.part, self.plan().aim[self.target as usize])
     }
+    pub fn carried(&self) -> Carried { Carried { plan: self.plan(), motion: self.build.skin().carried(self, &self.pose) } }
+    /// The same in the pose before this one.
+    pub fn came(&self) -> Carried { Carried { plan: self.plan(), motion: self.build.skin().carried(self, &self.previous) } }
     pub fn camera(&self) -> Eye {
         let mut e = self.view;
         if !self.inspect { return e; }
@@ -378,11 +396,14 @@ impl Human {
         if path.initial <= 0. || kg <= 0. { return; }
         let speed = length(velocity);
         let momentum = kg * speed * (1. - (path.energy / path.initial).sqrt());
+        // The blow lands where the flesh is drawn and turns the section there.
+        let flesh = self.carried();
         for i in 0..PARTS {
             let spent = path.spent[i];
             if spent <= 0. { continue; }
             let share = spent / max(0.000001, path.initial - path.energy);
-            self.physics.impact(i, &self.pose[i], path.center[i] / spent, unit(velocity) * (momentum * share), spent, speed);
+            let at = shaping::inverse_point(&self.pose[i], flesh.point(i, path.center[i] / spent));
+            self.physics.impact(i, &self.pose[i], at, unit(velocity) * (momentum * share), spent, speed);
         }
     }
     /// Energy that skin and the flesh behind it take from something blunt and
@@ -408,15 +429,15 @@ impl Human {
     }
     /// Viscous runoff follows the moving section until the liquid reaches
     /// an edge or pulls far enough away to detach. Preserve tangential motion.
-    fn runoff(&self, next: &mut V3, drop: &mut BloodDrop, dt: f32) -> bool {
+    fn runoff(&self, [came, now]: &[Carried; 2], next: &mut V3, drop: &mut BloodDrop, dt: f32) -> bool {
         if drop.age > 0.84 { return false; }
         let i = drop.part as usize;
-        let p = shaping::inverse_point(&self.pose[i], *next);
+        let p = now.local(i, *next);
         let Some((local, f, normal)) = self.plan().skin(i, p) else { return false };
         if f < 0.1 || distance_squared(p, local) > sq(0.019) { return false; }
-        let normal = self.pose[i].direction(normal);
-        let at = self.pose[i].point(local);
-        let motion = (at - self.previous[i].point(local)) / dt;
+        let normal = now.direction(i, normal);
+        let at = now.point(i, local);
+        let motion = (at - came.point(i, local)) / dt;
         let relative = drop.v - motion;
         if length_squared(relative) > sq(1.8) { return false; }
         let drag = 16. + 7. * Blood::random(drop.seed.wrapping_add(47));
@@ -425,19 +446,20 @@ impl Human {
         true
     }
     /// Project a droplet out of material it strikes, losing normal speed
-    /// while gravity can still pull it down the moving surface.
-    pub fn contact(&self, next: &mut V3, drop: &mut BloodDrop, dt: f32) {
-        if drop.film && self.runoff(next, drop, dt) { return; }
+    /// while gravity can still pull it down the moving surface. `flesh` is
+    /// where the body came from and where it is.
+    pub fn contact(&self, flesh: &[Carried; 2], next: &mut V3, drop: &mut BloodDrop, dt: f32) {
+        if drop.film && self.runoff(flesh, next, drop, dt) { return; }
         drop.film = false;
-        let plan = self.plan();
+        let (plan, [came, now]) = (self.plan(), flesh);
         for i in 0..PARTS {
-            let p = shaping::inverse_point(&self.pose[i], *next);
+            let p = now.local(i, *next);
             if vabs(p).gt(plan.bounds[i] + 0.006).any() { continue; }
             let Some((local, f, normal)) = plan.skin(i, p) else { continue };
             if f >= 1.05 || f < 0.00001 { continue; }
-            let normal = self.pose[i].direction(normal);
-            let surface = self.pose[i].point(local);
-            let shift = surface - self.previous[i].point(local);
+            let normal = now.direction(i, normal);
+            let surface = now.point(i, local);
+            let shift = surface - came.point(i, local);
             let motion = shift / max(dt, length(shift) * 0.33);
             let relative = drop.v - motion;
             let speed = dot(relative, normal);
@@ -454,11 +476,11 @@ impl Human {
         let mut pass = Passage::default();
         let mut spans = Vec::with_capacity(PARTS);
         let (mut begin, mut finish, mut reach) = (1f32, 0f32, 0f32);
-        let plan = self.plan();
+        let (plan, came, now) = (self.plan(), self.came(), self.carried());
         let mut worst = [-1; PARTS];
         for p in 0..PARTS {
-            let a = shaping::inverse_point(&self.previous[p], start);
-            let d = (shaping::inverse_point(&self.pose[p], end) - a) * fraction;
+            let a = came.local(p, start);
+            let d = (now.local(p, end) - a) * fraction;
             let bounds = plan.bounds[p] + (edge + Self::PITCH);
             if vmin(a, a + d).gt(bounds).any() || vmax(a, a + d).lt(-bounds).any() { continue; }
             let (mut first, mut last) = (0f32, 1f32);
@@ -523,7 +545,7 @@ impl Human {
                         self.damage(id, tissue, min(1., paid + pass.energy / work));
                         let (mut part, mut anchor) = (span.part, at);
                         if owner != part {
-                            let q = shaping::inverse_point(&self.pose[owner], self.pose[part].point(at));
+                            let q = now.local(owner, now.point(part, at));
                             if !vabs(q).gt(plan.bounds[owner]).any() { (part, anchor) = (owner, q); }
                         }
                         return Passage { energy: 0., part: part as i32, anchor, ..pass };

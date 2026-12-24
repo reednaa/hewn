@@ -56,7 +56,7 @@ fn main() {
                 let (args, positions) = (read(pass.draws.as_ref().unwrap()), read(pass.indices.as_ref().unwrap()));
                 blit.endEncoding();
                 cmd.commit();
-                finish(&cmd).unwrap();
+                hewn::metal::finish(&cmd).unwrap();
                 assert!(pass.views as usize == if dynamic { 3 } else { 2 });
                 // SAFETY: both copies are complete. An indexed indirect draw is five words.
                 let args = unsafe { args.slice::<[u32; 5]>(pass.views as usize * groups) };

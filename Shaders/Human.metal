@@ -34,10 +34,8 @@ float3 humanNormal(uint tag){
     n.xy+=select(float2(1.),float2(-1.),q>=0.)*saturate(-n.z);
     return normalize(n);
 }
-fragment HumanPixel humanPixel(Shell in [[stage_in]],constant U& u [[buffer(1)]],
-                  device const uint* pages [[buffer(0)]],device const HumanPose* poses [[buffer(3)]],
-                  depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
-                  depth2d<float> fine [[texture(6)]]){
+template<bool Warm> HumanPixel flesh(Shell in,constant U& u,device const uint* pages,device const HumanPose* poses,depth2d<float> shadow,depth2d<float> local,
+                                     depth2d<float> fine,depth2d<float> near,texture2d<float> veil){
     HumanPose pose=poses[in.index];
     float3x3 basis=float3x3(pose.x.xyz,pose.y.xyz,pose.z.xyz);
     float pitch=pose.extent.w;
@@ -106,9 +104,15 @@ fragment HumanPixel humanPixel(Shell in [[stage_in]],constant U& u [[buffer(1)]]
     Hit h;
     h.p=point;h.rest=point;h.n=normalize(basis*normal);
     h.attrs=Loose;h.color=albedo;h.bary=float2(.33);h.position=in.position;h.clip=1;
-    float4 color=shadeSurface<Plain>(h,u,shadow,local,fine);
+    float4 color=shadeSurface<Plain,Warm>(h,u,shadow,local,fine,near,veil);
     if(tag>=240)color.rgb+=albedo*.26;
     return {color,projected.z/projected.w};
+}
+fragment HumanPixel humanPixel(Shell in [[stage_in]],LIGHT,device const uint* pages [[buffer(0)]],device const HumanPose* poses [[buffer(3)]]){
+    return flesh<false>(in,u,pages,poses,shadow,local,fine,near,veil);
+}
+fragment HumanPixel humanPixelWarm(Shell in [[stage_in]],LIGHT,device const uint* pages [[buffer(0)]],device const HumanPose* poses [[buffer(3)]]){
+    return flesh<true>(in,u,pages,poses,shadow,local,fine,near,veil);
 }
 // A person's skin. Each vertex follows up to four bones, blended as dual
 // quaternions so that a bend or a twist keeps its volume. See Game/skin.rs.
@@ -146,4 +150,8 @@ vertex Hit skinned(uint vid [[vertex_id]],device const SkinPoint* v [[buffer(0)]
 vertex float4 skinnedShadow(uint vid [[vertex_id]],device const SkinPoint* v [[buffer(0)]],constant U& u [[buffer(1)]],
                             device const Wearer& w [[buffer(3)]]){
     return float4(nearPos(moved(blended(v[vid],w),v[vid].p),u),1);
+}
+vertex float4 skinnedClose(uint vid [[vertex_id]],device const SkinPoint* v [[buffer(0)]],constant U& u [[buffer(1)]],
+                           device const Wearer& w [[buffer(3)]]){
+    return float4(focusPos(moved(blended(v[vid],w),v[vid].p),u),1);
 }

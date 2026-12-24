@@ -274,18 +274,32 @@ impl Plan {
             }
         }
     }
-    fn local(&self, part: Part, m: V3) -> V3 {
+    /// From a place in the resting body to the same place in a section.
+    pub fn local(&self, part: Part, m: V3) -> V3 {
         let (f, v) = (&self.rest[part], m - self.rest[part].origin);
         v3(dot(v, f.x), dot(v, f.y) * self.stretch[part], dot(v, f.z))
     }
     /// From a place in a section to the same place in the resting body.
     #[inline] pub fn model(&self, part: Part, p: V3) -> V3 { self.rest[part].point(v3(p.x, p.y / self.stretch[part], p.z)) }
+    /// The axes of a section in the resting body.
+    pub fn axes(&self, part: Part) -> &Frame { &self.rest[part] }
     #[inline] fn cell(&self, m: V3) -> u16 {
         let q = m / CELL;
         let c = [q.x.floor() as i32 - self.low[0], q.y.floor() as i32 - self.low[1], q.z.floor() as i32 - self.low[2]].map(|v| v as usize);
         if c[0] >= self.size[0] || c[1] >= self.size[1] || c[2] >= self.size[2] { return 0; }
         let o = self.index[c[0] / TILE + self.tiles[0] * (c[1] / TILE + self.tiles[1] * (c[2] / TILE))] as usize;
         self.cells[o + c[0] % TILE + TILE * (c[1] % TILE + TILE * (c[2] % TILE))]
+    }
+    /// The section and the structure at a place in the resting body.
+    #[inline] pub fn found(&self, m: V3) -> Option<(Part, Piece)> { let v = self.cell(m); (v != 0).then_some(((v >> 11) as usize, v & PIECE)) }
+    /// Corners of the blocks of `BLOCK` metres that hold any tissue.
+    pub const BLOCK: f32 = TILE as f32 * CELL;
+    pub fn blocks(&self) -> impl Iterator<Item = V3> + '_ {
+        self.index.iter().enumerate().filter(|b| *b.1 != 0).map(|(i, _)| {
+            let t = [i % self.tiles[0], i / self.tiles[0] % self.tiles[1], i / (self.tiles[0] * self.tiles[1])];
+            let at = |k: usize| self.low[k] as f32 * CELL + t[k] as f32 * Self::BLOCK;
+            v3(at(0), at(1), at(2))
+        })
     }
     /// The structure at a place in a section, if the section owns it.
     #[inline] pub fn what(&self, part: Part, p: V3) -> Piece {

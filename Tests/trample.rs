@@ -193,6 +193,7 @@ fn sever(w: &mut World) {
     w.meadow.footprint(&w.bed, SITE + v2(-0.117, 0.03), v2(0., 1.), 0.4, 0., 0., 0.);
     w.meadow.mower.equipped = true;
     w.meadow.mower.powered = true;
+    w.meadow.mower.speed = Mower::SPEED;
     let e = Eye { p: up(SITE + v2(0., 1.21), 1.58), ..Default::default() };
     w.meadow.advance_bed(&w.bed, e, 0.13);
     let m = &mut w.meadow;

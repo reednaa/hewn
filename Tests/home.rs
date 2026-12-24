@@ -57,6 +57,20 @@ fn interrupt(original: &mut World, builder: Eye) {
     assert!(w.survival.inv.count(Item::Cord) == 2 && stock_count(&w.home.supplies, Item::Cord) == 0);
     assert!(Home::pack_up(w, builder) && mass(w) == mass(original));
 }
+/// Seconds until the first cord, and cords per hour while the feed stays full.
+fn pace(w: &mut World, far: Eye) -> (f32, f32) {
+    let stems = w.home.feed.clone();
+    let (mut first, mut made) = (0., 0);
+    for tick in 1..=36000 {
+        if w.home.feed.len() < 4 { let more = stems.clone(); w.home.feed.extend(more.into_iter().take(2)); }
+        Home::advance(w, far, 0.1);
+        w.meadow.clock += 0.1;
+        made += w.home.supplies.len();
+        w.home.supplies.clear();
+        if made == 1 && first == 0. { first = tick as f32 * 0.1; }
+    }
+    (first, made as f32)
+}
 fn play(scene: i32) {
     let mut first = landscape(scene);
     let w = &mut *first;
@@ -84,12 +98,17 @@ fn play(scene: i32) {
     let mut far = builder;
     far.p.x += 10.;
     assert!(!Home::work(w, far));
-    w.step(far, 0.25);
+    // From rest the wheel waits for a gust that can twist the flax.
+    for _ in 0..24 { if w.home.turns == 0. { w.step(far, 0.25); } }
     assert!(w.home.turns > 0. && w.home.feed.len() == 4);
     let progress = w.home.turns;
     w.step(builder, 0.);
     assert!(w.home.turns == progress);
     if scene == 0 { interrupt(w, builder); }
+    let (first, hourly) = pace(&mut copy(w, builder), far);
+    println!("Scene {scene}   first cord after {first:.1} s, then {hourly:.0} an hour");
+    // The wheel has to get going first, but not so slowly that nobody waits for it.
+    assert!(first > 0. && first < 20. && (300. ..500.).contains(&hourly));
     let mut second = copy(w, builder);
     let w = &mut *second;
     assert!(w.home.position() == spindle && w.home.turns == progress);

@@ -20,7 +20,7 @@ kernel void boundChips(device const Vertex* vertices [[buffer(0)]],
         float3 p=vertices[index].p;
         uint attrs=vertices[index].attrs;
         rooted&=(attrs&255)==Petal&&vertices[index].albedo>>24;
-        displaced|=(!(vertices[index].normal>>31)&&(attrs>>16)!=0)||(attrs&255)==Wheel;
+        displaced|=(!(vertices[index].normal>>31)&&(attrs&255)!=Finish&&(attrs>>16)!=0)||(attrs&255)==Wheel;
         low=min(low,p);
         high=max(high,p);
     }

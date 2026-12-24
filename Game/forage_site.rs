@@ -12,7 +12,7 @@ pub trait FloorWorld { fn housing_floor(&self, _p: V2, ground: f32) -> f32 { gro
 
 pub fn clear_sight<W: ContactWorld + ?Sized>(w: &W, from: V3, to: V3) -> bool {
     let mut hit = V3::ZERO;
-    if w.trace_housing(from, to, &mut hit) { return false; }
+    if w.trace_housing(from, to, &mut hit) || w.trace_machines(from, to, &mut hit) { return false; }
     let (m, index) = w.rocks();
     if index.trace(m, from, to, &mut hit) { return false; }
     let (m, index) = w.trees();

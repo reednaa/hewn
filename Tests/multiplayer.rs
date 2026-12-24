@@ -46,7 +46,7 @@ fn simulation() {
         assert!(w.survival.inv.find_id(bandage).is_some());
     });
     assert_eq!(w.survival.inv.stock().len(), 1);
-    let target = w.party.players[0].body.pose[anatomy::L_FORE];
+    let target = w.party.players[0].body.carried().frame(anatomy::L_FORE, V3::ZERO);
     let p = target.origin;
     let path = w.party.players[0].body.sweep(p - target.x * 0.12, p + target.x * 0.12, 1., 0.002, |_| 4.);
     assert!(path.initial > 0.);
@@ -85,7 +85,7 @@ fn simulation() {
     let b = &w.party.players[0].body;
     let d = &b.care.worn[0];
     let (part, dressing) = (d.part, d.item.id);
-    eye.look_at(b.pose[part].point(d.at));
+    eye.look_at(b.carried().point(part, d.at));
     let mut far = eye;
     far.p += Y * 4.;
     assert!(aid::start(&mut w, far, Aid::Remove, 1, part).is_err());
@@ -144,7 +144,7 @@ fn recovery() {
     use hewn::world::anatomy::*;
     let mut b = Human::default();
     b.start(Eye::at(Y * 1.58), false);
-    let f = b.pose[L_FORE];
+    let f = b.carried().frame(L_FORE, V3::ZERO);
     b.sweep(f.origin - f.x * 0.12, f.origin + f.x * 0.12, 1., 0.002, |_| 0.001);
     b.openings();
     let wound = *b.wounds.keys().next().unwrap();

@@ -290,7 +290,10 @@ impl WoodDebris {
         }
         if changed { self.refresh_poses(); }
     }
-    pub fn draw(&self, moving: &mut Mesh) { append_poses(moving, &self.chips, &self.flying); }
+    pub fn draw(&self, moving: &mut Mesh, look: Option<crate::slicing::Look>) {
+        if look.is_none() { return append_poses(moving, &self.chips, &self.flying); }
+        for (i, c) in self.flying.iter().map(|&i| (i, &self.chips[i])) { crate::opened::moving(look, moving, &c.pose, hash32(i as u32), |g| shaping::rigid(g, &c.shape, &c.pose)); }
+    }
 
     fn prepare(&mut self, id: usize) {
         let chip = &self.chips[id];

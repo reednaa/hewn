@@ -1,14 +1,27 @@
 // Quarter-resolution light pyramid. Preserve energy around tiny glints.
-kernel void extractLight(texture2d<float,access::read> src [[texture(0)]],
-                         texture2d<float,access::write> glow [[texture(1)]],
-                         uint2 tile [[thread_position_in_grid]]){
+template<bool Hot> float3 highlights(uint2 tile,texture2d<float,access::read> src,texture2d<float,access::read> gas={}){
     float3 sum=0.;
     for(uint i=0;i<4;i++)for(uint j=0;j<4;j++){
         float3 c=src.read(tile*4+uint2(i,j)).rgb;
+        if(Hot){
+            float4 g=gas.read(tile*4+uint2(i,j));
+            c=c*g.a+g.rgb;
+        }
         float value=dot(c,float3(.25,.66,.09));
         sum+=c*smoothstep(.68,1.17,value);
     }
-    glow.write(float4(sum/16.,1.),tile);
+    return sum/16.;
+}
+kernel void extractLight(texture2d<float,access::read> src [[texture(0)]],
+                         texture2d<float,access::write> glow [[texture(1)]],
+                         uint2 tile [[thread_position_in_grid]]){
+    glow.write(float4(highlights<false>(tile,src),1.),tile);
+}
+kernel void extractFlame(texture2d<float,access::read> src [[texture(0)]],
+                         texture2d<float,access::write> glow [[texture(1)]],
+                         texture2d<float,access::read> gas [[texture(2)]],
+                         uint2 tile [[thread_position_in_grid]]){
+    glow.write(float4(highlights<true>(tile,src,gas),1.),tile);
 }
 float3 halo(float2 uv,texture2d<float> glow){
     constexpr sampler s(coord::normalized,filter::linear,mip_filter::linear,address::clamp_to_edge);
@@ -49,8 +62,8 @@ float edgeAt(float z,float2 uv,constant U& u,depth2d<float> depth){
     }
     return smoothstep(.024,.108,(farthest-z)/z)*(1.-smoothstep(26.,96.,z));
 }
-float3 paint(float3 color,float2 uv,float3 dir,float z,float2 ndc,uint2 pixel,
-             constant U& u,texture2d<float> glow,depth2d<float> depth,depth2d<float> shadow){
+template<bool Hot> float3 paint(float3 color,float2 uv,float3 dir,float z,float2 ndc,uint2 pixel,
+             constant U& u,texture2d<float> glow,depth2d<float> depth,depth2d<float> shadow,float clear){
     bool crisp=u.paint.x==1.||u.paint.x==3.;
     bool soft=u.paint.x>=2.;
     if(soft){
@@ -67,6 +80,8 @@ float3 paint(float3 color,float2 uv,float3 dir,float z,float2 ndc,uint2 pixel,
     color=min(color,.835)+excess/(1.+4.13*excess);
     if(crisp){
         float edge=z+.003<viewDepth(depth.sample(nearestClamp,uv))?0.:edgeAt(z,uv,u,depth);
+        // Smoke hides the outline of what is behind it.
+        if(Hot)edge*=clear;
         color=mix(color,shadowInk,edge*(soft?.16:.305));
         float3 steps=soft?float3(37.,39.,35.):float3(18.,21.,19.);
         color=floor(color*steps+.5+(soft?.52:.76)*ordered(pixel))/steps;

@@ -21,6 +21,7 @@ target/
 /Output/Field/Growth.html
 /Output/Field/Growth.csv
 /Output/**/*.mp4
+/Output/Machines/*.log
 /Trials/Growth/SHA256.txt
 
 # Local reference material and uncurated captures

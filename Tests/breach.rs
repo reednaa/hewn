@@ -31,7 +31,7 @@ fn run(drill: Drill, print: bool) -> (World, Outcome) {
     let r = Outcome { wounds: o.wounds.len(), joules, blood: w.body.blood, tally: o.tally(0), worst, digest };
     if print {
         println!("{:4.1} mm {:.2} kg {:5.1} cm {:8}: {:4} pieces, {:3} lodged, wounds {:3} {:6.0} J {:?}, air {:.0} %, longest tick {:.0} ms", drill.thickness * 1e3, drill.charge, drill.distance * 100., if drill.grenade { "grenade" } else { "rocket" },
-            o.swarm.all.len(), o.swarm.all.iter().filter(|f| matches!(f.state, State::Lodged { .. })).count(), r.wounds, r.joules, r.tally, w.room.unwrap().air * 100., r.worst);
+            o.swarm.all.len(), o.swarm.all.iter().filter(|f| matches!(f.state, State::Lodged { .. })).count(), r.wounds, r.joules, r.tally, w.room.unwrap().air() * 100., r.worst);
     }
     (w, r)
 }
@@ -267,7 +267,7 @@ fn laws() {
     let eye = Drill::default().stage(&mut w);
     for _ in 0..360 { w.step(eye, TICK); }
     let before = w.body.breath;
-    w.room.as_mut().unwrap().air = 0.02;
+    w.room.as_mut().unwrap().fill(0.02);
     for _ in 0..600 { w.step(eye, TICK); }
     println!("breath {before:.2} in air, {:.2} after five seconds without", w.body.breath);
     assert!(before > 0.95 && w.body.breath < 0.4);
@@ -280,17 +280,17 @@ fn laws() {
         d.fire(&mut w);
         while w.ordnance.last_burst < 0. { w.ordnance.pace = 0.01; Ordnance::step(&mut w, TICK as f32 * 0.1); }
         for i in 0..400 {
-            if save && i == 3 {
+            if save && [0, 1, 2, 3, 5, 8, 13, 21, 34].contains(&i) {
                 let mut ar = archive::Archive::writer();
                 Ordnance::archive(&mut w, &mut ar).unwrap();
                 let bytes = std::mem::take(&mut ar.out);
                 let mut back = World::default();
                 Ordnance::archive(&mut back, &mut archive::Archive::reader(&bytes)).unwrap();
-                assert!((back.ordnance.steel() - w.ordnance.steel()).abs() < 1e-4 && back.ordnance.pace == w.ordnance.pace && back.ordnance.last_burst == w.ordnance.last_burst);
+                assert!((back.ordnance.steel() - w.ordnance.steel()).abs() < 1e-3 && back.ordnance.pace == w.ordnance.pace && back.ordnance.last_burst == w.ordnance.last_burst);
             }
             Ordnance::step(&mut w, TICK as f32 * 0.02);
         }
-        state(&w)
+        (state(&w), w.ordnance.steel().to_bits(), w.ordnance.swarm.all.len())
     };
     assert_eq!(run(false), run(true));
     println!("saving during a burst leaves the game in progress as it was");

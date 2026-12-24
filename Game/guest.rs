@@ -388,6 +388,7 @@ impl Play {
             let mut renderer = Renderer::new()?;
             renderer.configure(x, y, AA_OFF, DisplaySettings { zoom: 100, render_scale: 100 })?;
             renderer.upload(&s.world)?;
+            renderer.humans.wait = false;
             self.guest_renderer = Some(renderer.into());
         }
         let renderer = self.guest_renderer.as_mut().unwrap();

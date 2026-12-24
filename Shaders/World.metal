@@ -1,11 +1,15 @@
 #include <metal_stdlib>
 using namespace metal;
 
+// Light from something hot nearby. See `Glow` in Engine/cloud.rs.
+struct HotSpot { float4 at,color,toward; };
 struct U {
     float4 eye, right, top, axis;
     float4 sun, screen, lightX, lightY;
     float3 lights[6];
     float4 observer,paint,quality,hydro,basin,state;
+    float4 focus,veil;
+    HotSpot lamps[8];
 };
 struct Vertex {
     packed_float3 p;
@@ -25,7 +29,7 @@ struct Screen {
     float4 pos [[position]];
     float2 uv;
 };
-enum Material : uint {Earth,Stone,Timber,Leaf,Grass,Petal,Plaster,Metal,Water,Snow,Lamp,Highland,Bloom,Foliage,Wheel,Fallen,Falls,Steel,Handle,Loose,Wound=23,Flesh=24};
+enum Material : uint {Earth,Stone,Timber,Leaf,Grass,Petal,Plaster,Metal,Water,Snow,Lamp,Highland,Bloom,Foliage,Wheel,Fallen,Falls,Steel,Handle,Loose,Wound=23,Flesh=24,Finish=25};
 constant uint Grained=1u<<16,Anchored=1u<<17;
 constant float nearZ=.045,farZ=450.;
 constexpr sampler linearClamp(coord::normalized,address::clamp_to_edge,filter::linear);
@@ -108,14 +112,23 @@ float3 anchored(Vertex a,device const float2* support){
 #include "Meadow.metal"
 #include "Debris.metal"
 vertex float4 lightSpace(uint id [[vertex_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],device const float2* support [[buffer(2)]]){
+    if((v[id].attrs&255)==Finish)return float4(lightPos(v[id].p,u),1);
     return float4(lightPos(anchored(v[id],support),u),1);
 }
 float3 nearPos(float3 p,constant U& u){
     float3 d=p-u.observer.xyz;
     return float3(dot(d,u.lightX.xyz)*11.,dot(d,u.lightY.xyz)*11.,.5-dot(d,u.sun.xyz)/10.);
 }
+// The same moving things again, close up around the focus of the simulation.
+float3 focusPos(float3 p,constant U& u){
+    float3 d=(p-u.focus.xyz)*u.focus.w;
+    return float3(dot(d,u.lightX.xyz)*39.,dot(d,u.lightY.xyz)*39.,.5-dot(d,u.sun.xyz)*.125);
+}
 vertex float4 nearSpace(uint id [[vertex_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]]){
     return float4(nearPos(v[id].p,u),1);
+}
+vertex float4 closeSpace(uint id [[vertex_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]]){
+    return float4(focusPos(v[id].p,u),1);
 }
 float localLight(float3 p,float3 n,constant U& u,depth2d<float> shadow){
     if(u.observer.w==0.)return 1.;
@@ -123,6 +136,51 @@ float localLight(float3 p,float3 n,constant U& u,depth2d<float> shadow){
     float3 q=nearPos(p+.006*n,u);
     if(max(abs(q.x),abs(q.y))>.99||q.z>1.)return 1.;
     return shadow.sample_compare(s,q.xy*float2(.5,-.5)+.5,q.z-.00066);
+}
+// The sun is half a degree wide. An edge is sharp where it touches what casts
+// it and softens with the way it falls.
+float closeLight(float3 q,float3 n,constant U& u,depth2d<float> near){
+    constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::linear,compare_func::less_equal);
+    const float texel=2./float(near.get_width());
+    // Depth that a lit surface itself gains across the map.
+    float2 slope=float2(dot(n,u.lightX.xyz),dot(n,u.lightY.xyz))*(39.*.125/max(.18,dot(n,u.sun.xyz)));
+    float2 uv=q.xy*float2(.5,-.5)+.5;
+    float z=min(q.z,.9999)-texel*.2;
+    float blockers=0.,depth=0.;
+    for(int i=0;i<12;i++){
+        float2 o=sqrt((float(i)+.1)/12.)*.018*float2(cos(2.39996*float(i)),sin(2.39996*float(i)));
+        float d=near.sample(nearestClamp,uv+o*float2(.5,-.5));
+        if(d<z+dot(slope,o)){blockers+=1.;depth+=d;}
+    }
+    float wide=blockers>0.?clamp((z-depth/blockers)*.044,texel*.8,.018):texel*.8;
+    float lit=0.;
+    for(int i=0;i<20;i++){
+        float2 o=sqrt((float(i)+.5)/20.)*wide*float2(cos(2.39996*float(i)),sin(2.39996*float(i)));
+        lit+=near.sample_compare(s,uv+o*float2(.5,-.5),z+dot(slope,o));
+    }
+    return lit*.05;
+}
+float movingLight(float3 p,float3 n,constant U& u,depth2d<float> local,depth2d<float> near){
+    float3 q=focusPos(p+n*(3./(u.focus.w*float(near.get_width()))),u);
+    float edge=max(abs(q.x),abs(q.y));
+    if(edge>=.98)return localLight(p,n,u,local);
+    float lit=closeLight(q,n,u,near);
+    return edge<.92?lit:mix(lit,localLight(p,n,u,local),smoothstep(.92,.98,edge));
+}
+float3 veilPos(float3 p,constant U& u){
+    float3 d=(p-u.veil.xyz)*u.veil.w;
+    return float3(dot(d,u.lightX.xyz)*39.,dot(d,u.lightY.xyz)*39.,dot(d,u.sun.xyz));
+}
+// Sunlight that gets through the gas. The map holds how thick the gas is
+// along the way, with the first two moments of where, so it also holds inside.
+float gasLight(float3 p,constant U& u,texture2d<float> veil){
+    float3 q=veilPos(p,u);
+    if(max(abs(q.x),abs(q.y))>=1.)return 1.;
+    float3 m=veil.sample(linearClamp,q.xy*float2(.5,-.5)+.5,level(0)).rgb;
+    if(m.x<.001)return 1.;
+    float mean=m.y/m.x,spread=1.8*sqrt(max(.0004,m.z/m.x-mean*mean));
+    // Much of what a drop or a grain of soot turns aside still goes on.
+    return exp(-.75*m.x*(1.-smoothstep(mean-spread,mean+spread,q.z)));
 }
 float visibility(float3 p,float3 normal,constant U& u,depth2d<float> shadow){
     // A hull is thinner than the depth bias. Its far side is dark anyway.
@@ -179,8 +237,30 @@ Hit placed(uint vid,Vertex a,constant U& u,device const float2* support){
     h.clip=u.axis.w==1.?p.y-u.hydro.y+.01:1.;
     return h;
 }
-#define STREAM uint vid [[vertex_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],device const float2* support [[buffer(2)]]
-vertex Hit geometry(STREAM){return placed(vid,v[vid],u,support);}
+// Where the parts of machines are now, so that a mark stays put on its part.
+struct Part { float3 origin,x,y,z; };
+// The other bytes of a worked surface say how it looks. It has no wind, soil
+// or grain in them.
+Hit finished(uint vid,Vertex a,constant U& u,device const Part* parts){
+    Hit h;
+    h.p=h.rest=a.p;h.n=normalize(unpack(a.normal).zyx*2.-1.);
+    h.bary=float2(vid%3==0,vid%3==1);h.color=unpack(a.albedo);h.attrs=a.attrs;
+    uint part=a.albedo>>24;
+    if(part&&part<=uint(u.state.z)){
+        Part k=parts[part-1];
+        float3 d=h.p-k.origin;
+        h.rest=float3(dot(d,k.x),dot(d,k.y),dot(d,k.z));
+    }
+    h.position=project(h.p,u);
+    h.clip=u.axis.w==1.?h.p.y-u.hydro.y+.01:1.;
+    return h;
+}
+#define STREAM uint vid [[vertex_id]],device const Vertex *v [[buffer(0)]],constant U& u [[buffer(1)]],device const float2* support [[buffer(2)]], \
+               device const Part* parts [[buffer(5)]]
+vertex Hit geometry(STREAM){
+    if((v[vid].attrs&255)==Finish)return finished(vid,v[vid],u,parts);
+    return placed(vid,v[vid],u,support);
+}
 // Leaves and wounds are cut out per pixel. A pass that can discard gives up
 // the hardware's hidden surface removal, so they are drawn after the rest.
 // Both passes read the same stream and drop the triangles of the other.
@@ -189,6 +269,7 @@ bool cutout(Vertex a){
     return m==Wound||((m==Leaf||m==Fallen)&&((a.normal>>24)&127));
 }
 vertex Hit solid(STREAM){
+    if((v[vid].attrs&255)==Finish)return finished(vid,v[vid],u,parts);
     if(cutout(v[vid])){Hit h={};h.position=float4(0,0,-1,1);return h;}
     return placed(vid,v[vid],u,support);
 }
@@ -288,10 +369,14 @@ fragment float4 strikeMarker(Hit i [[stage_in]]){
     if(i.attrs==21u)return float4(1.28,1.36,1.42,.83);
     return float4(2.4,2.4,2.4,1.);
 }
+#include "Finish.metal"
 // What a pipeline can meet. Code for a surface it never draws would still
 // take registers from every pixel.
 enum Drawn {Solids,Cutouts,Soil,Plain};
-template<Drawn Kind> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> local,depth2d<float> fine,texture2d<float> grid={},texture2d_array<float> leaves={}){
+// Warm surfaces are lit by hot things nearby, stand in the shade of gas, have a
+// close shadow map or are worked. Without any of that the shorter code will do.
+template<Drawn Kind,bool Warm> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shadow,depth2d<float> local,depth2d<float> fine,depth2d<float> near,texture2d<float> veil,
+                                       texture2d<float> grid={},texture2d_array<float> leaves={}){
     float3 v=i.p-u.eye.xyz;
     float d=length(v);
     v/=d;
@@ -303,7 +388,7 @@ template<Drawn Kind> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shad
     float gloss=0.;
     uint kind=(m==Leaf||m==Fallen)?(i.attrs>>8)&127:0;
     constexpr bool Cut=Kind==Cutouts;
-    bool natural=Kind!=Soil&&Kind!=Plain&&(i.attrs&Grained)&&u.paint.y==0.;
+    bool natural=Kind!=Soil&&Kind!=Plain&&(i.attrs&Grained)&&(!Warm||m!=Finish)&&u.paint.y==0.;
     bool soil=(Kind==Soil||Kind==Solids)&&m==Earth&&u.paint.x==2.&&u.paint.y==0.;
     bool mineral=Kind==Solids&&m==Stone&&(natural||(i.attrs>>8)&255)&&u.paint.y==0.;
     if(mineral){
@@ -362,7 +447,9 @@ template<Drawn Kind> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shad
     float ndl=dot(n,u.sun.xyz);
     float lit=visibility(i.p,n,u,shadow);
     lit=min(lit,detailShadow(i.p,n,u,fine));
-    lit*=localLight(i.p,n,u,local);
+    if(Warm&&u.focus.w>0.)lit*=movingLight(i.p,n,u,local,near);
+    else lit*=localLight(i.p,n,u,local);
+    if(Warm&&u.veil.w>0.)lit*=gasLight(i.p,u,veil);
 
     if(u.paint.y==1.){
         float3 bc=float3(i.bary,1.-i.bary.x-i.bary.y);
@@ -436,6 +523,7 @@ template<Drawn Kind> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shad
         diffuse=mix(diffuse,floor(diffuse*5.+.52)*.2,.6);
         lit=mix(lit,smoothstep(.17,.77,lit),.42);
     }
+    if(Warm&&Kind==Solids&&m==Finish)return float4(haze(worked(i,n,v,albedo,ambient,diffuse,lit,u),v,d,u),1.);
     float3 color=albedo*(ambient+diffuse*lit);
     color+=(soft?float3(.008,.011,.016):float3(.016,.027,.065))*(1.-lit);
     if(m==Steel){
@@ -463,21 +551,24 @@ template<Drawn Kind> float4 shadeSurface(Hit i,constant U& u,depth2d<float> shad
         color=albedo*float3(.72,.84,1.09)*(.93+.27*light);
     }
     if(m==Highland)color=mix(color,float3(.73,.868,1.0),.28);
+    if(Warm&&u.state.y>0.)color+=lampLight(i.p,n,-v,albedo,float3(.04),max(.3,.62-gloss),u);
     color=haze(color,v,d,u);
     return float4(color,1);
 }
-fragment float4 surface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
-                        depth2d<float> fine [[texture(6)]],texture2d<float> grid [[texture(8)]]){
-    return shadeSurface<Solids>(i,u,shadow,local,fine,grid);
+#define LIGHT constant U& u [[buffer(1)]],depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],depth2d<float> fine [[texture(6)]], \
+    depth2d<float> near [[texture(8)]],texture2d<float> veil [[texture(9)]]
+fragment float4 surface(Hit i [[stage_in]],LIGHT,texture2d<float> grid [[texture(12)]]){return shadeSurface<Solids,false>(i,u,shadow,local,fine,near,veil,grid);}
+fragment float4 surfaceWarm(Hit i [[stage_in]],LIGHT,texture2d<float> grid [[texture(12)]]){return shadeSurface<Solids,true>(i,u,shadow,local,fine,near,veil,grid);}
+fragment float4 piercedSurface(Hit i [[stage_in]],LIGHT,texture2d_array<float> leaves [[texture(7)]]){
+    return shadeSurface<Cutouts,false>(i,u,shadow,local,fine,near,veil,{},leaves);
 }
-fragment float4 piercedSurface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
-                        depth2d<float> fine [[texture(6)]],texture2d_array<float> leaves [[texture(7)]]){
-    return shadeSurface<Cutouts>(i,u,shadow,local,fine,{},leaves);
+fragment float4 piercedSurfaceWarm(Hit i [[stage_in]],LIGHT,texture2d_array<float> leaves [[texture(7)]]){
+    return shadeSurface<Cutouts,true>(i,u,shadow,local,fine,near,veil,{},leaves);
 }
 // Grass blades and skin.
-fragment float4 plainSurface(Hit i [[stage_in]],constant U& u [[buffer(1)]], depth2d<float> shadow [[texture(0)]],depth2d<float> local [[texture(4)]],
-                        depth2d<float> fine [[texture(6)]]){
-    return shadeSurface<Plain>(i,u,shadow,local,fine);
+fragment float4 plainSurface(Hit i [[stage_in]],LIGHT){return shadeSurface<Plain,false>(i,u,shadow,local,fine,near,veil);}
+fragment float4 plainSurfaceWarm(Hit i [[stage_in]],LIGHT){
+    return shadeSurface<Plain,true>(i,u,shadow,local,fine,near,veil);
 }
 #include "Grove.metal"
 // Bed, distant ground and valley pages emit flat soil triangles in world
@@ -500,16 +591,17 @@ vertex Ground ground(uint vid [[vertex_id]],uint cell [[instance_id]],
     h.clip=u.axis.w==1.?h.p.y-u.hydro.y+.01:1.;
     return h;
 }
-fragment float4 groundSurface(Ground i [[stage_in]],constant U& u [[buffer(1)]],depth2d<float> shadow [[texture(0)]],
-                              depth2d<float> local [[texture(4)]],depth2d<float> fine [[texture(6)]],texture2d<float> grid [[texture(8)]]){
+Hit onGround(Ground i){
     Hit h;
     h.p=h.rest=i.p; h.n=normalize(i.normal);
     h.color=i.color; h.attrs=i.attrs; h.bary=0.;
-    return shadeSurface<Soil>(h,u,shadow,local,fine,grid);
+    return h;
 }
+fragment float4 groundSurface(Ground i [[stage_in]],LIGHT,texture2d<float> grid [[texture(12)]]){return shadeSurface<Soil,false>(onGround(i),u,shadow,local,fine,near,veil,grid);}
+fragment float4 groundSurfaceWarm(Ground i [[stage_in]],LIGHT,texture2d<float> grid [[texture(12)]]){return shadeSurface<Soil,true>(onGround(i),u,shadow,local,fine,near,veil,grid);}
 #include "Human.metal"
 float3 water(float3 scene,float3 p,float3 ray,float thickness,float2 uv,constant U& u,
-             depth2d<float> shadow,texture2d<float> reflected,depth2d<float> fine){
+             depth2d<float> shadow,texture2d<float> reflected,depth2d<float> fine,float sunlit){
     float time=u.eye.w;
     float2 q=p.xz;
     float far=smoothstep(5.,58.,length(p-u.eye.xyz));
@@ -547,6 +639,7 @@ float3 water(float3 scene,float3 p,float3 ray,float thickness,float2 uv,constant
     float3 tint=mix(shallow,deep,saturate(far+(swell-.5)*.28));
     float vis=visibility(p,float3(0,1,0),u,shadow);
     vis=min(vis,detailShadow(p,float3(0,1,0),u,fine));
+    vis*=sunlit;
     float glow=smoothstep(.62,.84,r);
     float3 trans=exp(-float3(1.66,.89,.71)*thickness);
     if(u.sun.w==0.&&u.paint.x>0.&&thickness<7.5){
@@ -601,10 +694,9 @@ float obscurance(float2 uv,float2 xy,float z,constant U& u,depth2d<float> depth)
     return saturate(occlusion*.231)*(1.-smoothstep(26.,49.,z));
 }
 #include "Light.metal"
-fragment float4 composite(Screen in [[stage_in]],constant U& u [[buffer(1)]],
-        depth2d<float> shadow [[texture(0)]], texture2d<float> scene [[texture(1)]],
-        depth2d<float> depth [[texture(2)]],texture2d<float> reflected [[texture(3)]],texture2d<float> glow [[texture(5)]],
-        depth2d<float> fine [[texture(6)]],depth2d<float> river [[texture(7)]]){
+#include "Gas.metal"
+template<bool Hot> float4 composed(Screen in,constant U& u,depth2d<float> shadow,texture2d<float> scene,depth2d<float> depth,texture2d<float> reflected,
+        texture2d<float> glow,depth2d<float> fine,depth2d<float> river,texture2d<float> gas={},texture2d<float> veil={}){
     uint2 pixel=uint2(in.pos.xy);
     float2 uv=in.pos.xy/u.screen.xy;
     float3 color=scene.read(pixel).rgb;
@@ -616,7 +708,9 @@ fragment float4 composite(Screen in [[stage_in]],constant U& u [[buffer(1)]],
     float surfaceZ=u.hydro.x>0.?viewDepth(river.read(pixel)):u.eye.y/max(.000001,-dir.y);
     if(surfaceZ<z&&u.paint.w>=0.){
         float3 p=u.eye.xyz+surfaceZ*dir;
-        color=water(color,p,normalize(dir),min(12.,(z-surfaceZ)*length(dir)),uv,u,shadow,reflected,fine);
+        float sunlit=1.;
+        if(Hot&&u.veil.w>0.)sunlit=gasLight(p,u,veil);
+        color=water(color,p,normalize(dir),min(12.,(z-surfaceZ)*length(dir)),uv,u,shadow,reflected,fine,sunlit);
     }
     if(u.sun.w==2.){
         if(u.paint.w>0.)for(int k=0;k<6;k++){
@@ -626,13 +720,27 @@ fragment float4 composite(Screen in [[stage_in]],constant U& u [[buffer(1)]],
             color+=float3(1.,.553,.171)*.69*exp(-r*3.);
         }
     }
-    if(u.paint.x>0.)return float4(paint(color,uv,dir,min(z,surfaceZ),in.uv,pixel,u,glow,depth,shadow),1.);
+    float clear=1.;
+    if(Hot){
+        float4 g=gas.read(pixel);
+        color=color*g.a+g.rgb;
+        clear=g.a;
+    }
+    if(u.paint.x>0.)return float4(paint<Hot>(color,uv,dir,min(z,surfaceZ),in.uv,pixel,u,glow,depth,shadow,clear),1.);
     float l=dot(color,float3(.24,.67,.09));
     color=mix(float3(l),color,1.075);
     color=(color-.45)*1.054+.45;
     color*=1.-.063*dot(in.uv,in.uv);
     return float4(color,1);
 }
+#define SCENE Screen in [[stage_in]],constant U& u [[buffer(1)]],depth2d<float> shadow [[texture(0)]],texture2d<float> scene [[texture(1)]], \
+    depth2d<float> depth [[texture(2)]],texture2d<float> reflected [[texture(3)]],texture2d<float> glow [[texture(5)]], \
+    depth2d<float> fine [[texture(6)]],depth2d<float> river [[texture(7)]]
+fragment float4 composite(SCENE){return composed<false>(in,u,shadow,scene,depth,reflected,glow,fine,river);}
+fragment float4 compositeGas(SCENE,texture2d<float> veil [[texture(9)]],texture2d<float> gas [[texture(10)]]){
+    return composed<true>(in,u,shadow,scene,depth,reflected,glow,fine,river,gas,veil);
+}
+#undef SCENE
 
 // Project only the land and bed to bound every possible reflection sample.
 // A small vertical allowance includes depth quantization at the shoreline.

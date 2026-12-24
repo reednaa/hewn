@@ -311,11 +311,13 @@ make practice
 make test
 make bench
 ./build/hewn --shot workshop --hud --png build/workshop.png
+./build/hewn --shot slice --time 0.9 --png build/slice.png
+./build/hewn --shot injury --time 1 --png build/injury.png
 ./build/hewn --tools
 ./build/hewn --shot cutaway --window-test 430 --hud --fps 60 --report build/live.csv
 ```
 
-Run launch commands individually. The tools sandbox exposes a test mower with **G** and a shovel with **F**. Space toggles mower power. **O** cycles anti-aliasing, **U** toggles the overlay and **T** toggles the camera tour. Run `bash Trials/Growth/Film.sh` with FFmpeg for the vegetation recording. Run `bash Scripts/Film.sh` with FFmpeg to reproduce the silent slow-motion film. Run `sh Trials/Contact/build.sh` with Node installed to rebuild the interactive map. [Replay and practice checks](Trials/Contact/README.md) explain how to test the recordings and regenerate the starts.
+Run launch commands individually. The tools sandbox exposes a test mower with **G** and a shovel with **F**. Space toggles mower power. **O** cycles anti-aliasing, **U** toggles the overlay and **T** toggles the camera tour. Run `bash Trials/Growth/Film.sh` with FFmpeg for the vegetation recording. Run `bash Scripts/Film.sh` with FFmpeg to reproduce the silent slow-motion film. Run `bash Trials/Machines/Film.sh` with FFmpeg to film the petrol engine at work. Add `--open 0.3` to a shot to open whatever stands in the middle of the picture, 0.3 m deep. The comparison shots `looks` and `sunlight` ignore it. Run `sh Trials/Contact/build.sh` with Node installed to rebuild the interactive map. [Replay and practice checks](Trials/Contact/README.md) explain how to test the recordings and regenerate the starts.
 
 Saving a landscape keeps the homesite, deliveries, spindle and any partly twisted pair of stems. The first-person build uses the same simulation as the captures. Food, exposure, continuous structural loading and general machinery remain future work. See [Design](Docs/Design.md) and [Architecture](ARCHITECTURE.md) for the physical rules and current approximations. The [resolution tests](Trials/FineMatter/README.md) cover local wood and stone down to 4 mm in play and experimental wood down to 1.25 mm.
 

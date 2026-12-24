@@ -19,6 +19,7 @@ impl FreeImpact {
         if normal <= 0.001 { return 0.; }
         if hit.surface==Impact::Person{return w.injure(&hit)}
         if hit.surface==Impact::Fragment{return crate::fracture::fragment(w,&hit,area)}
+        if hit.surface == Impact::Machine { return crate::machines::Machines::struck(w, &hit, area); }
         if hit.surface == Impact::Rock && hit.material == STONE {
             let driver = if hard { StoneDriver::Axe } else { StoneDriver::Timber };
             return w.strike_stone(&StoneStrike { face: hit.face, point: hit.point, motion: hit.motion, energy: hit.energy, area, driver }).work;
@@ -49,7 +50,7 @@ impl FreeImpact {
         let Some(mut object) = source.object.clone() else { return false };
         if (object.item!=Item::Stone || object.matter.iron>0 || object.matter.slag>0 || object.shape.v.len()>12288)
             && crate::fracture::loose(w,&source,&object,&WoodImpact{face:hit.face-source.first,..hit.clone()},(hit.span*hit.thickness).max(0.0001)){return true}
-        if hit.material == STONE || hit.material == STEEL {
+        if matches!(hit.material, STONE | STEEL | FINISH) {
             let local = shaping::inverse_point(&source.pose, hit.point);
             if let Some(change) = MineralFracture::cut(&object, &source.pose, local, hit.normal, hit.motion, hit.energy * 0.17, StoneDriver::Axe) {
                 object = change.remnant.clone();
@@ -75,9 +76,11 @@ impl FreeImpact {
         let at = |origin: V3| StrikePose { frame: shaping::Frame { origin, ..Default::default() }, ..Default::default() };
         let mut hit = sweep_edge(w, &tip, &at(start), &at(end), distance(start, end) / speed, false);
         if !hit.valid() || hit.surface != shaft.impact { return; }
-        hit.motion = shaft.velocity;
-        hit.momentum = kg * speed;
-        hit.energy = energy;
+        // A part that moves is met at the speed between the two.
+        let closing = if hit.surface == Impact::Machine { shaft.velocity - w.machines.drift(&hit) } else { shaft.velocity };
+        hit.motion = closing;
+        hit.momentum = kg * length(closing);
+        hit.energy = 0.5 * kg * length_squared(closing);
         let (material, normal) = (hit.material, hit.normal);
         let tipped = shaft.object.item == Item::Arrow;
         let area = if tipped { 0.000018 } else { max(0.000003, PI * sq(work::measure(&shaft.object).tip)) };
@@ -225,15 +228,18 @@ impl Thrown {
         } else {
             self.pose = hit.tool_pose;
             let n = hit.normal;
-            // A person carries the surface along with them.
-            let drift = if hit.surface == Impact::Person { w.person(hit.patient).map_or(V3::ZERO, |b| b.drift) } else { V3::ZERO };
+            // A person or a machine carries the surface along.
+            let drift = match hit.surface { Impact::Person => w.person(hit.patient).map_or(V3::ZERO, |b| b.drift), Impact::Machine => w.machines.drift(&hit), _ => V3::ZERO };
             let closing = self.velocity - drift;
             let approach = max(0., -dot(closing, n));
             let sample = self.skin.samples.iter().position(|&p| p == hit.tool_point);
-            let stone = sample.is_some_and(|i| matches!(self.materials[i], STONE | STEEL));
+            let stone = sample.is_some_and(|i| matches!(self.materials[i], STONE | STEEL | FINISH));
             let normal_energy = 0.5 * kg * sq(approach);
             hit.energy = 0.5 * kg * length_squared(closing);
             hit.momentum = kg * approach;
+            // A machine gets back exactly the push that turns the object round.
+            let part = if hit.surface == Impact::Machine { w.machines.part(&hit) } else { None };
+            if part.is_some() { hit.motion = unit(closing); hit.momentum = 0.; }
             // A rounded stone or a hammer lands on a patch that grows with its size. Only
             // a worked or broken edge concentrates the blow.
             let round = self.object.form == Form::Hammer || self.object.item == Item::Stone && self.object.form == Form::Raw && self.object.ancestors.is_empty() && self.object.mineral_origin == 0;
@@ -244,7 +250,9 @@ impl Thrown {
             // Rebound is limited by the remaining normal energy.
             let tangent = closing - n * dot(n, closing);
             let rebound = min(approach * 0.31, (2. * left / self.skin.kg).sqrt());
+            let before = self.velocity;
             self.velocity = drift + tangent * 0.63 + n * rebound;
+            if let Some(part) = part { w.machines.recoil(hit.source as usize, part, hit.point, (before - self.velocity) * kg); }
             self.omega *= 0.57;
             self.pose.origin += n * 0.0025;
             self.rebounds += 1;
@@ -292,5 +300,5 @@ impl Airborne {
             Ok(())
         })
     }
-    pub fn draw(&self, out: &mut Mesh) { for body in &self.moving { shaping::rigid(out, &body.object.shape, &body.pose); } }
+    pub fn draw(&self, out: &mut Mesh, look: Option<crate::slicing::Look>) { for body in &self.moving { crate::opened::object(look, out, &body.object, &body.pose); } }
 }

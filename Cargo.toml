@@ -69,6 +69,16 @@ panic = "unwind"
 
 # Every test is a program that also prints what it measured.
 [[test]]
+name = "wounds"
+path = "Tests/wounds.rs"
+harness = false
+
+[[test]]
+name = "insides"
+path = "Tests/insides.rs"
+harness = false
+
+[[test]]
 name = "progression"
 path = "Tests/progression.rs"
 harness = false
@@ -490,3 +500,18 @@ path = "Trials/Contact/scar.rs"
 [[example]]
 name = "awake_probe"
 path = "Trials/Performance/awake_probe.rs"
+
+[[test]]
+name = "motor"
+path = "Tests/motor.rs"
+harness = false
+
+[[test]]
+name = "opened"
+path = "Tests/opened.rs"
+harness = false
+
+[[test]]
+name = "machines"
+path = "Tests/machines.rs"
+harness = false

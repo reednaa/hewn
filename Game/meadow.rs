@@ -1,5 +1,6 @@
 pub use crate::blossoms::*;
 pub use crate::grass_contact::*;
+use engine::rotation::Shaft;
 use crate::archive::{check, Archive};
 use crate::error::Res;
 use crate::stroke::StoneEdge;
@@ -18,13 +19,37 @@ impl Stem {
 pub struct MowerPose { pub center: V3, pub right: V3, pub front: V3, pub angle: f32 }
 impl MowerPose { #[inline] pub fn rotor(&self) -> V3 { let (s, c) = self.angle.sin_cos(); self.right * c + self.front * s } }
 #[derive(Clone, Copy, Debug)]
-pub struct Mower { pub equipped: bool, pub powered: bool, pub primed: bool, pub clearance: f32, pub pose: MowerPose }
+pub struct Mower {
+    pub equipped: bool, pub powered: bool, pub primed: bool, pub clearance: f32, pub pose: MowerPose,
+    /// Radians a second of the blade. It keeps turning for a while without power.
+    pub speed: f32,
+}
 impl Default for Mower { fn default() -> Self { Self::PARKED } }
 impl Mower {
     pub const RADIUS: f32 = 0.382;
+    /// Speed that the motor holds.
     pub const SPEED: f32 = TAU * 8.;
+    /// A steel bar with the rotor of its motor, in kilogram square metres.
+    const INERTIA: f64 = 0.066;
+    /// Torque of the motor, of the bearings, and of the air for each square of the speed.
+    const MOTOR: f64 = 7.;
+    const BEARING: f64 = 0.06;
+    const AIR: f64 = 1.5e-4;
+    /// Below this the blade only pushes the grass aside.
+    const BLUNT: f32 = 0.35 * Self::SPEED;
+    /// One step of the blade under its motor, its bearings and the air.
+    fn drive(&mut self, dt: f64) -> f32 {
+        let mut s = Shaft { speed: self.speed as f64, ..Shaft::new(Self::INERTIA) };
+        let short = (Self::SPEED as f64 - s.speed) * Self::INERTIA / dt;
+        let motor = if self.powered { short.clamp(0., Self::MOTOR) } else { 0. };
+        s.turn_against(motor, Self::BEARING + Self::AIR * s.speed * s.speed, dt);
+        self.speed = s.speed as f32;
+        s.angle as f32
+    }
+    /// Take the work of cutting and throwing grass out of the blade.
+    fn spend(&mut self, joules: f64) { self.speed = ((self.speed as f64).powi(2) - 2. * joules / Self::INERTIA).max(0.).sqrt() as f32; }
     const PARKED: Mower = Mower { equipped: false, powered: false, primed: false, clearance: 0.096,
-        pose: MowerPose { center: V3::ZERO, right: V3::ZERO, front: V3::ZERO, angle: 0. } };
+        pose: MowerPose { center: V3::ZERO, right: V3::ZERO, front: V3::ZERO, angle: 0. }, speed: 0. };
     pub fn locate(&self, bed: &Bed, eye: Eye, angle: f32) -> MowerPose {
         let floor = |p: V2, fallback: f32| bed.probe(p).unwrap_or(fallback);
         let mut side = eye.right();
@@ -598,6 +623,7 @@ impl Meadow {
         let low = min(a.y - s.y.abs(), b.y - t.y.abs()) - 0.0001;
         let high = max(a.y + s.y.abs(), b.y + t.y.abs()) + 0.0001;
         let candidates = std::mem::take(&mut self.candidates);
+        let mut work = 0.;
         for root in &candidates {
             // Reject roots outside a conservative swept strip before
             // evaluating wind or doing up to twelve triangle tests.
@@ -626,9 +652,15 @@ impl Meadow {
             if hit >= retained { continue; }
             let contact = ribbon.at(hit);
             let tangent = cross(plane, contact - b);
-            let impulse = tangent * (Mower::SPEED * 0.062) + plane * self.random.range(0.39, 1.27) + next.right * self.random.range(0.19, 0.73);
+            let impulse = tangent * (self.mower.speed * 0.062) + plane * self.random.range(0.39, 1.27) + next.right * self.random.range(0.19, 0.73);
+            // Work to part the blade of grass, and to strike off what was above. It
+            // is hit at the speed of the blade and loses most of that in the housing.
+            let kg = (stem.micrograms(retained) - stem.micrograms(hit)) as f64 * 1e-9;
+            let section = stem.micrograms(1.) as f64 * 1e-9 / (crate::materials::PLANT.density * stem.base.w) as f64;
+            work += section * crate::materials::PLANT.fracture_energy as f64 + 0.5 * kg * length_squared(tangent * self.mower.speed) as f64;
             self.sever(id, hit, contact, ribbon.at(retained), impulse);
         }
+        self.mower.spend(work);
         self.candidates = candidates;
     }
     /// The rock or floor above the soil at a point.
@@ -780,7 +812,7 @@ impl Meadow {
         while self.remainder >= TICK - 1.0e-9 {
             self.clock += TICK as f32;
             self.remainder -= TICK;
-            if self.mower.equipped { self.drive_mower(bed, eye, TICK as f32); } else { self.mower.primed = false; }
+            if self.mower.equipped { self.drive_mower(bed, eye, TICK as f32); } else { self.mower.primed = false; self.mower.speed = 0.; }
             self.fall(bed, TICK as f32, &surface);
             self.flex.relax(&self.stems, self.clock, TICK as f32);
         }
@@ -789,9 +821,9 @@ impl Meadow {
     }
     fn drive_mower(&mut self, bed: &Bed, eye: Eye, dt: f32) {
         let old = self.mower.pose;
-        let angle = old.angle + if self.mower.powered { Mower::SPEED * dt } else { 0. };
+        let angle = old.angle + self.mower.drive(dt as f64);
         let next = self.mower.locate(bed, eye, angle % TAU);
-        if self.mower.primed && self.mower.powered && distance(old.center, next.center) < 0.57 {
+        if self.mower.primed && self.mower.speed > Mower::BLUNT && distance(old.center, next.center) < 0.57 {
             // Bound the chord error at the tip. Without this step a
             // change in rotor phase misses blades near the outer rim.
             self.gather(old.center, next.center);
@@ -800,6 +832,8 @@ impl Meadow {
                 let q = sub as f32 / 3.;
                 let sample = MowerPose { center: blend(old.center, next.center, q), right: unit(blend(old.right, next.right, q)),
                     front: unit(blend(old.front, next.front, q)), angle: blend(old.angle, angle, q) };
+                // Thick growth can slow it down until it no longer cuts.
+                if self.mower.speed <= Mower::BLUNT { break; }
                 self.mow(bed, &previous, &sample);
                 previous = sample;
             }

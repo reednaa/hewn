@@ -62,29 +62,37 @@ impl Bone {
         let d = [0.5 * (t.x * w + t.y * c - t.z * b), 0.5 * (t.y * w + t.z * a - t.x * c), 0.5 * (t.z * w + t.x * b - t.y * a), -0.5 * (t.x * a + t.y * b + t.z * c)];
         Bone { q: [a, b, c, w], d }
     }
-    fn mix(bones: &[Bone; BONES], v: &Point) -> Bone {
+    pub fn mix(bones: &[Bone; BONES], v: &Point) -> Bone {
+        Self::blend(v.bones.iter().zip(&v.weights).filter(|w| *w.1 > 0).map(|(&b, &w)| (bones[b as usize], w as f32 / 255.)))
+    }
+    /// One motion out of several, by their shares.
+    pub fn blend(parts: impl Iterator<Item = (Bone, f32)>) -> Bone {
         let mut out = Bone::default();
-        let first = bones[v.bones[0] as usize].q;
-        for (&b, &w) in v.bones.iter().zip(&v.weights) {
-            if w == 0 { continue; }
-            let b = &bones[b as usize];
-            let same = first.iter().zip(&b.q).map(|(a, b)| a * b).sum::<f32>();
-            let w = w as f32 / 255. * if same < 0. { -1. } else { 1. };
+        let mut first = None;
+        for (b, w) in parts {
+            let same = first.get_or_insert(b.q).iter().zip(&b.q).map(|(a, b)| a * b).sum::<f32>();
+            let w = w * if same < 0. { -1. } else { 1. };
             for i in 0..4 { out.q[i] += w * b.q[i]; out.d[i] += w * b.d[i]; }
         }
         let n = 1. / out.q.iter().map(|v| v * v).sum::<f32>().sqrt();
         Bone { q: out.q.map(|v| v * n), d: out.d.map(|v| v * n) }
     }
-    fn turn(&self, p: V3) -> V3 {
+    pub fn turn(&self, p: V3) -> V3 {
         let (r, w) = (v3(self.q[0], self.q[1], self.q[2]), self.q[3]);
         p + 2. * cross(r, cross(r, p) + p * w)
     }
-    fn point(&self, p: V3) -> V3 {
+    pub fn point(&self, p: V3) -> V3 { self.turn(p) + self.shift() }
+    fn shift(&self) -> V3 {
         let (r, w, d) = (v3(self.q[0], self.q[1], self.q[2]), self.q[3], v3(self.d[0], self.d[1], self.d[2]));
-        self.turn(p) + 2. * (d * w - r * self.d[3] + cross(r, d))
+        2. * (d * w - r * self.d[3] + cross(r, d))
+    }
+    /// Where a point was before the motion.
+    pub fn back(&self, p: V3) -> V3 {
+        let [x, y, z, w] = self.q;
+        Bone { q: [-x, -y, -z, w], d: [0.; 4] }.turn(p - self.shift())
     }
 }
-fn inverse(f: &Frame) -> Frame {
+pub(crate) fn inverse(f: &Frame) -> Frame {
     let (x, y, z) = (v3(f.x.x, f.y.x, f.z.x), v3(f.x.y, f.y.y, f.z.y), v3(f.x.z, f.y.z, f.z.z));
     let o = f.origin;
     Frame { origin: v3(-dot(f.x, o), -dot(f.y, o), -dot(f.z, o)), x, y, z }
@@ -120,13 +128,48 @@ fn chain(a: V3, b: V3, pole: V3, near: f32, far: f32) -> (V3, V3, V3) {
 }
 
 /// One vertex as the GPU reads it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct Point { p: [f32; 3], normal: u32, bones: [u8; 4], weights: [u8; 4] }
 const _: () = assert!(size_of::<Point>() == 24);
 impl Point {
-    fn at(&self) -> V3 { v3(self.p[0], self.p[1], self.p[2]) }
-    fn normal(&self) -> V3 { unit(v3((self.normal & 255) as f32, ((self.normal >> 8) & 255) as f32, ((self.normal >> 16) & 255) as f32) - 127.5) }
+    /// A point that moves with the bones of others, by their shares. Only the
+    /// four strongest bones count.
+    pub fn new(p: V3, normal: V3, with: &[(&Point, f32)]) -> Point {
+        let mut found: Vec<(u8, f32)> = Vec::with_capacity(8);
+        for &(o, share) in with { for (&b, &w) in o.bones.iter().zip(&o.weights) {
+            if w == 0 || share <= 0. { continue; }
+            let w = w as f32 * share;
+            match found.iter_mut().find(|f| f.0 == b) { Some(f) => f.1 += w, None => found.push((b, w)) }
+        } }
+        found.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        found.truncate(4);
+        let sum: f32 = found.iter().map(|f| f.1).sum();
+        let (mut bones, mut weights, mut left) = ([0; 4], [0; 4], 255);
+        for (i, &(b, w)) in found.iter().enumerate().rev() {
+            // The strongest takes what rounding leaves.
+            let w = if i == 0 { left } else { min((w * 255. / sum).round() as i32, left) };
+            (bones[i], weights[i]) = (b, w as u8);
+            left -= w;
+        }
+        let n = unit(normal) * 127.5 + 127.5;
+        let level = |f: f32| clamp(f.round(), 0., 255.) as u32;
+        Point { p: [p.x, p.y, p.z], normal: level(n.x) | level(n.y) << 8 | level(n.z) << 16, bones, weights }
+    }
+    /// A point inside the trunk moves with the trunk alone, one of a limb with
+    /// its section alone. Hands have too many bones to say.
+    pub(crate) fn within(p: V3, part: Part, with: &[(&Point, f32)]) -> Option<Point> {
+        let own = |bones: [u8; 4], weights: [u8; 4]| Point { p: [p.x, p.y, p.z], normal: 0, bones, weights };
+        if part > HIPS { return (part != L_HAND && part != R_HAND).then(|| own([follows(part) as u8, 0, 0, 0], [255, 0, 0, 0])); }
+        let mut trunk = with.to_vec();
+        let inner: Vec<Point> = trunk.iter().map(|w| own(w.0.bones, std::array::from_fn(|i| if (w.0.bones[i] as usize) < 5 { w.0.weights[i] } else { 0 }))).collect();
+        for (t, i) in trunk.iter_mut().zip(&inner) { t.0 = i; }
+        Some(Point::new(p, Y, &trunk)).filter(Point::bound)
+    }
+    /// Whether any bone moves it.
+    pub fn bound(&self) -> bool { self.weights[0] > 0 }
+    pub fn at(&self) -> V3 { v3(self.p[0], self.p[1], self.p[2]) }
+    pub fn normal(&self) -> V3 { unit(v3((self.normal & 255) as f32, ((self.normal >> 8) & 255) as f32, ((self.normal >> 16) & 255) as f32) - 127.5) }
 }
 /// Parts of the surface that can be hidden: the rest, left arm, right arm,
 /// neck and head.
@@ -134,6 +177,7 @@ pub const REGIONS: usize = 4;
 pub const LEFT: usize = 1;
 pub const RIGHT: usize = 2;
 pub const CROWN: usize = 3;
+#[derive(Clone, Default)]
 pub struct Level {
     pub points: Vec<Point>,
     /// Resting colour, with wetness in the high byte.
@@ -143,6 +187,20 @@ pub struct Level {
     pub region: [usize; REGIONS + 1],
     /// The section each vertex lies in, and its place there.
     part: Vec<u8>, local: Vec<V3>,
+}
+impl Level {
+    /// Some faces of the skin in a pose. `tint` holds a colour for each point.
+    pub fn bend(&self, bones: &[Bone; BONES], tint: &[u32], faces: std::ops::Range<usize>, out: &mut Mesh) {
+        let mut done = vec![None; self.points.len()];
+        out.v.reserve(faces.len());
+        for &i in &self.index[faces] {
+            out.v.push(*done[i as usize].get_or_insert_with(|| {
+                let (p, c) = (&self.points[i as usize], tint[i as usize]);
+                let b = Bone::mix(bones, p);
+                Vertex::new(b.point(p.at()), b.turn(p.normal()), c & 0xffffff, FLESH | (c >> 24) << 8)
+            }));
+        }
+    }
 }
 pub struct Skin {
     pub levels: Vec<Level>,
@@ -188,7 +246,7 @@ impl Reader<'_> {
 struct Grip { hand: Frame, curl: [f32; 6], shift: f32 }
 /// A handle in a hand. `palm` points out of the palm into the handle, `back`
 /// from the fingers towards the wrist.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Hold { pub at: V3, pub along: V3, pub palm: V3, pub back: V3 }
 /// Bend of the three finger joints, then of the thumb's.
 const LOOSE_HAND: [f32; 6] = [0.18, 0.28, 0.14, 0.06, 0.08, 0.10];
@@ -295,17 +353,22 @@ impl Skin {
     /// The motion of every bone from the resting model to the world.
     pub fn pose(&self, body: &Human) -> [Frame; BONES] {
         let mut m = [Frame::default(); BONES];
-        for p in HEAD..=HIPS { m[trunk(p)] = combined(&body.pose[p], &inverse(&self.rest[p])); }
-        for s in 0..2 {
+        let curl = self.limbs(&mut m, body, &body.pose);
+        for s in 0..2 { self.fingers(&mut m, s, &curl[s]); }
+        m
+    }
+    /// Move the trunk and the limbs, and tell how far each hand closes.
+    fn limbs(&self, m: &mut [Frame; BONES], body: &Human, pose: &Pose) -> [[f32; 6]; 2] {
+        for p in HEAD..=HIPS { m[trunk(p)] = combined(&pose[p], &inverse(&self.rest[p])); }
+        std::array::from_fn(|s| {
+            self.leg(m, s, pose);
             let hold = if body.physics.falling { 0. } else { body.lift * smooth(0., 0.35, body.grip(s)) };
-            let f = body.pose[L_HAND + s];
+            let f = pose[L_HAND + s];
             let out = if s == 1 { 1f32 } else { -1. };
-            let elbow = body.pose[L_FORE + s].point(Y * 0.145);
+            let elbow = pose[L_FORE + s].point(Y * 0.145);
             if let Some(h) = body.hold[s].filter(|_| !body.physics.falling) {
-                let chest = &body.pose[CHEST];
-                self.arm(&mut m, s, self.closed(s, &h), chest.point(v3(0.42 * out, -0.28, 0.02)));
-                self.leg(&mut m, s, body);
-                continue;
+                let chest = &pose[CHEST];
+                return self.arm(m, s, self.closed(s, &h), chest.point(v3(0.42 * out, -0.28, 0.02)));
             }
             // At rest the palms face the thighs.
             let palm = unit(f.z * 0.35 - f.x * (out * 0.94));
@@ -318,14 +381,13 @@ impl Skin {
             // A hand that falls with a tool stays closed around it.
             let (curl, closed) = if body.hold[s].is_some() { (FIST, 1.) } else { (curl, hold) };
             let bend = std::array::from_fn(|i| blend(LOOSE_HAND[i], curl[i], closed));
-            self.arm(&mut m, s, Grip { hand, curl: bend, shift: 0.10 * hold }, elbow);
-            self.leg(&mut m, s, body);
-        }
-        m
+            self.arm(m, s, Grip { hand, curl: bend, shift: 0.10 * hold }, elbow)
+        })
     }
     /// The motion of each section from the resting model, as the skin moves.
-    pub fn carried(&self, body: &Human) -> [Frame; PARTS] {
-        let m = self.pose(body);
+    pub fn carried(&self, body: &Human, pose: &Pose) -> [Frame; PARTS] {
+        let mut m = [Frame::default(); BONES];
+        self.limbs(&mut m, body, pose);
         std::array::from_fn(|p| m[follows(p)])
     }
     /// Move the sections of each arm that holds a tool to where the skin is.
@@ -354,7 +416,7 @@ impl Skin {
         let v = v3(dot(v, f.x), dot(v, f.y), dot(v, f.z));
         Frame { origin: grip - basis.direction(v), ..basis }
     }
-    fn arm(&self, m: &mut [Frame; BONES], s: usize, grip: Grip, pole: V3) {
+    fn arm(&self, m: &mut [Frame; BONES], s: usize, grip: Grip, pole: V3) -> [f32; 6] {
         let i = side(s);
         let [a, b, c] = [UPPER, FORE, PALM].map(|j| self.joint(s, j));
         let (near, far) = (distance(a, b), distance(b, c));
@@ -372,6 +434,11 @@ impl Skin {
         m[i + UPPER] = link(from, elbow, a, b);
         m[i + FORE] = link(elbow, wrist, b, c);
         m[i + PALM] = combined(&Frame { origin: wrist, ..grip.hand }, &inverse(&self.palm[s]));
+        grip.curl
+    }
+    fn fingers(&self, m: &mut [Frame; BONES], s: usize, curl: &[f32; 6]) {
+        let i = side(s);
+        let [b, c] = [FORE, PALM].map(|j| self.joint(s, j));
         // The hand's turn about the forearm runs out along it to the elbow.
         let axis = unit(c - b);
         let q = Bone::new(&combined(&inverse(&m[i + FORE]), &m[i + PALM])).q;
@@ -383,21 +450,21 @@ impl Skin {
             for k in 0..3 {
                 let j = 3 * d + k;
                 // The little finger closes a little more than the first.
-                let bend = grip.curl[if d == 0 { 3 + k } else { k }] * if d == 0 { 1. } else { 0.94 + 0.04 * d as f32 };
+                let bend = curl[if d == 0 { 3 + k } else { k }] * if d == 0 { 1. } else { 0.94 + 0.04 * d as f32 };
                 f = combined(&f, &spin(self.joint(s, DIGIT + j), self.curl[s][j], bend));
                 m[i + DIGIT + j] = f;
             }
         }
     }
-    fn leg(&self, m: &mut [Frame; BONES], s: usize, body: &Human) {
+    fn leg(&self, m: &mut [Frame; BONES], s: usize, pose: &Pose) {
         let i = side(s);
         let [a, b, c] = [THIGH, SHIN, FOOT].map(|j| self.joint(s, j));
-        let foot = body.pose[L_FOOT + s];
+        let foot = pose[L_FOOT + s];
         let out = if s == 1 { 1f32 } else { -1. };
         // Feet turn out a little when standing.
         let z = unit(foot.z - foot.x * (0.12 * out));
         let sole = Frame { origin: foot.origin + foot.y * (c.y - 0.046) + foot.z * 0.055, x: cross(foot.y, z), y: foot.y, z };
-        let (knee, ankle, front) = chain(m[trunk(HIPS)].point(a), sole.origin, body.pose[L_CALF + s].point(Y * 0.2), distance(a, b), distance(b, c));
+        let (knee, ankle, front) = chain(m[trunk(HIPS)].point(a), sole.origin, pose[L_CALF + s].point(Y * 0.2), distance(a, b), distance(b, c));
         let hip = m[trunk(HIPS)].point(a);
         let link = |p: V3, q: V3, p0: V3, q0: V3| {
             let (y, y0) = (unit(p - q), unit(p0 - q0));
@@ -418,47 +485,41 @@ impl Skin {
     /// One arm alone, holding `h`. `shoulder` is where the arm comes from.
     pub fn arm_mesh(&self, out: &mut Mesh, left: bool, shoulder: Frame, h: &Hold, pole: V3) {
         let s = !left as usize;
-        let mut m = [Frame::default(); BONES];
-        m[trunk(CHEST)] = combined(&shoulder, &inverse(&Frame { origin: self.joint(s, UPPER), ..Frame::default() }));
-        self.arm(&mut m, s, self.closed(s, h), pole);
+        // The skin of the shoulder also hangs on the neck, the back and the
+        // other shoulder. All of them go where the shoulder goes.
+        let mut m = [combined(&shoulder, &inverse(&Frame { origin: self.joint(s, UPPER), ..Frame::default() })); BONES];
+        let curl = self.arm(&mut m, s, self.closed(s, h), pole);
+        self.fingers(&mut m, s, &curl);
         let bones: [Bone; BONES] = std::array::from_fn(|i| Bone::new(&m[i]));
         let level = &self.levels[0];
-        let range = level.region[LEFT + s]..level.region[LEFT + s + 1];
-        let mut done = vec![None; level.points.len()];
-        out.v.reserve(range.len());
-        for &i in &level.index[range] {
-            let v = *done[i as usize].get_or_insert_with(|| {
-                let (p, c) = (&level.points[i as usize], level.tint[i as usize]);
-                let b = Bone::mix(&bones, p);
-                Vertex::new(b.point(p.at()), b.turn(p.normal()), c & 0xffffff, FLESH | (c >> 24) << 8)
-            });
-            out.v.push(v);
-        }
+        level.bend(&bones, &level.tint, level.region[LEFT + s]..level.region[LEFT + s + 1], out);
     }
-    /// The colours of one body's skin, with its open wounds.
+    /// The colours of one body's skin, with its open wounds painted on.
     pub fn paint(&self, level: usize, body: &Human) -> Vec<u32> {
         let l = &self.levels[level];
         let mut tint = l.tint.clone();
+        Self::stain(body, &l.points, &mut tint, true);
+        tint
+    }
+    /// Colour skin around the wounds that a body has. `shut` skin also gets the
+    /// dark of the hole itself.
+    pub fn stain(body: &Human, points: &[Point], tint: &mut [u32], shut: bool) {
         for h in &body.fluid.holes {
-            // The sections are rounder than the skin. Mark the skin that lies
-            // nearest to the place the section was opened.
-            let place = (0..l.points.len()).filter(|&i| l.part[i] as i32 == h.part)
-                .min_by(|&a, &b| distance_squared(l.local[a], h.p).total_cmp(&distance_squared(l.local[b], h.p)));
-            let Some(place) = place else { continue };
-            let at = l.points[place].at();
+            // Mark the skin that lies nearest to the place that bleeds.
+            let place = body.plan().model(h.part as usize, h.p);
+            let Some(at) = points.iter().map(Point::at).min_by(|&a, &b| distance_squared(a, place).total_cmp(&distance_squared(b, place))) else { continue };
             let open = clamp(0.0035 + 0.0020 * h.area.sqrt(), 0.005, 0.016);
-            for (p, c) in l.points.iter().zip(&mut tint) {
+            for (p, c) in points.iter().zip(&mut *tint) {
                 let d = distance(p.at(), at);
                 if d > open * 4. || *c >> 24 == 250 { continue; }
                 let q = p.at();
-                let edge = open * (0.75 + 0.5 * noise(q.x * 310. + q.y * 170., q.z * 310. - q.y * 230., 7));
-                let red = 0.8 * (1. - smooth(edge, edge * 3.2, d));
-                let raw = 1. - smooth(edge * 0.55, edge, d);
+                let edge = open * (0.75 + 0.5 * noise(q.x * 140. + q.y * 80., q.z * 140. - q.y * 110., 7));
+                let red = if shut { 0.8 } else { 0.5 } * (1. - smooth(edge, edge * 3.2, d));
+                let raw = if shut { 1. - smooth(edge * 0.55, edge, d) } else { 0. };
                 let tone = mix_color(mix_color(*c & 0xffffff, 0x8c1712, red), 0x42080a, raw);
                 *c = tone | (max(40., 215. * max(red, raw)) as u32) << 24;
             }
         }
-        tint
     }
     /// The widest gap between two bones that share a joint. The shoulder
     /// blade may slide, so it is left out.

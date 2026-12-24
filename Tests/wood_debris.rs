@@ -134,7 +134,7 @@ fn main() {
     assert!(ids.len() == atoms.len() && debris.active() == count);
     let mg = mass(&debris);
     let mut flying = Mesh::default();
-    debris.draw(&mut flying);
+    debris.draw(&mut flying, None);
     assert!(vertices == flying.v.len() && debris.landed.v.is_empty());
     let first = debris.chips[0].clone();
     on_rock(first.clone());
@@ -158,7 +158,7 @@ fn main() {
         if !mixed && debris.active() > 0 && !debris.landed.v.is_empty() {
             mixed = true;
             flying.v.clear();
-            debris.draw(&mut flying);
+            debris.draw(&mut flying, None);
             assert!(flying.v.len() + debris.landed.v.len() == vertices);
             restored.rebuild();
             compare(&debris, &restored);

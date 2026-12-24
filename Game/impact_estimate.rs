@@ -32,7 +32,7 @@ impl ImpactEstimate {
         match surface {
             Impact::Tree => zone.add(w.trees(), surface),
             Impact::Rock => zone.add(w.rocks(), surface),
-            Impact::House | Impact::Source | Impact::Basket | Impact::Fragment => w.strike_faces(p - extent, p + extent, &mut |m, first, end, kind, id| {
+            Impact::House | Impact::Source | Impact::Basket | Impact::Fragment | Impact::Machine => w.strike_faces(p - extent, p + extent, &mut |m, first, end, kind, id| {
                 if kind == surface && (kind == Impact::House || id == source) { zone.add_range(m, first, end, kind, id); }
             }),
             _ => {}

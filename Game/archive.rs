@@ -267,8 +267,8 @@ impl<'a> Archive<'a> {
         let m = &mut w.meadow;
         self.expect(m.stems.len() as i32)?;
         let before = self.reading.then(|| m.total());
-        fields!(self; m.clock, m.remainder, m.random.seed, m.cuts, m.mower.clearance, m.mower.equipped);
-        check((0..=1000000).contains(&m.cuts) && m.clock >= 0. && m.remainder.abs() < 0.02 && (0.04..=0.24).contains(&m.mower.clearance))?;
+        fields!(self; m.clock, m.remainder, m.random.seed, m.cuts, m.mower.clearance, m.mower.equipped, m.mower.speed);
+        check((0..=1000000).contains(&m.cuts) && m.clock >= 0. && m.remainder.abs() < 0.02 && (0.04..=0.24).contains(&m.mower.clearance) && (0. ..=Mower::SPEED).contains(&m.mower.speed))?;
         fields!(self; m.withered); check((-LEDGER..LEDGER).contains(&m.withered))?;
         for cut in &mut m.retained { fields!(self; *cut); check(within(&[*cut], 1.))?; }
         m.archive(self)?;
@@ -299,7 +299,7 @@ impl<'a> Archive<'a> {
                 Vertex { x: f32::from_bits(word(0)), y: f32::from_bits(word(1)), z: f32::from_bits(word(2)), albedo: word(3), normal: word(4), attrs: word(5) }
             }));
             // A NaN fails the comparison as well.
-            check(m.v.iter().all(|v| length_squared(v.pos()) < 4.0e6 && v.attrs & 255 <= LOOSE))?;
+            check(m.v.iter().all(|v| length_squared(v.pos()) < 4.0e6 && (v.attrs & 255 <= LOOSE || v.attrs & 255 == FINISH)))?;
         } else {
             check(n + self.out.len() < MAX_SIZE)?;
             self.out.extend_from_slice(crate::mesh::vertex_bytes(&m.v));
@@ -782,7 +782,7 @@ impl<'a> Archive<'a> {
     fn human(&mut self, body: &mut anatomy::Human) -> Res {
         use crate::world::anatomy::{Human, AIR, PARTS, TARGET_COUNT, TISSUES};
         self.expect(BODY)?;
-        self.expect(1)?;
+        self.expect(2)?;
         body.active = true;
         fields!(self; body.practice, body.inspect, body.inside, body.target, body.orbit, body.zoom, body.view, body.stride, body.moving,
             body.crouch, body.reach, body.breath, body.blood, body.internal, body.effort, body.last_part, body.last_tissue, body.priority);
@@ -796,6 +796,18 @@ impl<'a> Archive<'a> {
         fields!(self; build);
         check(build < 2)?;
         body.build = crate::skin::Build::from_index(build as usize);
+        // The flesh of an arm follows what the hand holds.
+        fields!(self; body.lift);
+        check(within(&[body.lift], 1.))?;
+        for hold in &mut body.hold {
+            let mut holds = hold.is_some();
+            fields!(self; holds);
+            if !holds { *hold = None; continue; }
+            let mut h = hold.unwrap_or_default();
+            fields!(self; h.at, h.along, h.palm, h.back);
+            check([h.along, h.palm, h.back].into_iter().all(|v| unit_length(v, 0.01)))?;
+            *hold = Some(h);
+        }
         let wounds = std::mem::take(&mut body.wounds);
         self.wounds(&wounds, 4000000, |id, loss| {
             let part = (id >> 24) as usize;
@@ -821,8 +833,12 @@ impl<'a> Archive<'a> {
         })
     }
     fn shaft(&mut self, sh: &mut Shaft, body: &anatomy::Human, arm: &Forearm, party:&crate::party::Party) -> Res {
-        let mut kind = sh.impact as u8;
-        fields!(self; sh.point, sh.velocity, kind, sh.time, sh.drag);
+        // Machines aren't saved. An arrow that struck one falls to the ground.
+        let mut own = sh.clone();
+        if own.impact == Impact::Machine { own.slip(); }
+        let mut kind = own.impact as u8;
+        fields!(self; own.point, own.velocity, kind, own.time, own.drag);
+        if self.reading { *sh = own; }
         let mut object = (!self.reading).then(|| sh.object.clone());
         self.specimen(&mut object)?;
         sh.object = object.unwrap();
@@ -830,7 +846,7 @@ impl<'a> Archive<'a> {
         check(length(sh.point) < 1000. && length(sh.velocity) < 500.)?;
         let last = if body.active { Impact::Person } else if arm.active { Impact::Arm } else { Impact::Basket };
         let Some(impact) = Impact::from_index(kind as u32).filter(|&i| i == Impact::Fragment || i as u8 <= last as u8) else { return check(false) };
-        sh.impact = impact;
+        if self.reading { sh.impact = impact; }
         let frame = match impact {
             Impact::Person => {
                 fields!(self; sh.patient);
@@ -840,7 +856,9 @@ impl<'a> Archive<'a> {
                 fields!(self; sh.part, sh.anchor, sh.axis);
                 check((0..anatomy::PARTS as i32).contains(&sh.part) && !body.wounds.is_empty())?;
                 check(!vabs(sh.anchor).gt(body.plan().bounds[sh.part as usize] + V3::splat(0.008)).any())?;
-                &body.pose[sh.part as usize]
+                // The shaft follows the flesh in the next step. Until then the
+                // limb may have moved, but not past the reach of an arm.
+                return check(unit_length(sh.axis, 0.002) && unit_length(sh.velocity, 0.002) && distance(sh.point, body.carried().point(sh.part as usize, sh.anchor)) < 1.5);
             }
             Impact::Arm => {
                 fields!(self; sh.anchor, sh.axis);
@@ -1239,6 +1257,9 @@ impl<'a> Archive<'a> {
 /// FNV-1a.
 pub fn checksum(bytes: &[u8]) -> u32 { bytes.iter().fold(2166136261, |v, &b| (v ^ b as u32).wrapping_mul(16777619)) }
 pub fn capture(w: &mut World, mut eye: Eye, mut time: f32) -> Res<Bytes> {
+    // Machines and yards stay out of a save. Land grows differently around a
+    // yard, and broken rock is numbered with it, so neither would load again.
+    if !w.paved.is_empty() && (w.plots.used() || !w.stone_damage.rocks.is_empty()) { return Err(Error("This yard can't be saved yet".into())); }
     crate::hollow::open_hollows(w);
     let mut store = Archive::writer();
     store.scene(w, &mut eye, &mut time)?;

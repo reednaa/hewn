@@ -16,6 +16,7 @@ fn main() {
     let pass = |m: &mut Meadow, height: f32, powered: bool| {
         m.mower.primed = false;
         m.mower.powered = powered;
+        m.mower.speed = if powered { Mower::SPEED } else { 0. };
         m.mower.clearance = height;
         let before = m.cuts;
         let mut eye = Eye::new(v3(0., 1.58, 6.38), 0., -1.02);
@@ -51,6 +52,17 @@ fn main() {
     assert!(pass(&mut m, 0.125, true) == 0);
     assert!(pass(&mut m, 0.2, true) == 0);
     assert!(pass(&mut m, 0.062, true) == first);
+    // From rest the motor needs a moment, and without it the blade runs down.
+    let turn = |m: &mut Meadow, powered: bool, seconds: f64| {
+        (m.mower.powered, m.mower.primed) = (powered, false);
+        for _ in 0..(seconds * 120.) as i32 { m.advance_bed(&bed, Eye::new(v3(0., 1.58, 40.), 0., -1.02), 1. / 120.); }
+        m.mower.speed
+    };
+    m.mower.speed = 0.;
+    let (soon, full) = (turn(&mut m, true, 0.1), turn(&mut m, true, 3.));
+    let (less, still) = (turn(&mut m, false, 1.), turn(&mut m, false, 200.));
+    println!("  the blade reaches {soon:.1} rad/s in 0.1 s and {full:.1} in the end, {less:.1} a second after the motor stops");
+    assert!(0. < soon && soon < 0.5 * Mower::SPEED && (full / Mower::SPEED - 1.).abs() < 0.01 && less < full && still == 0.);
     let clip = m.settled[0];
     m.settled[0].source = m.settled[1].source;
     assert!(!m.conserved());

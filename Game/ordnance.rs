@@ -9,6 +9,7 @@ use crate::world::*;
 use engine::ballistics::*;
 use engine::blast::*;
 use engine::frames::Frame;
+use engine::gas::{self, Space};
 use engine::medium::Medium;
 use engine::shell::*;
 use std::thread::JoinHandle;
@@ -19,10 +20,44 @@ pub struct Room {
     /// Middle of the deck, and half the width, the height and half the depth.
     pub deck: V3,
     pub size: V3,
-    /// Share of the air that is left.
-    pub air: f32,
+    /// The air inside.
+    pub gas: Space,
+    /// The same air, as whatever moves through it feels it.
+    inside: Medium,
 }
 impl Room {
+    /// Kelvin of its walls, and of the air while nothing leaks.
+    const WALL: f64 = 288.15;
+    pub fn new(deck: V3, size: V3) -> Room { let mut r = Room { deck, size, gas: Space::default(), inside: Medium::VACUUM }; r.fill(1.); r }
+    /// Fill it with a share of ordinary air.
+    pub fn fill(&mut self, share: f32) {
+        let air = gas::State::of(Medium { pressure: Medium::EARTH.pressure * share, ..Medium::EARTH }, Self::WALL);
+        self.gas = Space::filled(4. * self.size.x as f64 * self.size.y as f64 * self.size.z as f64, &air);
+        self.settle();
+    }
+    fn settle(&mut self) {
+        let s = self.gas.state_near(Self::WALL);
+        self.inside = Medium { density: s.density as f32, pressure: s.pressure as f32, ..Medium::EARTH };
+    }
+    /// Pressure inside, against that of ordinary air.
+    pub fn air(&self) -> f32 { self.inside.pressure / Medium::EARTH.pressure }
+    /// Let air out into space through an open area, and let the walls warm the rest.
+    fn leak(&mut self, open: f64, dt: f64) {
+        // A torn edge narrows the stream.
+        gas::vent(&mut self.gas, &gas::State::of(Medium::VACUUM, 3.), 0.8 * open, dt);
+        let (x, y, z) = (self.size.x as f64, self.size.y as f64, self.size.z as f64);
+        let watts = gas::brush(&self.gas.state_near(Self::WALL), 0.5) * (8. * x * z + 4. * y * (x + z));
+        self.gas.soak(Self::WALL, Self::WALL, watts, dt);
+        self.settle();
+    }
+    /// Gas and heat from something that runs inside. What it breathed in counts against it.
+    pub fn receive(&mut self, kg: &gas::Mix, joules: f64) {
+        for (a, b) in self.gas.kg.iter_mut().zip(kg) { *a = (*a + b).max(0.); }
+        self.gas.joules += joules;
+        self.settle();
+    }
+    /// The gas inside as an opening would see it.
+    pub fn air_inside(&self) -> gas::State { self.gas.state_near(Self::WALL) }
     pub fn over(&self, p: V2, margin: f32) -> bool { (p.x - self.deck.x).abs() <= self.size.x - margin && (p.y - self.deck.z).abs() <= self.size.z - margin }
     pub fn holds(&self, p: V3) -> bool { self.over(p.xz(), 0.) && p.y >= self.deck.y && p.y <= self.deck.y + self.size.y }
 }
@@ -37,6 +72,19 @@ pub struct Plate {
 }
 impl Plate {
     pub fn new(shell: Shell, color: C) -> Plate { Plate { shell, began: 0., color, skin: Mesh::default(), drawn: None } }
+    pub fn trace(&self, a: V3, b: V3) -> Option<V3> {
+        let ray = b - a;
+        let t = self.skin.v.chunks_exact(3).filter_map(|t| {
+            let (p, u, v) = (t[0].pos(), t[1].pos() - t[0].pos(), t[2].pos() - t[0].pos());
+            let (h, s) = (cross(ray, v), a - p);
+            let d = dot(u, h);
+            if d.abs() < 1e-12 { return None; }
+            let (q, x) = (cross(s, u), dot(s, h) / d);
+            let (y, t) = (dot(ray, q) / d, dot(v, q) / d);
+            (x >= 0. && y >= 0. && x + y <= 1. && (0. ..=1.).contains(&t)).then_some(t)
+        }).min_by(f32::total_cmp)?;
+        Some(a + ray * t)
+    }
     fn refresh(&mut self) {
         if !self.shell.awake && self.drawn == Some(self.shell.revision) { return; }
         self.skin.v.clear();
@@ -173,7 +221,7 @@ fn exposed(w: &World, plates: &[Plate], k: usize, at: V3) -> Vec<bool> {
             let (a, b) = (dot(at - origin, n), dot(limit - origin, n));
             !(a * b > 0. && min(a.abs(), b.abs()) > 0.05) && p.trace(at, limit, 0., f32::INFINITY, f32::INFINITY).is_some()
         }) { return false; }
-        w.room.is_some() || sweep_contact(w, at, limit, &mut V3::ZERO.clone()) == Impact::Flight
+        !w.barred(at, limit, &mut V3::ZERO.clone())
     }).collect();
     if open.contains(&true) { open } else { vec![] }
 }
@@ -189,10 +237,14 @@ fn face(w: &World, from: V3, d: V3, kg: f32, speed: f32) -> WoodImpact {
 }
 
 impl World {
+    /// What a machine at a point breathes.
+    pub fn air(&self, p: V3) -> gas::State {
+        match self.room { Some(r) if r.holds(p) => r.air_inside(), _ => gas::State::of(self.medium(p), 293.) }
+    }
     /// Gravity, air and carrier at a point. Valleys keep ordinary air.
     pub fn medium(&self, p: V3) -> Medium {
         match self.room {
-            Some(r) if r.holds(p) => Medium { density: Medium::STANDARD_AIR * r.air, pressure: 101325. * r.air, ..Medium::EARTH },
+            Some(r) if r.holds(p) => r.inside,
             Some(_) => Medium::VACUUM,
             None => Medium::EARTH,
         }
@@ -265,7 +317,7 @@ impl Field<'_> {
         // The channel ends where something solid stands behind the skin.
         let mut far = start + d * 0.9;
         let mut wall = V3::ZERO;
-        if self.w.room.is_none() && sweep_contact(self.w, start, far, &mut wall) != Impact::Flight { far = wall; }
+        if self.w.barred(start, far, &mut wall) { far = wall; }
         for p in self.plates.iter() { if let Some(t) = p.shell.trace(start, far, 0., f32::INFINITY, f32::INFINITY) { far = blend(start, far, t.t); } }
         let Some(body) = self.w.person_mut(id) else { return Outcome::Continue };
         let pass = body.sweep(start - d * 0.004, far, 1., edge, |_| energy);
@@ -281,7 +333,7 @@ impl Field<'_> {
             }
         }
         if pass.part >= 0 {
-            let frame = body.pose[pass.part as usize];
+            let frame = body.carried().frame(pass.part as usize, pass.anchor);
             let local = |v: V3| v3(dot(v, frame.x), dot(v, frame.y), dot(v, frame.z));
             let at = Frame { origin: pass.anchor, x: local(f.pose.x), y: local(f.pose.y), z: local(f.pose.z) };
             return Outcome::Lodge { owner: id, part: pass.part as u32, at };
@@ -293,8 +345,25 @@ impl Field<'_> {
     }
     fn scenery(&mut self, f: &mut Fragment, c: &Contact<Target>) -> Outcome {
         let speed = length(f.v);
+        let mut hit = face(self.w, c.point, f.v / max(speed, 1e-6), f.mass, max(speed, 0.1));
+        let part = if hit.valid() && hit.surface == Impact::Machine { self.w.machines.part(&hit) } else { None };
+        let Some(part) = part else { return self.meet(f, c, hit) };
+        // A part that moves is met at the speed between the two, and gets
+        // back exactly the push that slows the fragment.
+        let (drift, machine, normal) = (self.w.machines.drift(&hit), hit.source as usize, hit.normal);
+        let (mass, closing, born) = (f.mass, f.v - drift, self.born.len());
+        if dot(closing, normal) >= 0. { f.pose.origin = c.point + normal * 0.002; return Outcome::Continue; }
+        f.v = closing;
+        (hit.motion, hit.energy, hit.momentum) = (unit(closing), f.energy(), 0.);
+        let out = self.meet(f, c, hit);
+        let left = if matches!(out, Outcome::Rest) { V3::ZERO } else { f.v };
+        self.w.machines.recoil(machine, part, c.point, (closing - left) * mass);
+        for f in self.born[born..].iter_mut().chain([f]) { f.v += drift; }
+        out
+    }
+    fn meet(&mut self, f: &mut Fragment, c: &Contact<Target>, hit: WoodImpact) -> Outcome {
+        let speed = length(f.v);
         let d = f.v / max(speed, 1e-6);
-        let hit = face(self.w, c.point, d, f.mass, max(speed, 0.1));
         let energy = f.energy();
         if !hit.valid() {
             // Soil has no face of its own at a steep edge.
@@ -304,7 +373,8 @@ impl Field<'_> {
         // Wood and plaster resist with a crushing stress over the path. Look
         // back from ever further ahead for the first way out, so that whatever
         // stands behind it is met in its own turn. The mark comes after that.
-        let depth = energy / (f.presented * 6.0e7);
+        let resist = if surface == Impact::Machine { crate::machines::resistance(self.w, &hit) } else { 6.0e7 };
+        let depth = energy / (f.presented * resist);
         let mut back = V3::ZERO;
         let (mut through, mut ahead) = (false, 0.004);
         while material != STONE && surface != Impact::Soil && !through && ahead < min(depth, 4.) {
@@ -327,9 +397,17 @@ impl Field<'_> {
                 Self::bounce(f, n, 0.22, 0.6);
                 self.crack(f, 0.5 * energy * sq(dot(d, n)), n)
             }
+            Impact::Machine if !through => {
+                if speed < 3. && n.y > 0.7 { return Outcome::Rest; }
+                f.v *= (max(0., energy - spent) / energy).sqrt();
+                Self::bounce(f, n, 0.25, 0.7);
+                self.crack(f, 0.5 * energy * sq(dot(d, n)), n)
+            }
             _ => {
                 if !through || depth < f.edge { if speed < 25. && depth < f.edge { Self::bounce(f, n, 0.2, 0.5); return if speed < 1.5 { Outcome::Rest } else { Outcome::Continue }; } return Outcome::Rest; }
-                f.v *= (1. - saturate(distance(back, c.point) / depth)).sqrt();
+                // Breaking a part of a machine takes its toll as well.
+                let toll = if surface == Impact::Machine { spent / energy } else { 0. };
+                f.v *= (1. - saturate(max(distance(back, c.point) / depth, toll))).sqrt();
                 f.pose.origin = back + d * 0.002;
                 Outcome::Continue
             }
@@ -347,8 +425,7 @@ impl engine::ballistics::Arena for Field<'_> {
         let mut best: Option<Contact<Target>> = None;
         let mut end_at = to;
         let mut point = V3::ZERO;
-        // Nothing of the landscape reaches the room in orbit above it.
-        if self.w.room.is_none() && sweep_contact(self.w, from, to, &mut point) != Impact::Flight {
+        if self.w.barred(from, to, &mut point) {
             best = Some(Contact { t: distance(point, from) / len, point, normal: -ray, target: Target::Scenery });
             end_at = point;
         }
@@ -387,6 +464,17 @@ impl engine::ballistics::Arena for Field<'_> {
 }
 
 impl Ordnance {
+    /// Let a piece fly from now on.
+    pub fn release(&mut self, f: Fragment) {
+        self.pending.push((self.clock, Fragment { id: self.next, ..f }));
+        self.next += 1;
+    }
+    /// Put it back after a step that worked with it outside of the world.
+    /// Pieces that came loose from something else meanwhile join the others.
+    fn restore(mut self, w: &mut World) {
+        for (_, f) in std::mem::take(&mut w.ordnance.pending) { self.release(f); }
+        w.ordnance = self;
+    }
     const TICK: f32 = 1. / 120.;
     const MOST: usize = 4000;
     const REACH: f32 = 600.;
@@ -423,7 +511,7 @@ impl Ordnance {
     fn blocked(w: &World, from: V3, to: V3) -> Option<(f32, V3)> {
         let mut point = V3::ZERO;
         let mut best = None;
-        if w.room.is_none() && sweep_contact(w, from, to, &mut point) != Impact::Flight {
+        if w.barred(from, to, &mut point) {
             let d = unit(to - from);
             let hit = face(w, point, d, 1., 10.);
             let n = if hit.valid() { hit.normal } else { Y };
@@ -485,13 +573,14 @@ impl Ordnance {
         // Air leaves through whatever is open.
         if let Some(room) = &mut w.room {
             let open: f64 = o.plates.iter().map(|p| (p.shell.plan.size.x * p.shell.plan.size.y) as f64 - p.shell.area() + p.shell.holes.iter().map(|h| h.area as f64).sum::<f64>()).sum();
-            let volume = 4. * room.size.x * room.size.y * room.size.z;
-            if open > 1e-5 { room.air *= (-dt * 200. * open as f32 / volume).exp(); }
+            if open > 1e-5 { room.leak(open, dt as f64); }
         }
         // What has left for good no longer touches anything here.
         let middle = w.room.map_or(V3::ZERO, |r| r.deck);
+        // A wide land reaches farther than that itself, into its corners.
+        let reach = if w.room.is_some() { Self::REACH } else { max(Self::REACH, 1.6 * w.bed.extent.half()) };
         let cleared = &mut o.audit.cleared;
-        o.swarm.all.retain(|f| { let gone = f.flying() && distance_squared(f.pose.origin, middle) > sq(Self::REACH); if gone { *cleared += f.mass as f64; } !gone });
+        o.swarm.all.retain(|f| { let gone = f.flying() && distance_squared(f.pose.origin, middle) > sq(reach); if gone { *cleared += f.mass as f64; } !gone });
         // Forget the oldest pieces at rest, never one that still moves.
         if o.swarm.all.len() > Self::MOST {
             let mut extra = o.swarm.all.len() - Self::MOST;
@@ -500,7 +589,7 @@ impl Ordnance {
         }
         let now = o.clock;
         o.flashes.retain(|f| now - f.2 < 0.35);
-        w.ordnance = o;
+        o.restore(w);
     }
     fn burst(w: &mut World, m: Munition, mut at: V3, start: f64) {
         let mut o = std::mem::take(&mut w.ordnance);
@@ -579,7 +668,7 @@ impl Ordnance {
             f.state = State::Flying;
         }
         w.actions.sound(Cue::Fall);
-        w.ordnance = o;
+        o.restore(w);
     }
     /// Loose steel in view is swept along. No piece takes more than its share
     /// of the sphere from the charge.
@@ -596,13 +685,13 @@ impl Ordnance {
     }
     fn covered(w: &World, o: &Ordnance, from: V3, to: V3) -> bool {
         let mut p = V3::ZERO;
-        (w.room.is_none() && sweep_contact(w, from, to, &mut p) != Impact::Flight) || o.plates.iter().any(|p| p.shell.trace(from, to, 0., f32::INFINITY, f32::INFINITY).is_some())
+        w.barred(from, to, &mut p) || o.plates.iter().any(|p| p.shell.trace(from, to, 0., f32::INFINITY, f32::INFINITY).is_some())
     }
     /// Pressure on every section of a body in view of the burst.
     fn press_people(w: &mut World, o: &mut Ordnance, blast: &Blast) {
         let mut open = vec![];
         let mut points = vec![];
-        w.each_body(|id, b| for part in 0..anatomy::PARTS { points.push((id, part, b.pose[part].origin)); });
+        w.each_body(|id, b| { let flesh = b.carried(); for part in 0..anatomy::PARTS { points.push((id, part, flesh.point(part, V3::ZERO))); } });
         for (id, part, p) in points { if distance(p, blast.at) < 20. && !Self::covered(w, o, blast.at, p) { open.push((id, part, p)); } }
         for (id, part, p) in open {
             let r = distance(p, blast.at);
@@ -635,14 +724,14 @@ impl Ordnance {
         }
     }
     fn press_scenery(w: &mut World, o: &mut Ordnance, blast: &Blast) {
-        if w.room.is_some() { return; }
+        if w.room.is_some() && w.machines.all.is_empty() { return; }
         const RAYS: u32 = 72;
         let budget = 0.5 * blast.charge.mass * sq(blast.charge.gurney) / RAYS as f32;
         for i in 0..RAYS {
             let d = sphere(i, RAYS, 3);
             let mut point = V3::ZERO;
             let reach = 9. * blast.charge.mass.cbrt();
-            if sweep_contact(w, blast.at, blast.at + d * reach, &mut point) == Impact::Flight || o.plates.iter().any(|p| p.shell.trace(blast.at, point, 0., f32::INFINITY, f32::INFINITY).is_some()) { continue; }
+            if !w.barred(blast.at, blast.at + d * reach, &mut point) || o.plates.iter().any(|p| p.shell.trace(blast.at, point, 0., f32::INFINITY, f32::INFINITY).is_some()) { continue; }
             let r = max(distance(point, blast.at), blast.charge.radius());
             let clear = Blast { medium: Medium::VACUUM, ..*blast };
             let energy = budget * blast.products(r) / clear.products(r) * min(1., sq(0.6 / r));
@@ -657,7 +746,12 @@ impl Ordnance {
     pub fn draw(w: &mut World) {
         let mut o = std::mem::take(&mut w.ordnance);
         let mesh = &mut w.moving;
-        for p in &mut o.plates { p.refresh(); mesh.v.extend_from_slice(&p.skin.v); }
+        for p in &mut o.plates {
+            p.refresh();
+            let half = w.look.filter(|l| p.skin.v.chunks_exact(3).any(|t| l.meets(t)))
+                .and_then(|l| crate::slicing::behind(&p.skin, l.plane, &crate::insides::Interior::from_skin(&p.skin.v[0], 0x9e1)).ok());
+            mesh.v.extend_from_slice(&half.as_ref().unwrap_or(&p.skin).v);
+        }
         for m in &o.munitions {
             let (a, b) = (m.pose.point(-Y * 0.5 * m.length), m.pose.point(Y * 0.5 * m.length));
             mesh.rod(a, b, m.radius, m.radius, 12, 0x4b5540, STEEL);
@@ -669,7 +763,7 @@ impl Ordnance {
         for f in &o.swarm.all {
             let pose = match f.state {
                 State::Lodged { owner, part, at } => match if w.party.active == owner { Some(&w.body) } else { w.party.players.iter().find(|p| p.id == owner).map(|p| &p.body) } {
-                    Some(b) => shaping::combined(&b.pose[part as usize], &at),
+                    Some(b) => shaping::combined(&b.carried().frame(part as usize, at.origin), &at),
                     None => continue,
                 },
                 _ => f.pose,
@@ -691,7 +785,7 @@ impl Ordnance {
                 mesh.rod(p, end, 0.012 * size, 0.002, 4, if i % 3 == 0 { 0xfff3c8 } else { 0xffb04d }, LAMP);
             }
         }
-        w.ordnance = o;
+        o.restore(w);
     }
     /// What injured a person, by cause: number of pieces and joules.
     pub fn tally(&self, patient: u64) -> Vec<(Origin, usize, f32)> {
@@ -728,7 +822,7 @@ impl Ordnance {
         let live = (!ar.reading && w.ordnance.plates.iter().any(|p| p.shell.awake)).then(|| w.ordnance.fork());
         if live.is_some() { w.ordnance.settle(); }
         let done = Self::write(w, ar);
-        if let Some(o) = live { let forecast = w.ordnance.forecast.take(); w.ordnance = o; w.ordnance.forecast = forecast; }
+        if let Some(o) = live { let forecast = w.ordnance.forecast.take(); w.ordnance = Ordnance { forecast, ..o }; }
         done
     }
     fn fork(&self) -> Ordnance {
@@ -740,9 +834,11 @@ impl Ordnance {
         let mut room = w.room.is_some();
         fields!(ar; room);
         if room {
-            let mut r = w.room.unwrap_or(Room { deck: V3::ZERO, size: V3::ZERO, air: 0. });
-            fields!(ar; r.deck, r.size, r.air);
-            check(length(r.deck) < 1000. && r.size.gt(V3::splat(0.2)).all() && length(r.size) < 100. && (0. ..=1.).contains(&r.air))?;
+            let mut r = w.room.unwrap_or(Room::new(V3::ZERO, V3::splat(1.)));
+            fields!(ar; r.deck, r.size, r.gas.volume, r.gas.joules);
+            for kg in &mut r.gas.kg { fields!(ar; *kg); }
+            check(length(r.deck) < 1000. && r.size.gt(V3::splat(0.2)).all() && length(r.size) < 100. && r.gas.volume > 0. && r.gas.joules >= 0. && r.gas.kg.iter().all(|kg| (0. ..1e6).contains(kg)))?;
+            r.settle();
             w.room = Some(r);
         }
         crate::breach::archive(w, ar)?;

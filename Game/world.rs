@@ -63,6 +63,8 @@ pub struct World {
     pub arm: Forearm,
     /// The staged prototype of the new body.
     pub sitter: Option<Box<crate::limb::Sitter>>,
+    /// The staged things that the exhibit "slice" opens.
+    pub bench: Option<Box<crate::slice_exhibit::Bench>>,
     pub body: anatomy::Human,
     /// Additional poses in the crowd trial.
     pub figures: Vec<anatomy::Human>,
@@ -83,6 +85,8 @@ pub struct World {
     /// Defer structural edits until the solver has released its references
     /// to the moving timber array. A collapsing post may add new bodies.
     pub frame_hit: WoodImpact,
+    /// The eye that the last step was drawn for.
+    pub seen_from: Eye,
     pub support_mask: Vec<V2>,
     pub anchor_cells: Vec<i32>,
     pub anchor_stone: Vec<bool>,
@@ -100,6 +104,23 @@ pub struct World {
     /// The first corner of `props` that changed since the water last looked.
     pub(crate) rocks_kept: usize,
     pub moving: Mesh,
+    /// Gas to draw this frame, and the light that hot things cast.
+    pub clouds: Vec<crate::cloud::Cloud>, pub glows: Vec<crate::cloud::Glow>,
+    /// Centre and radius of what moves and is looked at closely. Its shadows
+    /// are drawn sharply. Cleared before each published step, like the clouds.
+    pub focus: Option<(V3, f32)>,
+    /// Where the numbered parts of machines are. See `Vertex::on_part`.
+    pub parts: Vec<engine::frames::Frame>,
+    /// Opens the picture of whatever can be sliced. Nothing in the world changes.
+    pub look: Option<crate::slicing::Look>,
+    pub opened: crate::opened::Opened,
+    pub machines: crate::machines::Machines,
+    /// Ground under stone. Nothing grows there.
+    pub paved: Vec<crate::yard::Pavement>,
+    /// Words over the picture. While there are any, nothing else is written.
+    pub caption: Option<crate::engine_exhibit::Caption>,
+    /// Where an exhibit films from, whoever is being watched.
+    pub film: Option<Eye>,
     pub(crate) deferred_heads: Option<usize>,
     pub style: BedStyle,
     pub lights: [V3; 6],
@@ -134,6 +155,7 @@ impl ContactWorld for World {
     }
     fn trace_sources(&self, from: V3, to: V3, hit: &mut V3) -> bool { self.survival.trace(from, to, hit) }
     fn trace_storage(&self, from: V3, to: V3, hit: &mut V3) -> bool { found(self.storage.trace(from, to), hit) }
+    fn trace_machines(&self, from: V3, to: V3, hit: &mut V3) -> bool { found(self.trace_machine(from, to).map(|t| t.1.point), hit) }
 }
 fn found(point: Option<V3>, hit: &mut V3) -> bool { if let Some(p) = point { *hit = p; } point.is_some() }
 impl StrokeWorld for World {
@@ -142,6 +164,7 @@ impl StrokeWorld for World {
         self.structure_index().visit(lo, hi, |first, end| add(&self.housing.solids, first, end, Impact::House, -1));
         self.survival.in_reach(lo, hi, |id, first, end| add(&self.survival.mesh, first, end, Impact::Source, id));
         self.storage.in_reach(lo, hi, |id, first, end| add(&self.storage.mesh, first, end, Impact::Basket, id));
+        for (i, m) in self.machines.all.iter().enumerate() { m.body().faces(lo, hi, &mut |m, first, end| add(m, first, end, Impact::Machine, i as i32)); }
     }
     fn tree_span(&self, face: i32) -> Option<(i32, i32, i32)> {
         let s = self.forest.span_of(face).filter(|s| s.first <= face)?;
@@ -169,14 +192,15 @@ impl World {
             bed: Bed::default(), tool: Shovel::default(), meadow: Meadow::default(), litter: Litter::default(), forest: Forest::default(),
             wildlife: Wildlife::default(), rock_index: ContactIndex::new(), stone_contact: StoneContact::default(), stone_damage: StoneDamage::default(),
             survival: Survival::default(), housing: Housing::default(), home: Home::default(), industry: Industry::default(), storage: Storage::default(),
-            arm: Forearm::default(), sitter: None, body: anatomy::Human::default(), figures: Vec::new(), chosen: Default::default(), actions: Actions::default(), ordnance: Default::default(), room: None, drill: None, notebook: work::Notebook::default(), book_clock: 0., limbing: None, breaking: None, carving: Default::default(),
-            structure_revision: 0, built: RefCell::default(), built_stamp: Cell::new(None), frame_hit: WoodImpact::default(), support_mask: Vec::new(),
+            arm: Forearm::default(), sitter: None, bench: None, body: anatomy::Human::default(), figures: Vec::new(), chosen: Default::default(), actions: Actions::default(), ordnance: Default::default(), room: None, drill: None, notebook: work::Notebook::default(), book_clock: 0., limbing: None, breaking: None, carving: Default::default(),
+            structure_revision: 0, built: RefCell::default(), built_stamp: Cell::new(None), frame_hit: WoodImpact::default(), seen_from: Eye::default(), support_mask: Vec::new(),
             anchor_cells: Vec::new(), anchor_stone: Vec::new(), trunks: Vec::new(), plots: Default::default(), support_revision: -1, covered: Vec::new(), aim: AimCache::default(),
-            rock_revision: 0, rock_changes: Vec::new(), rocks_kept: 0, deferred_heads:None, moving: Mesh::default(), style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),
+            rock_revision: 0, rock_changes: Vec::new(), rocks_kept: 0, deferred_heads:None, moving: Mesh::default(), clouds: Vec::new(), glows: Vec::new(), focus: None, parts: Vec::new(), look: None, film: None, opened: Default::default(), machines: Default::default(), paved: Vec::new(), caption: None, style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),
         }
     }
     /// The eye of the picture. The view around a body stays inside its room.
     pub fn viewpoint(&self, player: Eye) -> Eye {
+        if let Some(e) = self.film { return e; }
         if !self.body.active || !self.body.inspect { return player; }
         let mut e = self.body.camera();
         if let Some(r) = self.room {
@@ -198,36 +222,41 @@ impl World {
         }
         self.built.borrow()
     }
+    /// Marks a face of a machine. The machine's number and the face follow it.
+    const ON_MACHINE: i32 = 1 << 30;
     /// `add(point, normal, gap, face)` for the nearest solid face in reach.
     pub fn timber_solids(&self, p: V3, radius: f32, mut add: impl FnMut(V3, V3, f32, i32)) {
         let skin = &self.housing.solids.v;
-        if skin.is_empty() { return; }
+        if skin.is_empty() && self.machines.all.is_empty() { return; }
         let limit = radius + 0.0015;
         let (lo, hi) = (p - limit, p + limit);
         let (mut best, mut face, mut at) = (sq(limit), -1, V3::ZERO);
-        self.structure_index().visit(lo, hi, |start, end| {
-            for (k, t) in skin[start as usize..end as usize].chunks_exact(3).enumerate() {
-                if !matches!(t[0].attrs & 255, STONE | HANDLE | TIMBER | FALLEN) { continue; }
-                let (a, b, c) = (t[0].pos(), t[1].pos(), t[2].pos());
-                if vmin(a, vmin(b, c)).gt(hi).any() || vmax(a, vmax(b, c)).lt(lo).any() { continue; }
-                let q = mineral::closest_point(p, a, b, c);
-                let d = distance_squared(p, q);
-                if d < best { best = d; face = start + 3 * k as i32; at = q; }
-            }
-        });
+        let mut near = |v: &[Vertex], start: i32, code: i32| for (k, t) in v.chunks_exact(3).enumerate() {
+            let (a, b, c) = (t[0].pos(), t[1].pos(), t[2].pos());
+            if vmin(a, vmin(b, c)).gt(hi).any() || vmax(a, vmax(b, c)).lt(lo).any() { continue; }
+            if code == 0 && !matches!(t[0].attrs & 255, STONE | HANDLE | TIMBER | FALLEN) { continue; }
+            let q = mineral::closest_point(p, a, b, c);
+            let d = distance_squared(p, q);
+            if d < best { best = d; face = code | (start + 3 * k as i32); at = q; }
+        };
+        if !skin.is_empty() { self.structure_index().visit(lo, hi, |start, end| near(&skin[start as usize..end as usize], start, 0)); }
+        for (i, m) in self.machines.all.iter().enumerate() { m.body().faces(lo, hi, &mut |m, first, end| near(&m.v[first as usize..end as usize], first, Self::ON_MACHINE | (i as i32) << 24)); }
         if face >= 0 { add(at, if best > 1.0e-12 { unit(p - at) } else { Y }, best.sqrt() - radius, face); }
     }
     pub fn timber_house(&mut self, hit: &TimberStrike, face: i32) {
         let energy = hit.joules * 0.29;
-        let Some(vertex) = usize::try_from(face).ok().and_then(|i| self.housing.solids.v.get(i)) else { return };
+        let machine = face > 0 && face & Self::ON_MACHINE != 0;
+        let (source, face) = if machine { (face >> 24 & 63, face & 0xffffff) } else { (-1, face) };
+        let material = if machine { STEEL } else { let Some(v) = usize::try_from(face).ok().and_then(|i| self.housing.solids.v.get(i)) else { return }; v.attrs & 255 };
         if hit.joules <= 0.1 || energy <= self.frame_hit.energy { return; }
         let f = &mut self.frame_hit;
-        f.surface = Impact::House;
+        f.surface = if machine { Impact::Machine } else { Impact::House };
+        f.source = source;
         f.stone = true;
         f.point = hit.point;
         f.normal = hit.normal;
         f.face = face;
-        f.material = vertex.attrs & 255;
+        f.material = material;
         f.energy = energy;
         f.momentum = hit.impulse;
         f.motion = -hit.normal;
@@ -236,7 +265,10 @@ impl World {
     pub fn finish_timber(&mut self) {
         if !self.frame_hit.valid() { return; }
         let hit = std::mem::take(&mut self.frame_hit);
-        if Housing::impact(self, &hit) {
+        if hit.surface == Impact::Machine {
+            crate::machines::Machines::struck(self, &hit, 0.002);
+            self.actions.sound(Cue::Knock);
+        } else if Housing::impact(self, &hit) {
             self.actions.sound(Cue::Knock);
             self.update_cover();
         }
@@ -342,8 +374,11 @@ impl World {
         if structure {
             self.structure_revision = self.housing.footprint_revision;
             self.covered.clear();
-            if !self.housing.houses.is_empty() {
-                self.covered.extend((0..self.bed.cells.len() as i32).filter(|&i| self.housing.occupied(self.bed.cells[i as usize].site)));
+            if !self.housing.houses.is_empty() || !self.paved.is_empty() {
+                self.covered.extend((0..self.bed.cells.len() as i32).filter(|&i| {
+                    let p = self.bed.cells[i as usize].site;
+                    self.housing.occupied(p) || self.paved.iter().any(|f| f.covers(p, 0.02))
+                }));
             }
             Survival::restore_world(self);
         }
@@ -438,7 +473,7 @@ impl World {
     /// Walk along a sheet of steel, never through it. An opening must fit
     /// the whole person.
     fn slide_steel(&self, p: V2, previous: V2, floor: f32) -> V2 {
-        if self.ordnance.plates.is_empty() { return p; }
+        if self.ordnance.plates.is_empty() && self.machines.all.is_empty() { return p; }
         let blocked = |p: V2| {
             let d = p - previous;
             if length_squared(d) < 1e-12 { return None; }
@@ -446,11 +481,13 @@ impl World {
             let side = v2(-d.y, d.x) / d.len() * (0.8 * PLAYER);
             [0.25, 0.9, 1.55].iter().find_map(|&h| [0., 1., -1.].iter().find_map(|&k| {
                 let (a, b) = (previous + side * k, ahead + side * k);
-                self.ordnance.plates.iter().find_map(|s| s.shell.trace(v3(a.x, floor + h, a.y), v3(b.x, floor + h, b.y), 0.2, f32::INFINITY, f32::INFINITY))
+                let (a, b) = (v3(a.x, floor + h, a.y), v3(b.x, floor + h, b.y));
+                self.ordnance.plates.iter().find_map(|s| s.shell.trace(a, b, 0.2, f32::INFINITY, f32::INFINITY)).map(|t| t.normal)
+                    .or_else(|| self.trace_machine(a, b).map(|t| t.1.normal))
             }))
         };
-        let Some(touch) = blocked(p) else { return p };
-        let n = touch.normal.xz();
+        let Some(normal) = blocked(p) else { return p };
+        let n = normal.xz();
         if length_squared(n) < 1e-6 { return previous; }
         let n = normalize(n);
         let along = previous + (p - previous) - n * dot(p - previous, n);
@@ -460,7 +497,7 @@ impl World {
         if let Some(r) = self.room {
             let reach = r.size.xz() - V2::splat(PLAYER + 0.05);
             let q = p - r.deck.xz();
-            return r.deck.xz() + v2(clamp(q.x, -reach.x, reach.x), clamp(q.y, -reach.y, reach.y));
+            return self.slide_steel(r.deck.xz() + v2(clamp(q.x, -reach.x, reach.x), clamp(q.y, -reach.y, reach.y)), previous, r.deck.y);
         }
         for obj in self.trunks.iter().filter(|obj| obj.tree != -2) {
             let d = p - obj.p;
@@ -572,6 +609,7 @@ impl World {
     }
     fn advance_frame(&mut self, eye: Eye, dt: f64, defer:bool, publish:bool) {
         let _simulation = crate::profile::Phase::Simulation.begin();
+        self.seen_from = eye;
         crate::hollow::open_hollows(self);
         if self.body.active { self.body.suit(self.build_of(self.party.active)); }
         for i in 0..self.party.players.len() { let build = self.build_of(self.party.players[i].id); self.party.players[i].body.suit(build); }
@@ -583,11 +621,15 @@ impl World {
         let spade = if self.tool.primitive { self.survival.inv.find(self.actions.held) } else { None };
         if spade.as_ref().is_some_and(|s| s.id != self.tool.implement) { self.tool.fit(spade.as_ref()); }
         {
-            let (housing, plates, index, props, forest) = (&self.housing, &self.ordnance.plates, &self.rock_index, &self.props, &self.forest);
-            self.tool.advance_behind(&mut self.bed, eye, dt, |a, b| crate::nature::solid(housing, plates, index, props, forest, a, b));
+            let (housing, plates, machines, index, props, forest) = (&self.housing, &self.ordnance.plates, &self.machines, &self.rock_index, &self.props, &self.forest);
+            self.tool.advance_behind(&mut self.bed, eye, dt, |a, b| crate::nature::solid(housing, plates, machines, index, props, forest, a, b));
         }
         if self.terrain.is_some() { WaterSystem::advance(self, eye, dt); }
         self.moving.v.clear();
+        self.clouds.clear();
+        self.glows.clear();
+        self.parts.clear();
+        self.focus = None;
         Storage::update(self);
         Survival::update_world(self);
         Actions::update(self, eye, dt);
@@ -599,6 +641,7 @@ impl World {
             self.housing.structure.revision = self.bed.revision;
             Housing::settle_frame(self);
         }
+        crate::machines::Machines::advance(self, dt as f32);
         Home::advance(self, eye, dt);
         Industry::advance(self, eye, dt as f32);
         Meadow::advance(self, eye, dt);
@@ -612,10 +655,12 @@ impl World {
         // Multiple fixed ticks can precede a single presentation. Only
         // pure vertex expansion can be skipped on those intermediate ticks.
         if publish {
-            self.forest.draw(&mut self.moving);
+            crate::opened::Opened::follow(self);
+            self.forest.draw(&mut self.moving, &self.opened, self.look);
             Home::draw(self);
-            self.housing.falling.draw(&mut self.moving);
+            self.housing.falling.draw(&mut self.moving, self.look);
             crate::ordnance::Ordnance::draw(self);
+            crate::machines::Machines::draw(self, eye.p);
         }
         if !self.study { Wildlife::step(self, eye, dt); }
         self.deferred_heads=None;

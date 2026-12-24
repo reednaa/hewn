@@ -5,8 +5,18 @@ use crate::metal::{MTLRenderCommandEncoder, Buffer, DeviceRef, Draw, EncoderRef,
 use crate::world::anatomy::{self, Circulation, Human};
 use crate::human_voxels::anatomy::{HumanVoxels, Layer};
 use crate::skin::{Bone, Skin, BONES, CROWN, REGIONS};
+use crate::open_body::{self, Wounded};
+use crate::slicing::Plane;
 use std::collections::BTreeMap;
+use std::sync::{Arc, mpsc::Receiver};
 
+/// Two pipelines for lit surfaces. The warm one also knows worked surfaces,
+/// light from hot things, the shade of gas and the close shadow map.
+#[derive(Clone)]
+pub struct Lit { pub plain: Pipeline, pub warm: Pipeline }
+impl Lit {
+    pub fn pick(&self, warm: bool) -> &Pipeline { if warm { &self.warm } else { &self.plain } }
+}
 #[derive(Clone, Copy, Debug, Default)]
 #[repr(C)]
 pub struct Instance { pub origin: V4, pub x: V4, pub y: V4, pub z: V4, pub extent: V4, pub phase: V4, pub fill: V4, pub chambers: V4 }
@@ -22,14 +32,29 @@ pub struct Batch {
     pub offset: usize,
 }
 /// One skin on the GPU, at one level of detail.
-pub struct Model { points: Buffer, index: Buffer, region: [usize; REGIONS + 1] }
+#[derive(Clone, PartialEq)]
+pub struct Model { pub points: Buffer, pub index: Buffer, pub region: [usize; REGIONS + 1] }
+impl Model {
+    fn new(device: &DeviceRef, l: &crate::skin::Level) -> Res<Model> {
+        let failed = || Error::new("Skin buffer allocation failed");
+        Ok(Model { points: Buffer::with(device, &l.points).ok_or_else(failed)?, index: Buffer::with(device, &l.index).ok_or_else(failed)?, region: l.region })
+    }
+}
+/// The skin of someone whose wounds have taken cells. Until it is ready, they
+/// keep the skin they had. The model is only there if a wound shows outside.
+#[derive(Default)]
+pub struct Torn { coming: Option<Receiver<Wounded>>, skin: Option<Arc<Wounded>>, model: Option<Model>, last: u32 }
+/// What a plane has left of one person, as faces of the world, and the next
+/// such picture while it is made.
+#[derive(Default)]
+pub struct Cut { key: u64, faces: Option<Buffer>, count: usize, whole: bool, coming: Option<(u64, Receiver<Option<Mesh>>)>, last: u32 }
 /// The colours of a skin. People without wounds share one.
 pub struct Coat { tint: Buffer, last: u32 }
 /// Everything the vertex stage needs to pose one person.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Wearer { bones: [Bone; BONES], pale: V4 }
-pub struct Worn { model: usize, coat: Buffer, wearer: Wearer, crown: bool, hidden: bool }
+pub struct Worn { pub model: Model, pub coat: Buffer, wearer: Wearer, crown: bool, hidden: bool }
 /// Beyond this distance the coarse skin looks the same.
 const NEAR: f32 = 7.;
 /// Rigid motion only changes a 128-byte record. Parts with the same
@@ -42,18 +67,39 @@ pub struct HumanDraw {
     pub count: i32,
     pub calls: i32,
     pub bytes: usize,
-    pub surface: Option<Pipeline>,
-    pub ms_surface: Option<Pipeline>,
-    pub skin: Option<Pipeline>,
-    pub ms_skin: Option<Pipeline>,
+    pub surface: Option<Lit>,
+    pub ms_surface: Option<Lit>,
+    pub skin: Option<Lit>,
+    pub ms_skin: Option<Lit>,
+    /// Which of the two pipelines of a `Lit` this frame needs.
+    pub warm: bool,
     pub skin_depth: Option<Pipeline>,
+    /// The same for the close shadow map.
+    pub skin_close: Option<Pipeline>,
     pub models: Vec<Model>,
     pub coats: BTreeMap<Vec<u32>, Coat>,
     pub worn: Vec<Worn>,
     pub wearers: Option<Buffer>,
+    /// Skins that are torn, by the build and the cells that are gone.
+    pub torn: BTreeMap<u64, Torn>,
+    /// The torn skin that each person had on last.
+    pub shown: BTreeMap<usize, u64>,
+    /// People opened by the plane that the world is looked at along.
+    pub cuts: BTreeMap<usize, Cut>,
+    pub faces: Vec<(Buffer, usize)>,
+    pub solid: Option<Lit>,
+    pub ms_solid: Option<Lit>,
+    pub solid_depth: Option<Pipeline>,
+    pub solid_close: Option<Pipeline>,
+    /// Finish everything within its frame, so that no picture depends on the
+    /// speed of the machine. Live play turns this off.
+    pub wait: bool,
     /// Scratch space for the appearance being looked up.
     pub key: Vec<u32>,
 }
+
+/// One number for what decides a picture.
+fn marked(parts: impl Iterator<Item = u32>) -> u64 { parts.fold(0xcbf2_9ce4_8422_2325, |m, v| (m ^ v as u64).wrapping_mul(0x100_0000_01b3)) }
 
 impl HumanDraw {
     /// What sets the look of one section inside.
@@ -119,31 +165,55 @@ let mut mark = 0xcbf2_9ce4_8422_2325u64;
         self.count += 1;
         Ok(())
     }
+    /// The torn skin for the wounds of a person, if it is ready.
+    fn tear(&mut self, device: &DeviceRef, person: &Human, gone: Vec<i32>) -> Res<Option<u64>> {
+        let mark = marked(std::iter::once(person.build as u32).chain(gone.iter().map(|&i| i as u32)));
+        let (build, wait) = (person.build, self.wait);
+        let t = self.torn.entry(mark).or_default();
+        t.last = self.frame;
+        if t.skin.is_none() {
+            if wait && t.coming.is_none() { t.skin = Some(Arc::new(open_body::open(build, &gone))); }
+            else if t.coming.is_none() { t.coming = crate::scheduler::try_background(move || open_body::open(build, &gone)); }
+            if let Some(c) = &t.coming { t.skin = if wait { c.recv().ok() } else { c.try_recv().ok() }.map(Arc::new); }
+            let Some(skin) = &t.skin else { return Ok(None) };
+            t.coming = None;
+            if skin.torn { t.model = Some(Model::new(device, &skin.level)?); }
+        }
+        Ok(Some(mark))
+    }
     /// Put a person's skin on the list, in the pose of this frame.
-    fn wear(&mut self, device: &DeviceRef, person: &Human, crown: bool, from: V3) -> Res {
+    fn wear(&mut self, device: &DeviceRef, person: &Human, slot: usize, crown: bool, from: V3) -> Res {
         let skin = person.build.skin();
         if self.models.is_empty() {
-            let failed = || Error::new("Skin buffer allocation failed");
-            let mut models = Vec::new();
             for build in [crate::skin::Build::Man, crate::skin::Build::Woman] {
-                for l in &build.skin().levels {
-                    models.push(Model {
-                        points: Buffer::with(device, &l.points).ok_or_else(failed)?,
-                        index: Buffer::with(device, &l.index).ok_or_else(failed)?, region: l.region,
-                    });
-                }
+                for l in &build.skin().levels { self.models.push(Model::new(device, l)?); }
             }
-            self.models = models;
         }
         let far = distance(person.pose[anatomy::HIPS].origin, from) > NEAR;
         let level = if far { skin.levels.len() - 1 } else { 0 };
         let first = if person.build == crate::skin::Build::Man { 0 } else { crate::skin::Build::Man.skin().levels.len() };
+        let mut torn = None;
+        let gone = if far { Vec::new() } else { open_body::gone(person) };
+        // A wound that has closed leaves whole skin, and so does distance. Up close
+        // the last torn skin stays on while the next is made: a healed wound shows
+        // a few frames longer, but one still open doesn't flash shut.
+        if gone.is_empty() { self.shown.remove(&slot); } else {
+            torn = self.tear(device, person, gone)?;
+            if torn.is_none() { torn = self.shown.get(&slot).copied().filter(|m| self.torn.get(m).and_then(|t| t.skin.as_ref()).is_some_and(|s| s.build == person.build)); }
+            if let Some(m) = torn {
+                self.shown.insert(slot, m);
+                self.torn.get_mut(&m).unwrap().last = self.frame;
+            }
+        }
+        let open = torn.and_then(|m| self.torn[&m].model.clone().zip(self.torn[&m].skin.clone()));
         let key = &mut self.key;
         key.clear();
         key.push((first + level) as u32);
+        if open.is_some() { key.extend([torn.unwrap() as u32, (torn.unwrap() >> 32) as u32]); }
         for h in &person.fluid.holes { key.extend([h.part as u32, h.p.x.to_bits(), h.p.y.to_bits(), h.p.z.to_bits(), (h.area * 4.).round() as u32]); }
         if !self.coats.contains_key(&key[..]) {
-            let tint = Buffer::with(device, &skin.paint(level, person)).ok_or_else(|| Error::new("Skin colour allocation failed"))?;
+            let tint = if let Some((_, s)) = &open { s.paint(person) } else { skin.paint(level, person) };
+            let tint = Buffer::with(device, &tint).ok_or_else(|| Error::new("Skin colour allocation failed"))?;
             self.coats.insert(key.clone(), Coat { tint, last: self.frame });
         }
         let coat = self.coats.get_mut(&key[..]).unwrap();
@@ -152,24 +222,60 @@ let mut mark = 0xcbf2_9ce4_8422_2325u64;
         let pose = skin.pose(person);
         // Linear light, as the shader unpacks colours.
         let wearer = Wearer { bones: std::array::from_fn(|i| Bone::new(&pose[i])), pale: v4(0.60, 0.49, 0.40, Skin::pallor(person)) };
-        self.worn.push(Worn { model: first + level, coat, wearer, crown, hidden: false });
+        let model = open.map_or_else(|| self.models[first + level].clone(), |o| o.0);
+        self.worn.push(Worn { model, coat, wearer, crown, hidden: false });
         self.count += 1;
         Ok(())
     }
-    fn submit(&mut self, device: &DeviceRef, person: &Human, player: bool, from: V3, view: Option<&Frustum>) -> Res {
+    /// Open the picture of a person along a plane. Not so if they stand behind
+    /// it, or if the first picture is still being made.
+    fn cut(&mut self, device: &DeviceRef, person: &Human, slot: usize, plane: Plane) -> Res<bool> {
+        let place = |p: V3| p.array().map(f32::to_bits);
+        let pose = person.build.skin().pose(person);
+        let key = marked(place(plane.n).into_iter().chain([plane.d.to_bits(), person.build as u32, Skin::pallor(person).to_bits()])
+            .chain(pose.iter().flat_map(|f| [f.origin, f.x, f.y, f.z]).flat_map(place))
+            .chain(open_body::gone(person).into_iter().map(|i| i as u32))
+            .chain(person.fluid.holes.iter().flat_map(|h| [h.part as u32, h.p.x.to_bits(), h.p.y.to_bits(), h.p.z.to_bits(), (h.area * 4.).round() as u32])));
+        let c = self.cuts.entry(slot).or_default();
+        c.last = self.frame;
+        if c.key != key && c.coming.is_none() {
+            let body = person.clone();
+            let run = move || open_body::behind(&body, plane).ok();
+            if self.wait {
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                let _ = tx.send(run());
+                c.coming = Some((key, rx));
+            } else { c.coming = crate::scheduler::try_background(run).map(|r| (key, r)); }
+        }
+        if let Some((key, r)) = &c.coming && let Ok(made) = r.try_recv() {
+            (c.key, c.whole) = (*key, made.is_none());
+            let made = made.unwrap_or_default().v;
+            (c.faces, c.count) = (Buffer::with(device, &made), made.len());
+            if c.faces.is_none() && c.count > 0 { return Err(Error::new("Opened body allocation failed")); }
+            c.coming = None;
+        }
+        // What can't be opened stays whole.
+        if c.key == 0 || c.whole { return Ok(false); }
+        if let Some(b) = &c.faces { self.faces.push((b.clone(), c.count)); }
+        self.count += 1;
+        Ok(true)
+    }
+    fn submit(&mut self, device: &DeviceRef, person: &Human, slot: usize, world: &World, from: V3, view: Option<&Frustum>) -> Res {
         if !person.active { return Ok(()); }
+        let player = slot == 0;
+        if let Some(plane) = world.opens(person, player) && self.cut(device, person, slot, plane)? { return Ok(()); }
         if !(player && person.inspect && person.inside) {
             // Someone out of view can still cast a shadow or a reflection.
             // The player looks out of their own head, so they do not see it.
-            return self.wear(device, person, !player || person.inspect, from);
+            return self.wear(device, person, slot, !player || person.inspect, from);
         }
         // The whole skin still casts the shadow and shows in water.
-        self.wear(device, person, true, from)?;
+        self.wear(device, person, slot, true, from)?;
         self.worn.last_mut().unwrap().hidden = true;
         let layer = if person.vascular { Layer::BloodView } else if person.peel == 0 { Layer::Muscles } else { Layer::Deep };
-        let motion = person.build.skin().carried(person);
+        let (motion, flesh) = (person.build.skin().carried(person, &person.pose), person.carried());
         let seen: Vec<usize> = (0..anatomy::PARTS).filter(|&i| {
-            let f = &person.pose[i];
+            let f = flesh.frame(i, V3::ZERO);
             let half = person.plan().bounds[i] + 0.055;
             let radius = vabs(f.x) * half.x + vabs(f.y) * half.y + vabs(f.z) * half.z;
             view.is_none_or(|v| v.sees(&Bounds { lo: f.origin - radius, hi: f.origin + radius }))
@@ -185,14 +291,18 @@ let mut mark = 0xcbf2_9ce4_8422_2325u64;
         self.bytes = 0;
         for b in self.batches.values_mut() { b.instances.clear(); }
         self.worn.clear();
-        self.submit(device, &world.body, true, from, view)?;
-        for p in &world.party.players {
-            if p.present(){ self.submit(device, &p.body, false, from, view)?; }
+        self.faces.clear();
+        self.submit(device, &world.body, 0, world, from, view)?;
+        for (i, p) in world.party.players.iter().enumerate() {
+            if p.present(){ self.submit(device, &p.body, 1 + i, world, from, view)?; }
         }
-        for person in &world.figures { self.submit(device, person, false, from, view)?; }
+        for (i, person) in world.figures.iter().enumerate() { self.submit(device, person, 1000 + i, world, from, view)?; }
         let frame = self.frame;
         self.batches.retain(|_, b| frame.wrapping_sub(b.last) <= 30);
         self.coats.retain(|_, c| frame.wrapping_sub(c.last) <= 30);
+        self.torn.retain(|_, t| frame.wrapping_sub(t.last) <= 30);
+        self.cuts.retain(|_, c| frame.wrapping_sub(c.last) <= 30);
+        self.shown.retain(|_, m| self.torn.contains_key(m));
         if !self.worn.is_empty() {
             let size = self.worn.len() * size_of::<Wearer>();
             if upload.wearers.as_ref().is_none_or(|b| b.size() < size) { upload.wearers = Some(FrameUpload::buffer(device, size)?); }
@@ -219,13 +329,19 @@ let mut mark = 0xcbf2_9ce4_8422_2325u64;
         Ok(())
     }
     pub fn draw(&self, e: &EncoderRef, ms: bool, shadow: bool, mirror: bool) {
+        let (skin, solid) = if ms { (&self.ms_skin, &self.ms_solid) } else { (&self.skin, &self.solid) };
+        let pick = |lit: &'_ Option<Lit>| lit.as_ref().map(|s| s.pick(self.warm).clone());
+        let (skin, solid) = if shadow { (self.skin_depth.clone(), self.solid_depth.clone()) } else { (pick(skin), pick(solid)) };
+        self.draw_as(e, skin.as_ref(), solid.as_ref(), ms, shadow, mirror);
+    }
+    pub fn cast_close(&self, e: &EncoderRef) { self.draw_as(e, self.skin_close.as_ref(), self.solid_close.as_ref(), false, true, false); }
+    fn draw_as(&self, e: &EncoderRef, skin: Option<&Pipeline>, solid: Option<&Pipeline>, ms: bool, shadow: bool, mirror: bool) {
         if self.count == 0 { return; }
         if !self.worn.is_empty() {
-            let state = if shadow { &self.skin_depth } else if ms { &self.ms_skin } else { &self.skin };
-            e.setRenderPipelineState(state.as_ref().expect("skin pipeline"));
+            e.setRenderPipelineState(skin.expect("skin pipeline"));
             for (i, w) in self.worn.iter().enumerate() {
                 if w.hidden && !shadow && !mirror { continue; }
-                let m = &self.models[w.model];
+                let m = &w.model;
                 e.vertex_buffer(Some(&m.points), 0, 0);
                 e.vertex_buffer(self.wearers.as_ref(), i * size_of::<Wearer>(), 3);
                 e.vertex_buffer(Some(&w.coat), 0, 4);
@@ -233,9 +349,16 @@ let mut mark = 0xcbf2_9ce4_8422_2325u64;
                 e.indexed_triangles(&m.index, 0, m.region[if w.crown || shadow || mirror { REGIONS } else { CROWN }]);
             }
         }
+        if !self.faces.is_empty() {
+            e.setRenderPipelineState(solid.expect("solid pipeline"));
+            for (b, n) in &self.faces {
+                e.vertex_buffer(Some(b), 0, 0);
+                e.triangles(0, *n);
+            }
+        }
         if shadow || mirror || self.batches.values().all(|b| b.instances.is_empty()) { return; }
         let state = if ms { &self.ms_surface } else { &self.surface };
-        e.setRenderPipelineState(state.as_ref().expect("player pipeline"));
+        e.setRenderPipelineState(state.as_ref().expect("player pipeline").pick(self.warm));
         for b in self.batches.values() {
             if b.instances.is_empty() { continue; }
             e.vertex_buffer(self.poses.as_ref(), b.offset, 3);

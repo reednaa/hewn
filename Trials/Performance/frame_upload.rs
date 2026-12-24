@@ -2,6 +2,7 @@ use hewn::error::Res;
 use hewn::frame_upload::*;
 use hewn::geometry::Geometry;
 use hewn::metal::*;
+use hewn::metal::finish;
 use hewn::page_manager::PageManager;
 use hewn::visibility::*;
 use objc2::rc::autoreleasepool;

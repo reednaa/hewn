@@ -85,7 +85,7 @@ impl StoneEdge {
             let p = v.pos();
             if dot(p, axis) < top { continue; }
             patch.add(p);
-            let stone = matches!(v.attrs & 255, STONE | STEEL);
+            let stone = matches!(v.attrs & 255, STONE | STEEL | FINISH);
             self.hard |= stone;
             if self.samples.len() < 768 {
                 self.samples.push(p);
@@ -403,6 +403,7 @@ pub fn sweep_edge<W: StrokeWorld + ?Sized>(w: &W, blade: &StoneEdge, prev: &Stri
             || (strike.surface != Impact::Rock && index.trace(rocks, prev.hand, end, &mut block))
             || (strike.surface != Impact::Fragment && w.trace_fragments(prev.hand, end, &mut block))
             || (strike.surface != Impact::Basket && w.trace_storage(prev.hand, end, &mut block))
+            || (strike.surface != Impact::Machine && w.trace_machines(prev.hand, end, &mut block))
     };
     let speed = min(length(strike.motion), if driven { 14. } else { 150. });
     if strike.face < 0 || (driven && blocked()) || speed < if driven { 0.21 } else { 0.0001 } { return WoodImpact::default(); }

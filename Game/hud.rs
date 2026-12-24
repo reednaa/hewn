@@ -335,7 +335,7 @@ impl HUD {
         if d.fired && w.ordnance.last_burst > 0. {
             let tally = w.ordnance.tally(w.party.active);
             self.bevel_at(rect(0., 304., 301., 62. + 26. * tally.len().max(1) as f32), 7., NIGHT, 0.94);
-            self.row(19., 281., 333., "Air left", CREAM, &format!("{:.0} %", w.room.map_or(1., |r| r.air) * 100.), 0x8ad7e9);
+            self.row(19., 281., 333., "Air left", CREAM, &format!("{:.0} %", w.room.map_or(1., |r| r.air()) * 100.), 0x8ad7e9);
             if tally.is_empty() { self.label(19., 360., "Unhurt", 16., MINT); }
             for (i, (cause, n, joules)) in tally.iter().enumerate() {
                 let name = crate::breach::cause(*cause);
@@ -526,6 +526,47 @@ impl HUD {
         }
     }
     /// Lay out the whole interface for one frame.
+    /// The words of a film: which stroke it is, how slow, and what was measured.
+    fn caption(&mut self, eye: Eye, c: &crate::engine_exhibit::Caption) {
+        let (a, b) = (self.viewport.top_left(), self.viewport.bottom_right());
+        let (left, right, low) = (a.x + 44., b.x - 44., b.y - 40.);
+        if c.strokes > 0. {
+            const WIDE: f32 = 156.;
+            let r = rect(left - 16., low - 50., WIDE * 4. + 24., 66.);
+            self.fill(r, NIGHT, 0.60 * c.strokes);
+            // They follow each other in the order of the cycle.
+            for (k, name) in ["Intake", "Compression", "Power", "Exhaust"].into_iter().enumerate() {
+                let now = [2, 3, 0, 1][k] == c.stroke;
+                let x = left + k as f32 * WIDE;
+                self.label_full(x, low - 16., name, 21., if now { CREAM } else { MUTED }, Body, 0., c.strokes * if now { 1. } else { 0.62 }, 0., 0.);
+                self.line(x, low - 2., WIDE - 20., 3., CREAM, 0.20 * c.strokes);
+                if now { self.line(x, low - 2., (WIDE - 20.) * saturate(c.through), 3., GOLD, c.strokes); }
+            }
+        }
+        if c.slower > 1.5 {
+            let show = smooth(1.5, 3., c.slower);
+            let r = rect(right - 158., a.y + 34., 174., 44.);
+            self.fill(r, NIGHT, 0.60 * show);
+            self.label_full(right, a.y + 63., &format!("{:.0}× slower", c.slower), 21., CREAM, Body, 1., show, 0., 0.);
+        }
+        if c.panel > 0. && !c.lines.is_empty() {
+            let high = 30. * c.lines.len() as f32;
+            let r = rect(right - 292., low - high - 6., 308., high + 22.);
+            self.fill(r, NIGHT, 0.60 * c.panel);
+            for (k, (name, value)) in c.lines.iter().enumerate() {
+                let y = low - high + 22. + 30. * k as f32;
+                self.label_full(right - 276., y, name, 19., MUTED, Body, 0., c.panel, 0., 0.);
+                self.label_full(right, y, value, 19., CREAM, Body, 1., c.panel, 0., 0.);
+            }
+        }
+        for (p, name, show) in &c.marks {
+            let d = *p - eye.p;
+            let ahead = dot(d, eye.forward());
+            if ahead <= 0. || *show <= 0. { continue; }
+            let q = v2(dot(d, eye.right()), -dot(d, eye.top())) * (self.focal(eye) / ahead) + Viewport::CENTER;
+            self.label_full(q.x, q.y, name, 19., CREAM, Body, 0.5, *show, 0., 0.);
+        }
+    }
     pub fn paint(&mut self, w: &World, eye: Eye, ui: &Interface) -> Res {
         let scale = self.viewport.scale;
         self.lettering.begin(scale);
@@ -533,6 +574,7 @@ impl HUD {
         self.panel_message.clear();
         self.full_label.clear();
         self.hover = if ui.drag.moving || ui.locked { v2(-1., -1.) } else { ui.pointer };
+        if let Some(c) = &w.caption { self.caption(eye, c); return self.failure.take().map_or(Ok(()), Err); }
         let panel = ui.notes || ui.open;
         let (top, notice) = (self.viewport.top_left().y, w.actions.notice);
         if panel && notice > 0. && top > 8. { self.panel_message.clone_from(&w.actions.message); }
