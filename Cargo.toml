@@ -515,3 +515,8 @@ harness = false
 name = "machines"
 path = "Tests/machines.rs"
 harness = false
+
+[[test]]
+name = "heat"
+path = "Tests/heat.rs"
+harness = false

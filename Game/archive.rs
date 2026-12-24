@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
-pub const VERSION: i32 = 27;
+pub const VERSION: i32 = 28;
 /// Farther from the middle than the corner of any land.
 const REACH: f32 = 1000.;
 /// More soil, grass or wood than any world can hand to nature.
@@ -184,7 +184,7 @@ impl<'a> Archive<'a> {
         let mut ids=FastSet::default();
         for i in 0..n {
             let p=&mut w.party.players[i];
-            fields!(self;p.id,p.agent,p.eye,p.book_clock);
+            fields!(self;p.id,p.agent,p.eye);
             check(p.id!=0 && ids.insert(p.id) && lens(&p.eye) && length(p.eye.p)<REACH && p.eye.pitch.abs()<=1.58)?;
             let mut name=p.name.as_bytes().to_vec();
             self.values(&mut name,32)?;
@@ -1113,15 +1113,15 @@ impl<'a> Archive<'a> {
         let (h, c) = (&mut shop.hearth, &mut shop.cart);
         self.site(&mut h.site, Bloomery::BILL.len(), Bloomery::accepts)?;
         self.site(&mut c.site, Cart::BILL.len(), Cart::accepts)?;
-        fields!(self; shop.cooling, h.fuel, h.exhaust, h.heat, h.air, h.soak, h.elapsed, h.lit, c.hitched, c.spin[0], c.spin[1]);
-        check(shop.cooling >= 0. && shop.cooling < 1. && (0..100000000).contains(&h.fuel) && (0..1000000000000).contains(&h.exhaust))?;
-        check((20. ..=1310.).contains(&h.heat) && within(&[h.air], 1.) && within(&[h.soak], 3.) && h.elapsed >= 0. && h.elapsed < 0.05)?;
+        let b = &mut h.bed;
+        fields!(self; b.kelvin, b.wall, b.coal, b.waiting[0], b.waiting[1], b.waiting[2], b.ore, b.rock, b.freed, b.spare, b.lit);
+        fields!(self; shop.cooling, h.gone, h.made, h.elapsed, c.hitched, c.spin[0], c.spin[1]);
+        check(shop.cooling >= 0. && shop.cooling < 1.)?;
         self.stock(&mut h.charge, 128)?;
         self.stock(&mut c.cargo, 64)?;
-        check(h.complete() || (!h.lit && h.fuel == 0 && h.charge.is_empty()))?;
+        check(h.sound())?;
         check(c.complete() || (!c.hitched && c.cargo.is_empty()))?;
         check(stock_milligrams(&c.cargo) <= 1000 * c.limit() as i64)?;
-        check(if h.reheating() { h.charge.len() == 1 } else { h.charge.iter().all(|obj| obj.matter.ore > 0) })?;
         self.unique()
     }
     fn homesite(&mut self, home: &mut Home) -> Res {

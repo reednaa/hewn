@@ -147,7 +147,7 @@ fn woven_door(w: &mut World) {
     assert_eq!(door.form, Form::Door);
     assert_eq!(door.milligrams(), stock_milligrams(&sticks) + stock_milligrams(&flax));
 }
-/// Late ore has to soak as well, and a bound head cools with the rest.
+/// Late ore needs its own time.
 fn hearth() {
     let ore = |i| {
         let mut a = (*forage::grow(Item::Stone, specimen_id(0x99, i), 0, true, false)).clone();
@@ -156,13 +156,15 @@ fn hearth() {
     };
     let mut bag = Inventory::default();
     let mut b = Bloomery::default();
-    b.soak = 3.;
+    // A hot furnace in which the first piece is done.
+    b.bed.kelvin = 1500.;
+    b.bed.freed = 0.2;
+    assert!(b.ready());
     for i in 0..2 {
         let a = ore(i);
         assert!(bag.put(a.clone()) && b.feed(&mut bag, Some(a)));
-        if i == 0 { b.soak = 3.; assert!(b.ready()); }
     }
-    assert!(!b.ready() && b.soak > 0.);
+    assert!(!b.ready() && b.share() > 0.);
 }
 /// Mill a log, then a sawn offcut of it, and save the world.
 fn offcuts(w: &mut World) {

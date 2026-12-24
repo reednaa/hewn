@@ -1,5 +1,6 @@
 //! Gas, fire and turning things against textbook values.
 use engine::burning::*;
+use engine::embers::{self, Bed, Breath, Place};
 use engine::gas::*;
 use engine::math::v3;
 use engine::medium::Medium;
@@ -216,4 +217,103 @@ fn turning() {
     assert!(rope.parted && rope.pull(7.5, 0., 250.) == 0.);
 }
 
-fn main() { gases(); flames(); turning(); println!("ok"); }
+/// Straw clay around a shaft as wide as a hand is long.
+const CLAY: embers::Shaft = embers::Shaft { foot: 0.093, mouth: 0.063, height: 0.22, wall: 0.04, density: 1200., capacity: 1000., conduction: 0.3, pipe: 0.0125, lump: 0.025, grain: 0.0015 };
+fn yard() -> Place { Place { air: State::of(Medium::EARTH, 293.15), wind: 0.5, pull: 9.81, sees: 293.15 } }
+/// Seconds of blowing until this share of the ore is iron, and everything that
+/// went in and out.
+fn smelt(bed: &mut Bed, shaft: &embers::Shaft, blast: f64, share: f64, dt: f64) -> (f64, Breath) {
+    let (mut t, mut all) = (0., Breath::default());
+    while t < 4. * 3600. && (share == 0. || bed.share() < share) && bed.lit { all += bed.breathe(shaft, &yard(), blast, dt); t += dt; }
+    (t, all)
+}
+fn coals() {
+    println!("Glowing coal");
+    // 283.0 kJ for a mole of monoxide at one pressure.
+    near("a flame of monoxide", embers::flame(1.), 283.0e3 / 0.02801, 0.003);
+    near("iron in hematite", embers::METAL, 0.6994, 1e-3);
+    // A model of 22 layers, with gas that streams up through sinking coal.
+    let thin = embers::Shaft { wall: 0.0175, density: 1800., conduction: 0.9, ..CLAY };
+    for (litres, layers) in [(30., 615.), (120., 942.), (210., 1080.), (450., 1279.)] {
+        let mut b = Bed { waiting: [50., 0., 0.], lit: true, ..Bed::cold(293.15) };
+        for _ in 0..3600 { b.breathe(&thin, &yard(), litres / 6e4, 1.); }
+        near(&format!("bed blown with {litres} l a minute, in C"), b.kelvin - 273.15, layers, 0.03);
+    }
+    let blast = 0.0069;
+    let fire = |ore: f64| Bed { waiting: [4., 0.6 * ore, 0.4 * ore], lit: true, ..Bed::cold(293.15) };
+    // From cold to a finished smelt nothing gets lost.
+    let mut bed = fire(1.);
+    let (t, all) = smelt(&mut bed, &CLAY, blast, 0.9, 0.25);
+    let solid = bed.waiting.iter().sum::<f64>() + bed.coal + bed.ore + bed.rock + bed.iron();
+    println!("  1 kg of ore and rock: {:.1} min, {:.0} g of coal, {:.0} g of iron, bed at {:.0} C", t / 60., 1e3 * all.coal, 1e3 * bed.iron(), bed.kelvin - 273.15);
+    near("mass", solid + total(&all.gas), 5. + all.air, 1e-9);
+    near("oxygen of the ore", all.oxygen, (1. - embers::METAL) * bed.freed, 1e-9);
+    near("energy", bed.energy(&CLAY) + all.carried + all.skin + all.mouth, Bed::cold(293.15).energy(&CLAY) + all.brought, 1e-6);
+    assert!((400. ..800.).contains(&t) && (0.6..1.3).contains(&all.coal), "{t:.0} s and {:.2} kg", all.coal);
+    // Hot cinder brings its heat along, and what shines goes to the walls around.
+    {
+        let mut hot = Bed { spare: 4e5, ..fire(1.) };
+        let place = Place { sees: 260., ..yard() };
+        let (start, mut all, mut t) = (hot.energy(&CLAY) + hot.spare, Breath::default(), 0.);
+        while hot.share() < 0.9 { all += hot.breathe(&CLAY, &place, blast, 0.25); t += 0.25; }
+        println!("  with 400 kJ in the charge {:.1} min and {:.0} g. {:.0} kJ leave it from the skin and the heap, {:.0} of them shine, {:.0} still wait", t / 60., 1e3 * all.coal, 1e-3 * all.skin, 1e-3 * all.shine, 1e-3 * hot.spare);
+        let fresh = 4. - hot.waiting[0];
+        near("energy with a hot charge", hot.energy(&CLAY) + hot.spare + all.carried + all.skin + all.mouth, start + all.brought - (4e5 - hot.spare) , 1e-6);
+        assert!(fresh > 0. && hot.spare < 0.2 * 4e5);
+        // Without the heap, about half of what the clay gives off is light.
+        let skin = Bed { spare: 0., ..hot }.breathe(&CLAY, &place, blast, 0.25);
+        println!("  {:.0} % of what leaves the clay shines", 100. * skin.shine / skin.skin);
+        assert!((0.25..0.75).contains(&(skin.shine / skin.skin)));
+    }
+    // Cold coal in a hot room takes its warmth from there, and only once.
+    let warm = 393.15;
+    let place = Place { air: State::of(Medium::EARTH, warm), sees: warm, ..yard() };
+    let mut b = Bed::cold(warm);
+    b.lay([3., 0.5, 0.5], 293.15);
+    let mut took = 0.;
+    for _ in 0..40000 { let o = b.breathe(&CLAY, &place, 0., 10.); took -= o.skin + o.mouth; }
+    near("joules that cold coal and ore take from a hot room", took, (3. * 1600. + 900.) * 100., 2e-3);
+    near("the heap ends as warm as the room", b.heaped(), warm, 1e-3);
+    // Gas analyses of real furnaces, and their air for a gram of coal.
+    let moles: f64 = (0..KINDS).map(|k| all.gas[k] / molar(k)).sum();
+    let (monoxide, litres) = (all.gas[MONOXIDE] / molar(MONOXIDE) / moles, all.air / 1.204 / all.coal);
+    println!("  the gas holds {:.0} % of monoxide, and {litres:.1} l of air went for a gram of coal", 100. * monoxide);
+    assert!((0.18..0.32).contains(&monoxide) && (3.4..5.).contains(&litres));
+    // The length of a step doesn't matter.
+    for dt in [0.05, 1., 5.] { near(&format!("minutes in steps of {dt} s"), smelt(&mut fire(1.), &CLAY, blast, 0.9, dt).0 / 60., t / 60., 0.02); }
+    let second = smelt(&mut Bed { waiting: [4., 0.6, 0.4], ore: 0., rock: 0., freed: 0., ..bed }, &CLAY, blast, 0.9, 0.25);
+    let double = smelt(&mut fire(2.), &CLAY, blast, 0.9, 0.25);
+    println!("  once warm {:.1} min and {:.0} g, 2 kg {:.1} min and {:.0} g", second.0 / 60., 1e3 * second.1.coal, double.0 / 60., 1e3 * double.1.coal);
+    assert!(second.0 < 0.9 * t && double.0 > 1.2 * t && double.0 < 2. * t);
+    // Fist-sized ore is hardly touched in that time.
+    let mut coarse = fire(1.);
+    for _ in 0..(4. * t) as usize { coarse.breathe(&embers::Shaft { grain: 0.03, ..CLAY }, &yard(), blast, 0.25); }
+    println!("  lumps of 3 cm are {:.0} % iron by then", 100. * coarse.share());
+    assert!(coarse.share() < 0.15);
+    // A kindled fire lives on its own draught. Here that is far from smelting.
+    let mut idle = Bed { coal: 0.9, waiting: [3.1, 0.6, 0.4], kelvin: 700., ..fire(1.) };
+    for _ in 0..3600 { idle.breathe(&CLAY, &yard(), 0., 1.); }
+    println!("  after an hour without bellows the bed has {:.0} C and {:.0} g of coal are gone", idle.kelvin - 273.15, 1e3 * (4. - idle.fuel()));
+    assert!(idle.lit && idle.freed < 0.01 && (600. ..1000.).contains(&idle.kelvin) && idle.fuel() > 3.6);
+    // It goes out without air, in used air, and where nothing makes hot gas rise.
+    for (what, place, blast) in [("no air", Place { air: State::of(Medium::VACUUM, 293.15), ..yard() }, blast), ("no weight", Place { pull: 0., ..yard() }, 0.),
+        ("used air", Place { air: State { mix: pure(CARBONIC), ..yard().air }, ..yard() }, blast)] {
+        let mut b = Bed { lit: true, coal: 0.9, kelvin: 1200., wall: 800., ..Bed::default() };
+        b.breathe(&CLAY, &place, blast, 1.);
+        assert!(!b.lit && b.coal == 0.9, "It burns with {what}");
+    }
+    let mut out = Bed { waiting: [0.02, 0., 0.], lit: true, ..Bed::cold(293.15) };
+    let gone = smelt(&mut out, &CLAY, blast, 0., 0.25).1.coal;
+    assert!(!out.lit && out.fuel().abs() < 1e-12 && (gone - 0.02).abs() < 1e-12, "{gone}");
+    for _ in 0..40 { out.breathe(&CLAY, &yard(), blast, 3600.); }
+    near("a dead furnace ends as warm as the air", out.kelvin, 293.15, 1e-3);
+    // Iron in the embers takes from the bed what it gains.
+    let mut b = Bed { lit: true, coal: 0.9, kelvin: 1400., wall: 800., ..Bed::default() };
+    let (before, iron) = (b.capacity() * b.kelvin, 0.4 * 650.);
+    let mut k = 293.;
+    for _ in 0..480 { k = b.warm(k, iron, 0.008, 0.25); }
+    println!("  400 g of iron reach {:.0} C in two minutes", k - 273.15);
+    near("heat of both", b.capacity() * b.kelvin + iron * k, before + iron * 293., 1e-9);
+    assert!(k > 1000. && k < b.kelvin);
+}
+fn main() { gases(); flames(); turning(); coals(); println!("ok"); }

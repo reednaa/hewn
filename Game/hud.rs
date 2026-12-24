@@ -394,6 +394,12 @@ impl HUD {
             self.line(490., end.y + 653., 300. * job.progress(), 4., GOLD, 1.);
             return;
         }
+        if w.industry.hearth.tends(w.party.active) {
+            self.chip(640., end.y + 628., &w.industry.hearth.status(), CREAM, 1.);
+            self.line(490., end.y + 653., 300., 4., NIGHT, 0.85);
+            self.line(490., end.y + 653., 300. * w.industry.hearth.progress(), 4., GOLD, 1.);
+            return;
+        }
         if w.carving.active() {
             self.chip(640., end.y + 628., &format!("Carving   ·   {}     /     Space to pause", w.carving.form.label()), CREAM, 1.);
             self.line(490., end.y + 653., 300., 4., NIGHT, 0.85);

@@ -74,7 +74,6 @@ pub struct World {
     pub ordnance: crate::ordnance::Ordnance,
     pub room: Option<crate::ordnance::Room>,
     pub drill: Option<crate::breach::Drill>,
-    pub book_clock: f32,
     pub limbing: Option<crate::limbing::Limbing>,
     pub breaking: Option<crate::breaking::Breaking>,
     pub carving: crate::handcraft::Carving,
@@ -192,7 +191,7 @@ impl World {
             bed: Bed::default(), tool: Shovel::default(), meadow: Meadow::default(), litter: Litter::default(), forest: Forest::default(),
             wildlife: Wildlife::default(), rock_index: ContactIndex::new(), stone_contact: StoneContact::default(), stone_damage: StoneDamage::default(),
             survival: Survival::default(), housing: Housing::default(), home: Home::default(), industry: Industry::default(), storage: Storage::default(),
-            arm: Forearm::default(), sitter: None, bench: None, body: anatomy::Human::default(), figures: Vec::new(), chosen: Default::default(), actions: Actions::default(), ordnance: Default::default(), room: None, drill: None, notebook: work::Notebook::default(), book_clock: 0., limbing: None, breaking: None, carving: Default::default(),
+            arm: Forearm::default(), sitter: None, bench: None, body: anatomy::Human::default(), figures: Vec::new(), chosen: Default::default(), actions: Actions::default(), ordnance: Default::default(), room: None, drill: None, notebook: work::Notebook::default(), limbing: None, breaking: None, carving: Default::default(),
             structure_revision: 0, built: RefCell::default(), built_stamp: Cell::new(None), frame_hit: WoodImpact::default(), seen_from: Eye::default(), support_mask: Vec::new(),
             anchor_cells: Vec::new(), anchor_stone: Vec::new(), trunks: Vec::new(), plots: Default::default(), support_revision: -1, covered: Vec::new(), aim: AimCache::default(),
             rock_revision: 0, rock_changes: Vec::new(), rocks_kept: 0, deferred_heads:None, moving: Mesh::default(), clouds: Vec::new(), glows: Vec::new(), focus: None, parts: Vec::new(), look: None, film: None, opened: Default::default(), machines: Default::default(), paved: Vec::new(), caption: None, style: BedStyle::Voronoi, lights: [V3::ZERO; 6], sun: unit(v3(-0.65, 0.89, -0.49)),
@@ -614,9 +613,9 @@ impl World {
         if self.body.active { self.body.suit(self.build_of(self.party.active)); }
         for i in 0..self.party.players.len() { let build = self.build_of(self.party.players[i].id); self.party.players[i].body.suit(build); }
         self.guest_steps(dt,publish);
+        Bloomery::exert(self);
         crate::plots::Plots::advance(self, eye, dt as f32);
         crate::aid::advance(self,eye,dt as f32);
-        crate::logbook::weather(self, eye, dt as f32);
         crate::handcraft::Carving::advance(self, eye, dt as f32);
         let spade = if self.tool.primitive { self.survival.inv.find(self.actions.held) } else { None };
         if spade.as_ref().is_some_and(|s| s.id != self.tool.implement) { self.tool.fit(spade.as_ref()); }

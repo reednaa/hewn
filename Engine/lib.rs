@@ -4,6 +4,7 @@ pub mod adaptive;
 pub mod ballistics;
 pub mod blast;
 pub mod burning;
+pub mod embers;
 pub mod cloud;
 pub mod cohesion;
 pub mod contact;

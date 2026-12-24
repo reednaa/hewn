@@ -67,6 +67,7 @@ fn describe(s: &Session, name: &str, frame: i32, wall: f64) -> Value {
         out["eye"] = json!({"p":xyz(s.player.p),"forward":xyz(s.player.forward())});
         out["action"] = json!({"message":a.message,"resource":Actions::resource(w,s.player),"inventory_open":s.ui.open});
         if let Some(job)=&w.limbing { out["action"]["limbing"]=job.inspect(); }
+        if w.industry.hearth.tends(w.party.active) { out["action"]["bellows"]=json!(w.industry.hearth.status()); }
         if let Some(job)=&w.breaking { out["action"]["breaking"]=job.inspect(); }
         if h.valid() || h.face >= 0 && h.surface == Impact::Rock {
             out["target"] = json!({"type":format!("{:?}",h.surface),"swing":h.valid(),"point":xyz(h.point),"normal":xyz(h.normal),

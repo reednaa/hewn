@@ -36,7 +36,7 @@ impl Exhibit {
     /// Seconds of the world, for a shot that has a pace of its own.
     pub fn clock(&self) -> Option<f64> { self.engine.as_ref().map(|e| e.world) }
     pub fn has(shot: &str) -> bool {
-        ImpactStudy::has(shot) || EngineExhibit::has(shot) || GasExhibit::has(shot) || matches!(shot, "drop" | "practice" | "grasscut" | "bough" | "pinewind" | "fern" | "leafwalk" | "meadowwalk"
+        ImpactStudy::has(shot) || EngineExhibit::has(shot) || GasExhibit::has(shot) || matches!(shot, "smelt" | "drop" | "practice" | "grasscut" | "bough" | "pinewind" | "fern" | "leafwalk" | "meadowwalk"
             | "stone" | "landing" | "canopy" | "notch" | "cutaway" | "specimen" | "select" | "inspectbow" | "frame" | "roof" | "timber"
             | "buck" | "haul" | "start" | "axe" | "pick" | "bow" | "spade" | "archery" | "fell" | "mine" | "build" | "home" | "inside"
             | "pack" | "materials" | "craft" | "fallen" | "entry" | "basket" | "store" | "notes" | "wound" | "limb" | "slice" | "injury")
@@ -69,6 +69,7 @@ impl Exhibit {
                 if shot == "materials" { self.operator_eye.look_at(w.survival.focus(0)); }
             }
             "wound" => self.wounded(w)?,
+            "smelt" => self.operator_eye = crate::industry::Bloomery::staged(w),
             "injury" => self.injury = crate::injury_exhibit::Injury::new(w)?,
             "slice" => {
                 let bench = crate::slice_exhibit::Bench::new(w)?;

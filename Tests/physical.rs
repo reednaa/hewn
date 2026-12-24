@@ -147,20 +147,34 @@ fn industry() {
     let (hearth, bag) = (&mut w.industry.hearth, &mut w.survival.inv);
     assert!(hearth.complete());
     assert!(hearth.feed(bag, Some(ore.clone())));
-    assert!(!hearth.pump());
     let stick = bag.find(Item::Stick).unwrap();
     assert!(hearth.char_wood(bag, Some(stick)));
-    let heat = |hearth: &mut Bloomery| {
-        for _ in 0..30 { if hearth.ready() { break; } assert!(hearth.pump()); }
-        assert!(hearth.ready());
+    let weight = |w: &World| {
+        let h = &w.industry.hearth;
+        1e-6 * (stock_milligrams(w.survival.inv.stock()) + stock_milligrams(&h.parts) + stock_milligrams(&h.charge)) as f64
+            + h.bed.fuel() + h.bed.waiting[1] + h.bed.waiting[2] + h.bed.ore + h.bed.rock + h.bed.iron() + h.gone
     };
-    heat(hearth);
+    assert!((weight(w) - 1e-6 * old_mass as f64).abs() < 1e-8);
+    // One stick doesn't smelt anything. The rest of the coal is a gift.
+    w.industry.hearth.bed.waiting[0] += 2.5;
+    let heat = |w: &mut World| {
+        for _ in 0..1800 {
+            if w.industry.hearth.ready() { break; }
+            // Look at the furnace alone, so that this doesn't take a quarter of an hour.
+            let place = engine::embers::Place { air: w.air(w.industry.hearth.p), wind: 0.5, pull: 9.81, sees: 293. };
+            w.industry.hearth.burn(&place, 1., 1.);
+        }
+        assert!(w.industry.hearth.ready(), "{}", w.industry.hearth.status());
+    };
+    heat(w);
     checkpoint(w, eye);
     let (hearth, bag) = (&mut w.industry.hearth, &mut w.survival.inv);
-    assert!(hearth.tap(bag));
-    assert!(old_mass == stock_milligrams(bag.stock()) + stock_milligrams(&hearth.parts) + hearth.fuel + hearth.exhaust);
+    hearth.tap(bag).unwrap();
+    assert!((weight(w) - 2.5 - 1e-6 * old_mass as f64).abs() < 1e-8);
+    let bag = &w.survival.inv;
     let mut iron = bag.find(Item::Stone).unwrap();
-    assert!(iron.matter.iron == ore.matter.ore * 63 / 100);
+    // Nine tenths of the ore, which is iron by seven tenths.
+    assert!((0.625..0.66).contains(&(iron.matter.iron as f64 / ore.matter.ore as f64)));
     let stone = bag.of(Item::Stone).into_iter().filter(|a| a.matter.slag == 0 && a.matter.iron == 0).max_by_key(|a| a.grams).unwrap();
     let volume = shaping::volume_estimate(&iron.shape);
     for op in [Op::Strike, Op::Split, Op::Scrape, Op::Grind] {
@@ -175,7 +189,7 @@ fn industry() {
     let plan = w.notebook.learn(iron.id);
     assert!(plan.len() == 4 && !plan[0].target.fits(&stone));
     checkpoint(w, eye);
-    Industry::advance(w, eye, 100.);
+    Industry::advance(w, eye, 900.);
     let cold = w.survival.inv.find_id(iron.id).unwrap();
     assert!(!shape(&cold, Some(&stone), &Step { op: Op::Strike, ..Default::default() }).ok());
     route.collect(Item::Stick, 4, Item::Count).unwrap();
@@ -190,13 +204,15 @@ fn industry() {
     let (shop, bag) = (&mut w.industry, &mut w.survival.inv);
     let cold = bag.find_id(iron.id).unwrap();
     assert!(shop.hearth.feed(bag, Some(cold)));
-    heat(&mut shop.hearth);
-    assert!(shop.hearth.tap(bag));
+    heat(w);
+    let (shop, bag) = (&mut w.industry, &mut w.survival.inv);
+    shop.hearth.tap(bag).unwrap();
     let bar = bag.find_id(iron.id).unwrap();
     let hot = bar.matter.temperature;
     assert!(hot >= 850. && shop.cart.complete() && shop.cart.load(bag, Some(bar)));
     Industry::advance(w, eye, 1.);
-    assert!(w.industry.cart.cargo.last().unwrap().matter.temperature == hot - 8.);
+    let cooled = hot - w.industry.cart.cargo.last().unwrap().matter.temperature;
+    assert!(cooled > 0.5 && cooled < 60., "{cooled}");
     w.industry.cart.hitched = true;
     for _ in 0..10 { Cart::shift(w, eye, 0.05); }
     assert!(w.industry.cart.spin.iter().all(|&s| s != 0.));

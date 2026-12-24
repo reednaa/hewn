@@ -50,10 +50,12 @@ pub const COPPER: Substance = s("copper", 8940., [5.0e7, 80000., 0.36, 120.0e9],
 pub const CERAMIC: Substance = s("ceramic", 2400., [6.0e8, 30., 0.45, 70.0e9], 6.0e7, [850., 1.5, 1900.], 0xe9e3d6, [0.25, 0.]);
 /// Liquid petrol. Its vapour is `gas::FUEL`.
 pub const PETROL: Substance = s("petrol", 740., [0., 0., 0., 1.3e9], 0., [2220., 0.13, 390.], 0xcf9a3f, [0.05, 0.]);
+/// Clay kneaded with chopped straw, which burns out and leaves it full of holes.
+pub const DAUB: Substance = s("daub", 1200., [6.0e6, 90., 0.6, 2.0e9], 4.0e5, [1000., 0.3, 1650.], 0x895438, [0.95, 0.]);
 pub const LEATHER: Substance = s("leather", 900., [2.0e6, 9000., 0.52, 1.0e8], 2.5e7, [1500., 0.15, 480.], 0x7a4e2c, [0.8, 0.]);
 pub const RUBBER: Substance = s("rubber", 1150., [1.0e6, 8000., 0.8, 5.0e6], 1.5e7, [1900., 0.16, 520.], 0x24211f, [0.85, 0.]);
 
-pub const ALL: [Substance; 16] = [IRON, ROCK, ORE, SLAG, CHARCOAL, WOOD, PLANT, CORD, CAST_IRON, STEEL_BAR, BRONZE, COPPER, CERAMIC, PETROL, LEATHER, RUBBER];
+pub const ALL: [Substance; 17] = [IRON, ROCK, ORE, SLAG, CHARCOAL, WOOD, PLANT, CORD, CAST_IRON, STEEL_BAR, BRONZE, COPPER, CERAMIC, PETROL, DAUB, LEATHER, RUBBER];
 pub fn named(name: &str) -> Option<&'static Substance> { ALL.iter().find(|s| s.name == name) }
 
 impl Substance {

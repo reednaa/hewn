@@ -45,7 +45,6 @@ const SIT: f32 = 0.72;
 
 /// Iron yields to a hammer above this temperature.
 pub const FORGE: f32 = 640.;
-const CHILL: f32 = 12.;
 pub fn iron(a: &Artifact) -> bool {
     a.item == Item::Stone && a.matter.iron != 0
 }
@@ -181,8 +180,6 @@ fn forge(a: &ArtifactRef, form: Form) -> Option<ArtifactRef> {
     out.mineral_state = None;
     out.fracture = Default::default();
     out.wear = 0.;
-    // Each round against a cold stone draws some heat.
-    out.matter.temperature = max(20., out.matter.temperature - CHILL);
     out.form = form;
     out.passes = (a.passes + 1) % PASSES;
     Some(Arc::new(out))
@@ -298,14 +295,19 @@ impl Carving {
             Self::stop(w);
             return w.actions.flash("The iron has cooled   ·   Reheat it to continue");
         }
-        let Some((kept, flake)) = cut(&a, c.form) else { return Self::stop(w) };
+        let Some((mut kept, flake)) = cut(&a, c.form) else { return Self::stop(w) };
+        let mut worn = (*hammer).clone();
+        if iron(&a) {
+            // The cold stone below and the one that strikes both draw heat.
+            let patch = PI as f64 * (0.13 * hammer.diameter as f64).powi(2);
+            crate::heat::hammered(Arc::make_mut(&mut kept), &mut worn, patch, false);
+        }
         let before = inv.clone();
         if inv.take_id(a.id).is_none() || !inv.put(kept.clone()) {
             *inv = before;
             return Self::stop(w);
         }
         if iron(&a) {
-            let mut worn = (*hammer).clone();
             worn.wear = min(PI, worn.wear + 0.006);
             inv.update_tool(&hammer, &Arc::new(worn));
         }

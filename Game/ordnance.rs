@@ -41,10 +41,15 @@ impl Room {
     }
     /// Pressure inside, against that of ordinary air.
     pub fn air(&self) -> f32 { self.inside.pressure / Medium::EARTH.pressure }
-    /// Let air out into space through an open area, and let the walls warm the rest.
+    /// Let air out into space through an open area.
     fn leak(&mut self, open: f64, dt: f64) {
         // A torn edge narrows the stream.
         gas::vent(&mut self.gas, &gas::State::of(Medium::VACUUM, 3.), 0.8 * open, dt);
+        self.settle();
+    }
+    /// The walls warm air that has grown cold, and cool air that something heats.
+    pub(crate) fn temper(&mut self, dt: f64) {
+        if (self.gas.state_near(Self::WALL).temperature - Self::WALL).abs() < 0.01 { return; }
         let (x, y, z) = (self.size.x as f64, self.size.y as f64, self.size.z as f64);
         let watts = gas::brush(&self.gas.state_near(Self::WALL), 0.5) * (8. * x * z + 4. * y * (x + z));
         self.gas.soak(Self::WALL, Self::WALL, watts, dt);
@@ -55,6 +60,12 @@ impl Room {
         for (a, b) in self.gas.kg.iter_mut().zip(kg) { *a = (*a + b).max(0.); }
         self.gas.joules += joules;
         self.settle();
+    }
+    /// Joules that its air takes, or gives, until it is this hot.
+    pub(crate) fn admits(&self, kelvin: f64) -> f64 {
+        let s = self.air_inside();
+        if s.temperature <= 0. || s.pressure <= 0. { return 0.; }
+        s.pressure * self.gas.volume / (s.temperature * (s.gamma - 1.)) * (kelvin - s.temperature)
     }
     /// The gas inside as an opening would see it.
     pub fn air_inside(&self) -> gas::State { self.gas.state_near(Self::WALL) }
@@ -241,6 +252,8 @@ impl World {
     pub fn air(&self, p: V3) -> gas::State {
         match self.room { Some(r) if r.holds(p) => r.air_inside(), _ => gas::State::of(self.medium(p), 293.) }
     }
+    /// How hot the things are on which something shines there, in kelvin.
+    pub fn sees(&self, p: V3) -> f64 { if self.room.is_some_and(|r| r.holds(p)) { Room::WALL } else { 293. } }
     /// Gravity, air and carrier at a point. Valleys keep ordinary air.
     pub fn medium(&self, p: V3) -> Medium {
         match self.room {

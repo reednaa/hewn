@@ -9,7 +9,7 @@ pub const R: f64 = 8.314462618;
 /// Room temperature, at which heating values are measured.
 pub const ROOM: f64 = 298.15;
 
-pub const KINDS: usize = 5;
+pub const KINDS: usize = 6;
 pub const OXYGEN: usize = 0;
 /// Nitrogen, with the argon of the air.
 pub const NITROGEN: usize = 1;
@@ -17,6 +17,8 @@ pub const NITROGEN: usize = 1;
 pub const FUEL: usize = 2;
 pub const CARBONIC: usize = 3;
 pub const STEAM: usize = 4;
+/// Carbon monoxide, which hot coal makes and which still burns.
+pub const MONOXIDE: usize = 5;
 /// Kilograms of each kind.
 pub type Mix = [f64; KINDS];
 
@@ -28,6 +30,7 @@ const KIND: [Kind; KINDS] = [
     Kind { molar: 0.114232, free: 3.0, modes: [(28.5, 700.), (34.5, 2500.), (0., 1.)], bound: 44.669e6 },
     Kind { molar: 0.044010, free: 2.5, modes: [(2., 960.), (1., 1992.), (1., 3380.)], bound: 0. },
     Kind { molar: 0.018015, free: 3.0, modes: [(1., 2295.), (2., 5330.), (0., 1.)], bound: 0. },
+    Kind { molar: 0.028011, free: 2.5, modes: [(1., 3122.), (0., 1.), (0., 1.)], bound: 9.97186e6 },
 ];
 /// Kilograms of oxygen for one of fuel, and what comes of them.
 /// C8H18 + 12.5 O2 = 8 CO2 + 9 H2O.
@@ -37,7 +40,7 @@ pub const STEAM_PER_FUEL: f64 = 1. + OXYGEN_PER_FUEL - CARBONIC_PER_FUEL;
 /// Heat to turn a kilogram of petrol into vapour.
 pub const VAPOUR: f64 = 3.5e5;
 /// Share of oxygen in the mass of dry air.
-pub const AIR: Mix = [0.2314, 0.7686, 0., 0., 0.];
+pub const AIR: Mix = [0.2314, 0.7686, 0., 0., 0., 0.];
 
 impl Kind {
     /// Energy of a kilogram and its slope with temperature.
@@ -56,6 +59,11 @@ impl Kind {
     }
 }
 #[inline] pub fn total(m: &Mix) -> f64 { m.iter().sum() }
+/// Kilograms in a mole.
+#[inline] pub fn molar(kind: usize) -> f64 { KIND[kind].molar }
+/// Energy that a mixture carries as it streams, with the work of pushing it
+/// along, and its slope with temperature.
+pub fn carried(m: &Mix, t: f64) -> (f64, f64) { let ((u, c), r) = (energy(m, t), amount(m)); (u + r * t, c + r) }
 /// Pressure times volume over temperature.
 #[inline] pub fn amount(m: &Mix) -> f64 { m.iter().zip(&KIND).map(|(m, k)| m * R / k.molar).sum() }
 /// Energy of a mixture at a temperature, and its slope.
@@ -64,8 +72,8 @@ pub fn energy(m: &Mix, t: f64) -> (f64, f64) {
 }
 /// Heat that the fuel of a mixture gives off when it burns and cools again.
 pub fn heating(kg: f64) -> f64 {
-    let after = [0., 0., 0., CARBONIC_PER_FUEL, STEAM_PER_FUEL];
-    kg * (energy(&[OXYGEN_PER_FUEL, 0., 1., 0., 0.], ROOM).0 - energy(&after, ROOM).0)
+    let after = [0., 0., 0., CARBONIC_PER_FUEL, STEAM_PER_FUEL, 0.];
+    kg * (energy(&[OXYGEN_PER_FUEL, 0., 1., 0., 0., 0.], ROOM).0 - energy(&after, ROOM).0)
 }
 /// Fuel against what the oxygen can burn. One is an exact match.
 pub fn richness(m: &Mix) -> f64 { if m[OXYGEN] <= 0. { f64::INFINITY } else { m[FUEL] * OXYGEN_PER_FUEL / m[OXYGEN] } }
@@ -264,8 +272,10 @@ pub fn wall_heat(s: &State, volume: f64, stir: f64) -> f64 {
 /// Watts that air takes from a surface it brushes past at `wind` metres a
 /// second, for each square metre and kelvin of difference.
 pub fn brush(air: &State, wind: f64) -> f64 { (6. + 4. * wind) * (air.density / 1.2).min(1.).powf(0.6) }
+/// Watts by which a surface outshines what it sees, for each square metre.
+pub fn rays(wall: f64, sees: f64) -> f64 { 0.85 * 5.670e-8 * (wall.powi(4) - sees.powi(4)) }
 /// Watts from a hot surface to open air for each square metre, by a draught
 /// of `wind` metres a second and by radiation.
 pub fn cooling(wall: f64, outside: &State, wind: f64) -> f64 {
-    (wall - outside.temperature) * brush(outside, wind) + 0.85 * 5.670e-8 * (wall.powi(4) - outside.temperature.powi(4))
+    (wall - outside.temperature) * brush(outside, wind) + rays(wall, outside.temperature)
 }

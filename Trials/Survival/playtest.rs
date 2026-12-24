@@ -239,15 +239,17 @@ fn iron() {
         let mut b = Bloomery::default();
         for i in 0..5 { let a = if i < 3 { forage::grow(Item::Stone, specimen_id(id, 50 + i), 0, false, false) } else { forage::grow(Item::Stick, specimen_id(id, 60 + i), 0, false, false) }; b.parts.push(a); }
         let mut sticks = 0;
-        let mut pumps = 0;
+        let mut minutes = 0.;
+        let place = engine::embers::Place { air: engine::gas::State::of(engine::medium::Medium::EARTH, 293.), wind: 0.5, pull: 9.81, sees: 293. };
         for i in 0..n { let a = ore(i); assert!(bag.put(a.clone())); assert!(b.feed(&mut bag, Some(a))); }
-        while !b.ready() && pumps < 600 {
-            if b.fuel < 200 { let s = forage::grow(Item::Stick, specimen_id(id, 1000 + sticks), 1, false, false); assert!(bag.put(s.clone())); b.char_wood(&mut bag, Some(s)); sticks += 1; }
-            b.pump(); pumps += 1;
+        // A full shaft smelts much faster than one that is fed stick by stick.
+        while !b.ready() && minutes < 60. {
+            while b.fuel() < 1_000_000 { let s = forage::grow(Item::Stick, specimen_id(id, 1000 + sticks), 1, false, false); assert!(bag.put(s.clone())); b.char_wood(&mut bag, Some(s)); sticks += 1; }
+            b.burn(&place, 1., 1.); minutes += 1. / 60.;
         }
-        let ok = b.tap(&mut bag);
+        let ok = b.tap(&mut bag).is_ok();
         let lump = bag.stock().iter().find(|a| a.matter.iron > 0).cloned();
-        println!("  {n} nodules: {sticks} sticks, {pumps} pumps, tapped {ok}, {} g of iron", lump.as_ref().map_or(0, |a| a.grams));
+        println!("  {n} nodules: {sticks} sticks, {minutes:.1} min at the bellows, tapped {ok}, {} g of iron", lump.as_ref().map_or(0, |a| a.grams));
         if let Some(a) = &lump && n == 2 { forge(a); }
         if let Some(a) = lump { for form in Form::HEADS { print!("    {}: {}", form.label(), if handcraft::preview(&a, form).is_some() { "yes" } else { "no" }); } println!(); }
     }

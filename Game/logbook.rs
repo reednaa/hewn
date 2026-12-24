@@ -95,31 +95,27 @@ pub fn bind_book(w: &mut World) {
     }
 }
 
+/// What heat, water and blood do to books in `dt` seconds. It runs once a second,
+/// right after the heat was measured.
 pub fn weather(w: &mut World, e: Eye, dt: f32) {
     if dt <= 0. {
         return;
     }
-    // Check once per simulation second. Avoid rebuilding book meshes each frame.
-    w.book_clock += dt;
-    if w.book_clock < 1. {
-        return;
-    }
-    w.book_clock -= 1.;
-    let hearth = &w.industry.hearth;
     let damage = |a: &ArtifactRef, p: V3, carried: bool| {
         let depth = w.water_depth(p.xz());
         let wet = depth > 0.01 && depth + w.ground(p.x, p.z) > p.y;
-        let hot = hearth.lit && distance(p, hearth.p + Y * 0.4) < 0.87;
+        let scorch = crate::heat::scorches(w.industry.warmth.felt(p));
+        let hot = scorch > 0.;
         let blood = carried && w.body.active && !w.body.fluid.drops.is_empty();
         let rate = if hot {
-            0.042
+            scorch
         } else if wet {
             0.009
         } else if blood {
             0.002
         } else {
             0.000015
-        };
+        } * dt;
         if a.wear >= 1. {
             return None;
         }
@@ -157,6 +153,21 @@ pub fn weather(w: &mut World, e: Eye, dt: f32) {
             }
         }
     }
+    let mut stored = vec![];
+    for (i, basket) in w.storage.baskets.iter().enumerate().filter(|_| w.party.active == 0) {
+        for (k, a) in basket.contents.iter().enumerate().filter(|(_, a)| a.form == Form::Book) {
+            if let Some(next) = damage(a, basket.p + Y * 0.15, false) { stored.push((i, k, next)); }
+        }
+    }
+    let mut hauled = vec![];
+    if w.party.active == 0 {
+        let at = w.industry.cart.p + Y * 0.15;
+        for (k, a) in w.industry.cart.cargo.iter().enumerate().filter(|(_, a)| a.form == Form::Book) {
+            if let Some(next) = damage(a, at, false) { hauled.push((k, next)); }
+        }
+    }
+    for (k, new) in hauled { w.industry.cart.cargo[k] = new; }
+    for (i, k, new) in stored { w.storage.baskets[i].contents[k] = new; }
     for (old, new) in carried {
         w.survival.inv.update_tool(&old, &new);
     }

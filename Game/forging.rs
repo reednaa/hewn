@@ -86,8 +86,8 @@ pub mod work {
             let size = shaping::bounds(&out.shape).size();
             out.diameter = max(size.x, size.z);
             out.length = size.y;
-            out.matter.temperature -= 8. + step.effort * 0.35;
             let mut worn = (**tool).clone();
+            crate::heat::hammered(&mut out, &mut worn, PI as f64 * sq(self.radius) as f64, true);
             worn.wear = min(PI, worn.wear + strain * 0.018);
             Result { pieces: vec![Arc::new(out)], tool: Some(Arc::new(worn)), spent: step.effort, why: String::new() }
         }

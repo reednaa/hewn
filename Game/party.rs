@@ -33,7 +33,6 @@ pub struct Player {
     pub breaking: Option<crate::breaking::Breaking>,
     pub building: Box<Housing>,
     pub finding: bool,
-    pub book_clock: f32,
     pub treatment: Option<crate::aid::Treatment>,
     pub keys: Option<Box<[bool; 256]>>,
     pub unlocked: bool,
@@ -158,7 +157,7 @@ impl World {
         swap(&mut self.home.finding, &mut p.finding);
         self.housing.swap_view(&mut p.building);
         macro_rules! personal { ($($field:ident)*)=>{$(swap(&mut self.$field,&mut p.$field);)*}; }
-        personal!(body tool actions notebook carving limbing breaking aim book_clock);
+        personal!(body tool actions notebook carving limbing breaking aim);
         swap(&mut self.actions.airborne, &mut p.actions.airborne);
         let (a, b) = (&mut self.actions.bow, &mut p.actions.bow);
         swap(&mut a.shafts, &mut b.shafts);
@@ -187,6 +186,7 @@ impl World {
                 w.industry.cart.hitched = false;
                 w.party.hitch = HOST;
             }
+            if w.industry.hearth.tends(w.party.active) { w.industry.hearth.crew = None; }
             if w.survival.inv.hauled().is_some()
                 && !Actions::set_down(w, *e)
                 && let Some(obj) = w.survival.inv.external.take()
@@ -300,12 +300,12 @@ impl World {
                 if dt > 0. && !open && !w.carving.active() && !w.body.physics.falling {
                     control.walk(w, e, &mut walk, dt as f32);
                 }
+                Bloomery::exert(w);
                 w.party.players[i].walker = walk;
                 w.party.players[i].control = control;
                 if w.party.players[i].grace > 0 {
                     w.actions.release();
                 }
-                crate::logbook::weather(w, *e, dt as f32);
                 crate::handcraft::Carving::advance(w, *e, dt as f32);
                 crate::aid::advance(w, *e, dt as f32);
                 if w.tool.primitive

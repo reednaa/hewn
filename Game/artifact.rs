@@ -57,7 +57,7 @@ impl Composition {
     pub fn valid(&self, mass: i64) -> bool {
         for n in self.fields() { if n < 0 || n > mass { return false; } }
         self.ore.saturating_add(self.iron).saturating_add(self.carbon).saturating_add(self.slag) <= mass
-            && self.temperature >= 0. && self.temperature <= 2500.
+            && self.temperature >= -273.15 && self.temperature <= 2500.
     }
     /// Ore, iron, carbon and slag in archive order.
     #[inline] pub fn fields(&self) -> [i64; 4] { [self.ore, self.iron, self.carbon, self.slag] }
@@ -149,7 +149,7 @@ pub fn specimen_name(a: &Artifact) -> String {
         return a.form.label().into();
     }
     if a.matter.iron != 0 { return if a.matter.temperature >= 640. { "Hot iron" } else { "Iron" }.into(); }
-    if a.matter.ore != 0 { return "Iron ore".into(); }
+    if a.matter.ore != 0 { return if a.matter.slag != 0 { "Cinder" } else { "Iron ore" }.into(); }
     if a.matter.carbon != 0 { return "Charcoal".into(); }
     if a.matter.slag != 0 { return "Slag".into(); }
     if a.item == Item::Assembly && a.parts.len() > 1 && a.parts[1].item == Item::Stone {

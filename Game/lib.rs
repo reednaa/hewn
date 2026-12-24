@@ -1,5 +1,5 @@
 //! Hewn. The reusable simulation and Metal layer lives in `Engine`.
-pub use engine::{adaptive, burning, cloud, contact, cover, debris_culling, error, fracture_patch, gas, geometry, grain, label_cache, machine, math, medium, mesh, metal, opening, pass_profile, profile, rotation, scheduler, shell, slicing, stone_contact, tessellation, vertex_runs, visibility, voronoi, wood_grid, work_ranges};
+pub use engine::{adaptive, burning, cloud, contact, cover, debris_culling, embers, error, fracture_patch, gas, geometry, grain, label_cache, machine, math, medium, mesh, metal, opening, pass_profile, profile, rotation, scheduler, shell, slicing, stone_contact, tessellation, vertex_runs, visibility, voronoi, wood_grid, work_ranges};
 #[cfg(test)] mod adaptive_checks;
 pub mod ordnance;
 pub mod opened;
@@ -71,6 +71,7 @@ pub mod slice_exhibit;
 pub mod limbing;
 pub mod hauling;
 pub mod headland;
+pub mod heat;
 pub mod hollow;
 pub mod home;
 pub mod housing;

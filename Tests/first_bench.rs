@@ -245,10 +245,12 @@ fn main() {
     assert!(w.survival.inv.capacity() > Inventory::HAND_CAPACITY);
     let mut wet = e;
     wet.p.y = w.ground(e.p.x, e.p.z) + 0.56;
-    w.industry.hearth.p = wet.p - Y * 0.96;
-    w.industry.hearth.lit = true;
+    // The book hangs in the hot gas above a blown fire.
+    let mut warmth = hewn::heat::Warmth::default();
+    warmth.plumes.push(hewn::heat::Plume { at: wet.p - Y * 0.96, radius: 0.063, watts: 15e3 });
+    w.industry.warmth = warmth;
     logbook::weather(&mut w, wet, 1.);
-    w.industry.hearth = Default::default();
+    w.industry.warmth = Default::default();
     let old = logbook::current(&w).unwrap();
     assert!(old.pages.as_ref().unwrap().scorched > 0.);
     bundle(&mut w, 152, 0, 4, 1);

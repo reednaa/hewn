@@ -502,7 +502,7 @@ impl Interface {
         if self.projects {
             if p.x > 478. {
                 let complete = if self.wagon { w.industry.cart.complete() } else { w.industry.hearth.complete() };
-                let op = if !complete { 0 } else if !self.wagon && crate::handcraft::wood(&obj) { 1 } else { 2 };
+                let op = if !complete { 0 } else if !self.wagon && (crate::handcraft::wood(&obj) || Bloomery::coal(&obj)) { 1 } else { 2 };
                 let message = Industry::act(w, eye, self.wagon, op, Some(obj));
                 w.actions.flash(message); self.sync(w);
             }
@@ -761,6 +761,8 @@ impl Interface {
                 let obj = self.selected(w);
                 let message = Industry::act(w, e, wagon, i, obj);
                 w.actions.flash(message); self.sync(w);
+                // The bellows need the hands, and the fire needs time.
+                if !wagon && i == 3 && w.industry.hearth.tends(w.party.active) { self.close(); return NONE; }
                 if !wagon && i == 4 && w.industry.hearth.charge.is_empty() && let Some(a) = w.survival.inv.find(Item::Stone) {
                     self.projects = false;
                     self.select(w, a.id, false, false);

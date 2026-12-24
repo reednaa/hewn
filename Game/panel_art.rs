@@ -401,20 +401,22 @@ impl Ink {
             self.buttons(ui, &[(L::site_action(1), if c.hitched { "Park cart" } else { "Hitch and pull" }, true, true),
                 (L::site_action(2), "Load selected", a.is_some(), false), (L::site_action(3), "Take top piece", !c.cargo.is_empty(), false)]);
         } else {
-            self.label_in(489., 339., &format!("{} °C", h.heat as i32), 29., CREAM, Book, 0.);
-            self.label_in(1146., 339., &format!("{} g charcoal   /   {} loaded", h.fuel / 1000, mass(stock_grams(&h.charge))), 16., MINT, Mono, 1.);
-            self.bar(489., 361., 659., h.heat as i32, 1310);
-            let soaking = format!("Pump above 1020 °C. Hold heat for {} seconds.", 3 - h.soak as i32);
+            self.label_in(489., 339., &format!("{} °C", h.celsius() as i32), 29., CREAM, Book, 0.);
+            let load = stock_grams(&h.charge) + (h.melt() / 1000) as i32;
+            self.label_in(1146., 339., &format!("{} g charcoal   /   {} loaded", h.fuel() / 1000, mass(load)), 16., MINT, Mono, 1.);
+            self.bar(489., 361., 659., (1000. * h.progress()) as i32, 1000);
+            let yields = format!("{:.0} % of the ore is iron, {} g so far.{}", 100. * h.share(), (1e3 * h.bed.iron()) as i32, if h.runs() { "" } else { " The slag runs above 950 °C." });
             let tip = if h.ready() { "Draw the iron, then drop a stone onto it while it is hot." }
-                else if h.fuel == 0 { "Char wood for fuel. Look for rust bands on exposed rocks." }
-                else if h.charge.is_empty() { "Load ore or a piece of iron to reheat." }
-                else if h.reheating() { "Pump the bellows to 850 °C." } else { &soaking };
+                else if h.fuel() == 0 { "Char wood for fuel. Look for rust bands on exposed rocks." }
+                else if h.reheating() { "Pump until the iron glows at 850 °C." }
+                else if h.charge.is_empty() && h.melt() == 0 { "Load ore or a piece of iron to reheat." }
+                else if h.bed.freed <= 0. { "Ore gives up its iron in bright, blown coals." } else { &yields };
             self.label(489., 410., tip, 18., CREAM);
-            self.label(489., 443., "Each stroke advances the fire by one second. It burns while you walk.", 16., MUTED);
+            self.label(489., 443., "Load as much charcoal as ore. A kilogram takes some ten minutes at the bellows.", 16., MUTED);
             let is = |test: fn(&Artifact) -> bool| a.as_ref().is_some_and(|a| test(a));
-            self.buttons(ui, &[(L::site_action(1), "Char selected wood", is(crate::handcraft::wood), false),
+            self.buttons(ui, &[(L::site_action(1), if is(Bloomery::coal) { "Add charcoal" } else { "Char selected wood" }, is(|a| crate::handcraft::wood(a) || Bloomery::coal(a)), false),
                 (L::site_action(2), "Load ore or iron", is(|a| a.matter.ore != 0 || a.matter.iron != 0), false),
-                (L::site_action(3), "Pump bellows", h.fuel != 0, !h.ready()), (L::site_action(4), "Draw iron", h.ready(), h.ready()),
+                (L::site_action(3), if h.tends(w.party.active) { "Stop pumping" } else { "Pump bellows" }, h.fuel() != 0, !h.ready()), (L::site_action(4), if h.reheating() && !h.ready() { "Take iron out" } else { "Draw iron" }, h.reheating() || (h.runs() && h.melt() > 0), h.ready()),
                 (L::site_action(6), "Bank and unload", true, false)]);
         }
         self.button(ui, (L::site_action(5), "Recover parts", !parts.is_empty(), false));

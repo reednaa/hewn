@@ -6,7 +6,7 @@ pub use crate::hauling::*;
 pub use crate::housing::*;
 pub use crate::soil_impact::*;
 pub use crate::tool::*;
-use crate::world::{Forest, ForestHit, Downwood, Home, Storage, StoneStrike, World, anatomy, forage, gear, shaping, treeparts, work, workshop};
+use crate::world::{Bloomery, Forest, ForestHit, Downwood, Home, Storage, StoneStrike, World, anatomy, forage, gear, shaping, treeparts, work, workshop};
 use std::sync::Arc;
 
 pub const BELT: [Item; 5] = [Item::Count, Item::Axe, Item::Pick, Item::Bow, Item::Spade];
@@ -428,6 +428,9 @@ impl Actions {
             return true;
         }
         if empty && w.home.aimed(w, e) { return Home::tend(w, e); }
+        if w.industry.hearth.tends(w.party.active) || Bloomery::aimed(w, e) {
+            return match Bloomery::tend(w, e) { Ok(what) => { w.actions.flash(what); true } Err(why) => Self::refuse(w, why) };
+        }
         if w.housing.door_near(e) {
             let ok = w.housing.toggle_door(e);
             w.actions.flash(w.housing.feedback.clone());
@@ -709,6 +712,7 @@ impl Actions {
             return format!("{act}{deliver}     X   Pack up spindle");
         }
         if crate::joinery::station(w, e) { return "E   Use crafting bench".into(); }
+        if Bloomery::aimed(w, e) { return format!("{}P   Tend the furnace", if w.industry.hearth.fuel() > 0 { "E   Pump the bellows     " } else { "" }); }
         if w.housing.door_near(e) { return "E   Swing door".into(); }
         if own.bow.drawing { return "Release   Shoot      Right click   Cancel".into(); }
         if let Some(heavy) = inv.hauled() { return format!("Hauling   {} kg     X   Release   B   Build", (heavy.grams + 500) / 1000); }

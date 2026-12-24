@@ -99,12 +99,12 @@ fn yields(a: &Artifact, y: f32, vigour: f32) -> Option<f32> {
 fn length_of_cross(a: V3, b: V3) -> f32 { length(cross(a, b)) }
 
 /// The strength of both hands, from zero to one.
-fn vigour(w: &World) -> f32 {
+pub(crate) fn vigour(w: &World) -> f32 {
     if w.body.active { min(w.body.grip(0), w.body.grip(1)) } else if w.arm.active { saturate(w.arm.limit()) } else { 1. }
 }
 
 impl Breaking {
-    fn ready(w: &World) -> bool {
+    pub(crate) fn ready(w: &World) -> bool {
         !w.housing.active && !w.carving.active() && !w.tool.equipped && !w.meadow.mower.equipped && !w.body.inspect && !w.arm.inspecting
             && !w.actions.bow.drawing && w.actions.swing == 0. && w.survival.inv.hauled().is_none()
     }
