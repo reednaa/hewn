@@ -576,6 +576,21 @@ impl Industry {
             let (hearth, cart) = (&w.industry.hearth, &w.industry.cart);
             let i = if wagon { cart.parts.len() } else { hearth.parts.len() };
             let suitable = |a: &ArtifactRef| if wagon { Cart::accepts(i, a) } else { Bloomery::accepts(i, a) };
+            if let Some(a) = obj.as_ref().filter(|a| !suitable(a)) {
+                use crate::cutting::{outfit, work_with, Purpose};
+                match outfit(&w.survival.inv, &[], &[(if wagon { Purpose::Cart(i) } else { Purpose::Furnace(i) }, 1)], &[], Some(a.id)) {
+                    Ok(cut) => {
+                        let (piece, mut said) = (cut.pieces[0].clone(), String::new());
+                        work_with(w, cut, |w| {
+                            said = Self::act(w, eye, wagon, 0, Some(piece));
+                            i < if wagon { w.industry.cart.parts.len() } else { w.industry.hearth.parts.len() }
+                        });
+                        return said;
+                    }
+                    Err(why) if !why.is_empty() => return why.into(),
+                    Err(_) => {}
+                }
+            }
             let part = match &obj {
                 Some(a) if !same(&obj, &w.survival.inv.hauled()) && suitable(a) => a.id,
                 _ => return "Select a suitable piece for the highlighted step".into(),

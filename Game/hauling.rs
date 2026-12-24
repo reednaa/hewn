@@ -21,6 +21,14 @@ impl Hauling {
         let reach = 0.48 * object.length;
         *self = Hauling { id: object.id, pose: *frame, last: hand.xz(), grip: clamp(dot(hand - frame.origin, frame.y), -reach, reach) };
     }
+    /// Hold on to what is left of the load after a part was cut off. `place`
+    /// is where the rest lay in it.
+    pub fn shorten(&mut self, object: &Artifact, place: &Frame) {
+        let hand = self.pose.point(Y * self.grip);
+        let (pose, last) = (shaping::combined(&self.pose, place), self.last);
+        self.attach(object, &pose, hand);
+        self.last = last;
+    }
     /// Height of the origin at which the object rests on its supports.
     fn base<W: TimberWorld + ?Sized>(w: &W, object: &Artifact, mut pose: Frame) -> f32 {
         let mut rise = f32::NEG_INFINITY;

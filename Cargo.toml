@@ -79,6 +79,11 @@ path = "Tests/insides.rs"
 harness = false
 
 [[test]]
+name = "cutting"
+path = "Tests/cutting.rs"
+harness = false
+
+[[test]]
 name = "progression"
 path = "Tests/progression.rs"
 harness = false
@@ -500,6 +505,10 @@ harness = false
 [[example]]
 name = "scar"
 path = "Trials/Contact/scar.rs"
+
+[[example]]
+name = "felling"
+path = "Trials/Performance/felling.rs"
 
 [[example]]
 name = "awake_probe"

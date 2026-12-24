@@ -123,7 +123,7 @@ impl Survival {
         if !valid_item(goal) {
             return if self.inv.stock().iter().any(|a|a.item==Assembly && a.form != Form::Book) { "Turn a tool to use a different face" }
                 else if !has(Stone, 1) { "Pick up a stone to work an outcrop" }
-                else if !self.inv.stock().iter().any(|a|crate::handcraft::handle(a)) { "Gather wood for a handle" }
+                else if !self.inv.stock().iter().any(|a|crate::handcraft::handle(a) || crate::cutting::serves(&self.inv, a, &crate::cutting::Purpose::Handle)) { "Gather wood for a handle" }
                 else if !has(Cord, 1) { "Twist two fibres into cord" }
                 else { "Drag a branch onto stone to bind it" }.into();
         }
@@ -139,13 +139,14 @@ impl Survival {
                 _ => "",
             }.into();
         };
+        let why = self.inv.reason(goal, false);
+        if why.is_empty() { return recipe.action.into(); }
+        if why == crate::cutting::NO_AXE { return why; }
         for s in recipe.inputs {
             if has(s.item, s.count + (s.item == recipe.tool) as i32) { continue; }
             if s.item == Stone && has(Stone, 1) { return "Find a second stone for striking".into(); }
             return self.guidance(s.item);
         }
-        let why = self.inv.reason(goal, false);
-        if why.is_empty() { return recipe.action.into(); }
         if matches!(goal, Arrow | Axe | Bow | Pick | Spade) { "Select a different branch in the pack".into() } else { why }
     }
 

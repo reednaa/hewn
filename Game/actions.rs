@@ -126,10 +126,13 @@ impl Actions {
     }
     pub fn craft(w: &mut World, item: Item) -> bool {
         let inv = &mut w.survival.inv;
-        let Some(recipe) = recipe_for(item).filter(|_| inv.craft(item, false)) else {
+        let Some((recipe, rest)) = recipe_for(item).and_then(|r| Some((r, inv.craft_cut(item, false)?))) else {
             let why = inv.reason(item, false);
             return Self::refuse(w, why);
         };
+        let heap = rest.locate(w);
+        rest.lay(w, heap);
+        let inv = &w.survival.inv;
         let capacity = inv.capacity() / 1000;
         if let Some(result) = inv.find(item) {
             let step = work::Step { op: work::Op::Guide, target: work::Role::of(item), ..Default::default() };

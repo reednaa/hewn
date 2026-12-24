@@ -1,4 +1,5 @@
 pub use crate::housing_parts::*;
+use crate::cutting::{Outfit, Purpose};
 use crate::world::{shaping, Downwood, World};
 use std::sync::Arc;
 
@@ -109,13 +110,40 @@ pub struct HouseTrade {
     pub fitted: Stock, pub retired: Stock, pub staged: Stock,
     pub after: Inventory,
     pub too_heavy: bool,
+    /// Wood that is cut to length for this part, and whether an axe is missing
+    /// to do so.
+    pub cut: Outfit,
+    pub axeless: bool,
 }
 impl HouseTrade {
+    /// Cut what neither the pack nor the yard can supply as it is.
+    fn dress(&mut self, inv: &Inventory, yard: &Stock, jobs: &[(Purpose, i32)]) {
+        self.after = inv.clone();
+        match crate::cutting::missing(inv, yard, jobs) {
+            Ok(cut) if cut.cuts() => {
+                self.after = cut.inv.clone();
+                self.staged = cut.staged.clone();
+                self.cut = cut;
+            }
+            Err(why) => self.axeless = !why.is_empty(),
+            Ok(_) => {}
+        }
+    }
+    fn purpose(kind: HousePart, item: Item) -> Option<Purpose> {
+        match item { Item::Log => Some(Purpose::Post(kind)), Item::Stick => Some(Purpose::Rod(kind)), _ => None }
+    }
     /// Fill only the empty sockets. A damaged rail retains its previous
     /// position and every neighboring member keeps its own identity.
     pub fn repair(&mut self, p: &mut HousePlan, slot: i32, inv: &Inventory, yard: &Stock) {
         *self = HouseTrade { after: inv.clone(), ..Default::default() };
         let kind = p.part_at(slot);
+        let mut holes = 0;
+        let jobs: Vec<_> = house_cost(kind).iter().filter_map(|r| {
+            let lost = (p.lost[slot as usize] >> holes & ((1 << r.count) - 1)).count_ones() as i32;
+            holes += r.count;
+            Some((Self::purpose(kind, r.item)?, lost))
+        }).collect();
+        self.dress(inv, yard, &jobs);
         let stock = &p.stock[slot as usize];
         let (mut index, mut used) = (0, 0);
         for request in house_cost(kind) {
@@ -146,12 +174,21 @@ impl HouseTrade {
         if !self.missing.is_empty() { return; }
         self.fitted.extend_from_slice(&stock[used..]);
         p.lost[slot as usize] = 0;
+        self.cut.settle(&mut self.after);
     }
     pub fn plan(&mut self, kind: HousePart, installed: &Stock, inv: &Inventory, yard: &Stock, weave: bool, retain: bool) {
         *self = HouseTrade { after: inv.clone(), ..Default::default() };
         if weave || retain { self.fitted = installed.clone(); }
         if retain { return; }
         let mut pool: Vec<Option<ArtifactRef>> = if weave { Vec::new() } else { installed.iter().cloned().map(Some).collect() };
+        let jobs: Vec<_> = if weave { vec![(Purpose::Brush, 2)] } else {
+            house_cost(kind).iter().filter_map(|r| {
+                let have = pool.iter().flatten().filter(|a| a.item == r.item && house_fits(kind, a)).count() as i32;
+                Some((Self::purpose(kind, r.item)?, r.count - have))
+            }).collect()
+        };
+        self.dress(inv, yard, &jobs);
+        let inv = &self.after.clone();
         for request in if weave { brush_cost() } else { house_cost(kind) } {
             let mut request = *request;
             for slot in &mut pool {
@@ -195,7 +232,10 @@ impl HouseTrade {
         }
         self.retired.extend(pool.into_iter().flatten());
         self.back = stock_cost(&self.retired);
-        if self.missing.is_empty() { self.too_heavy = !reclaim_house_stock(&mut self.after, &self.retired); }
+        if self.missing.is_empty() {
+            self.too_heavy = !reclaim_house_stock(&mut self.after, &self.retired);
+            self.cut.settle(&mut self.after);
+        }
     }
 }
 

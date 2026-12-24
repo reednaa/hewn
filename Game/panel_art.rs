@@ -78,6 +78,14 @@ fn result_kind(s: &work::Step) -> Item {
     use work::Op::*;
     match s.op { Twist => Item::Cord, Bind | Weave => Item::Assembly, String => Item::Bow, Basket => Item::Pack, _ => s.target.kind }
 }
+/// Whether the pack can supply a step, counting wood that is cut to length.
+fn stocked(inv: &Inventory, s: &work::Step) -> bool {
+    match s.op {
+        work::Op::Guide => inv.reason(s.target.kind, false).is_empty(),
+        work::Op::Basket => Storage::ready(inv),
+        _ => inv.has_cost(&needs(s)),
+    }
+}
 fn needs(s: &work::Step) -> Cost {
     use work::Op;
     match s.op {
@@ -382,7 +390,10 @@ impl Ink {
                 if fitted.is_some() { MINT } else if i == parts.len() { GOLD } else { SLATE }, fitted.is_none());
         }
         if !ready {
-            let fits = a.as_ref().is_some_and(|a| if cart { Cart::accepts(parts.len(), a) } else { Bloomery::accepts(parts.len(), a) });
+            let fits = a.as_ref().is_some_and(|a| {
+                let purpose = if cart { crate::cutting::Purpose::Cart(parts.len()) } else { crate::cutting::Purpose::Furnace(parts.len()) };
+                (if cart { Cart::accepts(parts.len(), a) } else { Bloomery::accepts(parts.len(), a) }) || crate::cutting::serves(&w.survival.inv, a, &purpose)
+            });
             let action = if !fits { "Select the highlighted material" } else if parts.is_empty() { "Start on the ground ahead" } else { "Fit next piece" };
             let (plan, tip) = if cart {
                 ("Fit two rails, two round axles and a cord on each end.", "Choose sticks over 38 cm long. Thick axles roll farther per turn.")
@@ -511,7 +522,7 @@ impl Ink {
         for (i, c) in cost.iter().enumerate() {
             self.requirement(rect(789., (319 + i * 51) as f32, 363., 45.), c.item, inv.count(c.item), c.count);
         }
-        let ready = inv.has_cost(&cost);
+        let ready = stocked(inv, s);
         let line = if b.status.starts_with("Imported") || b.status.starts_with("Exported") { &b.status }
             else if s.tool.sharp { "Needs a sharp edge. Try Knap stone first." }
             else if ready { "Materials on hand. Check the fit next." } else { "Gather the missing pieces to do this step." };
@@ -617,7 +628,7 @@ impl Ink {
         let mut border = if r.contains(ui.pointer) { CREAM } else if obj.is_some() { MINT } else if b.following { CORAL } else { GOLD };
         if ui.drag.moving && ui.drag.id != 0 {
             let valid = inv.find_id(ui.drag.id).is_some_and(|piece| other != piece.id
-                && (!b.following || same_object(w.notebook.job.choose(inv, role, piece.id, 0).as_ref(), Some(&piece))));
+                && (!b.following || same_object(w.notebook.job.supply(inv, role, piece.id, 0).as_ref(), Some(&piece))));
             border = if valid { MINT } else { CORAL };
         }
         self.bevel(r, 5., border);
@@ -692,7 +703,7 @@ impl Ink {
         if in_use {
             self.buttons(ui, &[(L::MOTION_BUTTON, work::Bench::MODES[b.motion as usize], true, false), (L::EQUIP_BUTTON, "Equip", true, true)]);
         } else {
-            ready &= inv.has_cost(&needs(s));
+            ready &= stocked(inv, s);
             let go = if forge { work::forging_verb(s.op).into() } else if s.op == Op::Guide { format!("Make {}", item_name(s.target.kind)) }
                 else { work::verb(s.op).to_string() };
             if b.multi_pass() { self.buttons(ui, &[(L::SINGLE_BUTTON, &go, ready, false), (L::REPEAT_BUTTON, "Repeat passes", ready, true)]); }

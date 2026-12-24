@@ -31,6 +31,7 @@ pub mod buildings;
 pub mod circulation;
 pub mod connections;
 pub mod cue;
+pub mod cutting;
 pub mod display;
 pub mod distant_ground;
 pub mod ecology;

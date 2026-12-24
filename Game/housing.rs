@@ -902,6 +902,7 @@ impl Housing {
             let mut cost = describe(&trade.pay, weaving);
             if cost.is_empty() { cost = "Reuse fitted materials".into(); }
             if weaving { cost += &format!("    {} / {}", courses + 1, house_limit(part)); }
+            if trade.cut.cuts() { cost += "   (cut to length)"; }
             if !trade.staged.is_empty() { cost += &format!("   ({} staged)", trade.staged.len()); }
             if !trade.back.is_empty() { cost += &format!("  +{} back", describe(&trade.back, false)); }
             cost
@@ -914,8 +915,9 @@ impl Housing {
                 None if trade.too_heavy => "Make room for returned materials".into(),
                 None => issue,
             };
-            if trade.missing.iter().any(|s| s.item == Item::Log) && inv.of(Item::Log).iter().any(|pole| !fits_log(part, pole)) {
-                issue += if part == HousePart::Deck { "   Shorten or move timber" } else { "   Use long slim poles" };
+            if trade.axeless { issue = crate::cutting::NO_AXE.into(); }
+            else if trade.missing.iter().any(|s| s.item == Item::Log) && inv.of(Item::Log).iter().any(|pole| !fits_log(part, pole)) {
+                issue += if part == HousePart::Deck { "   Bring thinner timber" } else { "   Use long slim poles" };
             }
         }
         self.valid = issue.is_empty();
@@ -958,7 +960,7 @@ impl Housing {
         if !self.valid { let why = self.hint.clone(); return self.fail(why); }
         if self.free_build { let j = self.candidate.clone(); return self.fit_joint(w, e, j, inv); }
         if self.survey {
-            if !w.home.stake(inv, &self.draft, self.choice.side) { return self.fail("Gather 3 sticks and 4 flax"); }
+            if !Home::found(w, inv, &self.draft, self.choice.side) { return self.fail("Gather 3 sticks and 4 flax"); }
             self.toggle();
             self.feedback = "Site marked. Bring poles and stones here with N.".into();
             return true;
@@ -1014,8 +1016,11 @@ impl Housing {
             if blocks_player(&self.door_mesh, part, e.p.xz(), w.ground(e.p.x, e.p.z)) { return self.fail("Step clear of the work first"); }
         }
         if let Some(inv) = &mut inv {
+            let cut = std::mem::take(&mut self.trade.cut);
+            let heap = cut.locate(w);
             if !use_staged(w, &self.trade.staged) { return self.fail("Staged timber moved"); }
             **inv = std::mem::take(&mut self.trade.after);
+            cut.lay(w, heap);
         }
         let mut editing = false;
         if house < 0 {

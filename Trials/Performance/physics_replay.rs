@@ -23,7 +23,7 @@ fn main() {
     } else {
         w.build(None).unwrap();
     }
-    println!("frame,save_bytes,save_digest,moving_bytes,moving_digest,landed_bytes,landed_digest");
+    println!("frame,save_bytes,save_digest,moving_bytes,moving_digest,landed_bytes,landed_digest,marks_bytes,marks_digest");
     let mut exhibit = Exhibit::default();
     for i in 0..430 {
         exhibit.animate(&mut w, "cutaway", i as f32 / 429., 1. / 60.).unwrap();
@@ -32,6 +32,7 @@ fn main() {
             digest(&archive::capture(&mut w, Eye::default(), 0.).unwrap());
             digest(vertex_bytes(&w.moving.v));
             digest(vertex_bytes(&w.forest.debris.landed.v));
+            digest(vertex_bytes(&w.forest.wounds.v));
             println!();
         }
     }

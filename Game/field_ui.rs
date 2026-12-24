@@ -1,4 +1,5 @@
 //! Small in-hand interactions. The recipe editor keeps its own controls.
+use crate::cutting::{first, outfit, serves, work_with, Purpose, NO_AXE};
 use crate::handcraft::{self, Carving};
 use crate::panel_art::*;
 use Face::{Body, Book, Mono};
@@ -65,14 +66,14 @@ impl Interface {
     pub fn shapes(&mut self, a: &ArtifactRef, b: &ArtifactRef) {
         self.hands = Hands { stones: [a.id, b.id], shapes: Form::HEADS.map(|form| handcraft::preview(a, form)), ..Default::default() };
     }
-    fn finish_handwork(&mut self, w: &mut World, inputs: &[ArtifactRef], output: ArtifactRef) {
+    fn finish_handwork(&mut self, w: &mut World, inputs: &[ArtifactRef], output: ArtifactRef) -> bool {
         let mut next = w.survival.inv.clone();
         if !next.exchange(inputs, std::slice::from_ref(&output)) {
             w.actions.flash("Make room for the finished piece");
-            return;
+            return false;
         }
         if !Actions::equip(w, Item::Count) {
-            return;
+            return false;
         }
         w.survival.inv = next;
         let op = if output.item == Item::Cord { work::Op::Twist } else { work::Op::Bind };
@@ -100,6 +101,7 @@ impl Interface {
             w.survival.inv.pin(0, output.id);
             w.actions.flash(format!("{} ready   ·   Press 2 to equip", specimen_name(&output)));
         }
+        true
     }
     pub fn pair_in_hand(&mut self, w: &mut World, a: &ArtifactRef, b: &ArtifactRef) -> bool {
         if a.id == b.id {
@@ -138,7 +140,10 @@ impl Interface {
         };
         let mut parts = self.hands.parts;
         parts[k] = obj.id;
-        if let [Some(handle), Some(head), Some(cord)] = parts.map(|id| self.find(w, id, false)) {
+        if let [Some(mut handle), Some(head), Some(cord)] = parts.map(|id| self.find(w, id, false)) {
+            if !handcraft::handle(&handle) && serves(&w.survival.inv, &handle, &Purpose::Handle) {
+                handle = first(&handle, &Purpose::Handle).map_or(handle, |cut| cut.piece);
+            }
             self.hands.assembled = handcraft::bind(&handle, &head, &cord).ok();
         }
     }
@@ -147,8 +152,8 @@ impl Interface {
             w.actions.flash("Use wood, a shaped stone or cord");
             return;
         };
-        if k == 0 && !handcraft::handle(obj) {
-            w.actions.flash("Use wood 23–115 cm long and 1–7 cm thick");
+        if k == 0 && !serves(&w.survival.inv, obj, &Purpose::Handle) {
+            w.actions.flash(if first(obj, &Purpose::Handle).is_some() { NO_AXE } else { "Use wood 1–7 cm thick, at least 23 cm long" });
             return;
         }
         if k == 1 && !handcraft::head(obj) {
@@ -158,8 +163,22 @@ impl Interface {
         self.hands.parts[k] = obj.id;
         let [wood, stone, rope] = self.hands.parts.map(|id| self.find(w, id, false));
         if let (Some(wood), Some(stone), Some(rope)) = (wood, stone, rope) {
+            if !handcraft::handle(&wood) {
+                let Ok(cut) = outfit(&w.survival.inv, &[], &[(Purpose::Handle, 1)], &[], Some(wood.id)) else { return };
+                let piece = cut.pieces[0].clone();
+                work_with(w, cut, |w| match handcraft::bind(&piece, &stone, &rope) {
+                    Ok(out) => self.finish_handwork(w, &[piece, stone, rope], out),
+                    Err(why) => {
+                        w.actions.flash(why);
+                        false
+                    }
+                });
+                return self.sync(w);
+            }
             match handcraft::bind(&wood, &stone, &rope) {
-                Ok(out) => self.finish_handwork(w, &[wood, stone, rope], out),
+                Ok(out) => {
+                    self.finish_handwork(w, &[wood, stone, rope], out);
+                }
                 Err(why) => w.actions.flash(why),
             }
         }

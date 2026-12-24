@@ -30,6 +30,12 @@ impl Default for Guide { fn default() -> Guide { Guide { stage: Stage::default()
 static HARDWARE: LazyLock<Cost> = LazyLock::new(|| vec![Stack::new(Item::Stick, 3), Stack::new(Item::Fibre, 4)]);
 
 impl Home {
+    const FRAME: [(crate::cutting::Purpose, i32); 1] = [(crate::cutting::Purpose::Rod(HousePart::Door), 3)];
+    /// Mark the site with sticks from the pack, cut to length if need be.
+    pub fn found(w: &mut World, inv: &mut Inventory, p: &HousePlan, side: i32) -> bool {
+        let Ok(cut) = crate::cutting::missing(inv, &[], &Self::FRAME) else { return false };
+        crate::cutting::lent(w, inv, cut, |w, bag| w.home.stake(bag, p, side))
+    }
     pub fn hardware() -> &'static Cost { &HARDWARE }
     pub fn marked(&self) -> bool { !self.spindle.is_empty() }
     pub fn position_at(p: &HousePlan, side: i32) -> V2 { p.world(1.05, 1.72, side) }
@@ -103,7 +109,8 @@ impl Home {
         for item in [Item::Fibre, Item::Stick, Item::Stone, Item::Log] {
             let need = self.missing(&s, item) + if item == Item::Fibre { g.extra_flax } else { 0 };
             if need == 0 { continue; }
-            let have = carry(item);
+            let mut have = carry(item);
+            if have < need && let Some(purpose) = Self::purpose(item, s.part) { have = crate::cutting::supply(inv, &purpose, need); }
             if marked && have != 0 && (item != Item::Fibre || self.missing(&s, item) != 0 || have >= 2) { g.deposit = true; }
             if have >= need { continue; }
             if !valid_item(g.want) { g.want = item; }
@@ -139,7 +146,12 @@ impl Home {
     }
     pub fn shortage(inv: &Inventory) -> String {
         match Self::hardware().iter().find(|s| Self::count(inv.stock(), s.item, HousePart::Door) < s.count) {
-            Some(s) if s.item == Item::Stick => "Gather three straight sticks",
+            Some(s) if s.item == Item::Stick => match crate::cutting::missing(inv, &[], &Self::FRAME) {
+                Ok(_) if Self::count(inv.stock(), Item::Fibre, HousePart::Door) >= 4 => "",
+                Ok(_) => "Gather four flax stems",
+                Err("") => "Gather three straight sticks",
+                Err(why) => why,
+            },
             Some(_) => "Gather four flax stems",
             None => "",
         }.into()
@@ -152,6 +164,13 @@ impl Home {
         for sign in [1f32, -1.] {
             let d = up(p.right(side) * 0.23, 0.23 * sign);
             mesh.rod(top - d, top + d, 0.015, 0.015, 5, c, BLOOM);
+        }
+    }
+    fn purpose(item: Item, part: HousePart) -> Option<crate::cutting::Purpose> {
+        match item {
+            Item::Log => Some(crate::cutting::Purpose::Post(part)),
+            Item::Stick => Some(crate::cutting::Purpose::Rod(part)),
+            _ => None,
         }
     }
     /// Move up to `amount` fitting pieces out of the inventory.
@@ -356,6 +375,20 @@ impl Home {
         let s = w.home.next(&w.housing);
         if s.finished() { return Self::tend(w, eye); }
         let mut delivered = 0;
+        for req in &s.cost {
+            let need = w.home.missing(&s, req.item);
+            let Some(purpose) = Self::purpose(req.item, s.part) else { continue };
+            let n = crate::cutting::supply(&w.survival.inv, &purpose, need);
+            match crate::cutting::missing(&w.survival.inv, &[], &[(purpose, n)]) {
+                Ok(cut) if cut.cuts() => {
+                    crate::cutting::work_with(w, cut, |w| {
+                        delivered += Self::shift(&mut w.survival.inv, &mut w.home.supplies, s.part, req.item, n);
+                        true
+                    });
+                }
+                _ => {}
+            }
+        }
         {
             let World { home, survival, .. } = &mut *w;
             for req in &s.cost {

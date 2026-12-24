@@ -1,8 +1,9 @@
 //! Work that needs a surface, and the first surface itself.
+use crate::cutting::{self, Cut, Outfit, Purpose};
 use crate::field_ui::station_button;
 use crate::handcraft::{handle, wood};
 use crate::panel_art::*;
-use crate::world::{shaping, treeparts, work, workshop};
+use crate::world::{shaping, work, workshop};
 use Face::Book;
 use palette::{CREAM, GOLD, MUTED, NIGHT, SLATE};
 use std::sync::Arc;
@@ -35,70 +36,14 @@ type Build<T> = Result<T, &'static str>;
 fn divide(a: &ArtifactRef, axis: V3, offset: f32) -> Build<[ArtifactRef; 2]> {
     work::divide(a, shaping::cleave(&a.shape, axis, offset, None)).try_into().map_err(|_| "Choose a thicker, straighter section")
 }
-fn stock(inv: &Inventory, first: u64, length: f32) -> Build<ArtifactRef> {
-    let usable = |a: &ArtifactRef| wood(a) && a.length >= length && a.diameter >= if length < 1.5 { 0.074 } else { 0.06 } && a.form == Form::Raw;
-    inv.hauled()
-        .filter(usable)
-        .or_else(|| inv.find_id(first).filter(usable))
-        .or_else(|| inv.stock().iter().find(|a| usable(a)).cloned())
-        .ok_or("Haul wood with E   ·   1.7 m long and 6 cm thick for boards, 1.1 m and 8 cm for a bench")
+/// Raw wood in the order in which a big job uses it.
+fn timbers(inv: &Inventory, first: u64) -> Stock {
+    let mut all: Stock = inv.hauled().into_iter().chain(inv.find_id(first)).chain(inv.stock().iter().cloned()).filter(|a| wood(a)).collect();
+    let mut seen = vec![];
+    all.retain(|a| !seen.contains(&a.id) && { seen.push(a.id); true });
+    all
 }
-// A side branch stays a branch when the trunk becomes a tabletop. Sever
-// at the collar so the bark, foliage and mass go with the detached piece.
-fn prune(a: &mut ArtifactRef, offcuts: &mut Stock) -> Build<()> {
-    let mut core = a.shape.clone();
-    let mut i = 1;
-    while i < core.limbs.len() {
-        let l = core.limbs[i];
-        if !matches!(l.role, TreeRole::Branch | TreeRole::Root) {
-            i += 1;
-            continue;
-        }
-        let request = treeparts::cut_at(&core, i as i32, 0.);
-        let mut branch = Mesh::default();
-        if !treeparts::split(&mut core, request, &mut branch) {
-            return Err("Remove protruding branches before milling");
-        }
-        offcuts.push(length_from(a, &branch, l.uid.wrapping_add(900))?);
-    }
-    if !offcuts.is_empty() {
-        *a = length_from(a, &core, 799)?;
-    }
-    Ok(())
-}
-
-fn length_from(a: &ArtifactRef, shape: &Mesh, k: u32) -> Build<ArtifactRef> {
-    let mut piece = treeparts::to_artifact(shape, specimen_id(a.id, k)).ok_or("Could not separate the crown")?;
-    let p = Arc::make_mut(&mut piece);
-    p.ancestors = a.ancestors.clone();
-    p.ancestors.push(a.id);
-    Ok(piece)
-}
-
-/// Keep the crown and its attached limbs intact when taking a length off a tree.
-fn shorten(a: &ArtifactRef, length: f32) -> Build<(ArtifactRef, Option<ArtifactRef>)> {
-    if a.length <= length + 0.12 {
-        return Ok((a.clone(), None));
-    }
-    if !a.shape.limbs.is_empty() {
-        let mut base = a.shape.clone();
-        let mut top = Mesh::default();
-        let at = length - a.length * 0.5;
-        let Some((i, l)) =
-            base.limbs.iter().enumerate().find(|(_, l)| matches!(l.role, TreeRole::Trunk | TreeRole::Extension) && l.a.y < at && l.b.y >= at)
-        else {
-            return Err("Cut a straight section away from the crown first");
-        };
-        let along = clamp((at - l.a.y) / (l.b.y - l.a.y), 0.07, 0.93);
-        let cut = treeparts::cut_at(&base, i as i32, along);
-        if !treeparts::split(&mut base, cut, &mut top) {
-            return Err("Crosscut the trunk below the fork first");
-        }
-        return Ok((length_from(a, &base, 731)?, Some(length_from(a, &top, 732)?)));
-    }
-    let [base, top] = divide(a, Y, length - a.length * 0.5)?;
-    Ok((base, Some(top)))
-}
+type Rest = Vec<(ArtifactRef, shaping::Frame)>;
 
 // Trunk segments are open at the buried end and at collars. Close each
 // ring on the milling copy so the first rip has a continuous cut surface.
@@ -300,85 +245,73 @@ const SLAT: f32 = 0.04;
 fn reach(cords: &Stock) -> f32 {
     cords.iter().map(|c| c.length - 0.18).fold(WIDE, min).max(0.1)
 }
-/// One more section from the rest of the same log, or nothing if it forks.
-#[allow(clippy::type_complexity)]
-fn another(a: &ArtifactRef, held: f32, wide: f32, boards: &mut Vec<(ArtifactRef, f32)>, waste: &mut Stock) -> Option<(Stock, Option<ArtifactRef>)> {
-    let (mut piece, rest) = shorten(a, 2.04).ok()?;
-    let (mut limbs, mut more, mut chips) = (Stock::new(), Vec::new(), Stock::new());
-    prune(&mut piece, &mut limbs).ok()?;
-    if piece.length < 1.7 || piece.diameter < 0.06 {
-        return None;
-    }
+struct Milled { out: ArtifactRef, waste: Stock, rest: Rest }
+/// Rip one section of a log and join the parts. Boards go on up the log until
+/// the panel is as wide as a person.
+fn mill(a: &ArtifactRef, cut: Cut, cords: &Stock, form: Form, held: f32) -> Build<Milled> {
+    let Cut { mut piece, offcuts: mut rest } = cut;
     close_ends(&mut piece);
-    let left = wide - boards.iter().map(|b| b.1).sum::<f32>();
-    rive(&piece, held, left, &mut more, &mut chips).ok()?;
-    if stock_milligrams(&chips) + stock_milligrams(&limbs) + more.iter().map(|b| b.0.milligrams()).sum::<i64>() + rest.as_ref().map_or(0, |a| a.milligrams()) != a.milligrams() {
-        return None;
-    }
-    boards.extend(more);
-    waste.extend(chips);
-    Some((limbs, rest))
+    let mut waste = Stock::new();
+    let out = if form == Form::Bench { bench(&piece, cords)? } else {
+        let (mut boards, wide) = (Vec::new(), reach(cords));
+        rive(&piece, held, wide, &mut boards, &mut waste)?;
+        loop {
+            let left = wide - boards.iter().map(|b| b.1).sum::<f32>();
+            if left < SLAT { break; }
+            let Some((k, cut)) = rest.iter().enumerate().find_map(|(k, r)| Some((k, cutting::first(&r.0, &Purpose::Board)?))) else { break };
+            let (mut piece, mut more, mut chips) = (cut.piece, Vec::new(), Stock::new());
+            close_ends(&mut piece);
+            if rive(&piece, held, left, &mut more, &mut chips).is_err()
+                || stock_milligrams(&chips) + more.iter().map(|b| b.0.milligrams()).sum::<i64>() != piece.milligrams() { break; }
+            let place = rest.remove(k).1;
+            rest.extend(cut.offcuts.into_iter().map(|(a, p)| (a, shaping::combined(&place, &p))));
+            boards.extend(more);
+            waste.extend(chips);
+        }
+        course(boards, cords, form)?
+    };
+    let left: i64 = rest.iter().map(|r| r.0.milligrams()).sum();
+    if stock_milligrams(&waste) + out.milligrams() + left != a.milligrams() + stock_milligrams(cords) { return Err("Choose a thicker, straighter section"); }
+    Ok(Milled { out, waste, rest })
 }
 
 fn fabricate(w: &mut World, e: Eye, first: u64, form: Form) -> Build<ArtifactRef> {
     let inv = &w.survival.inv;
-    let mut next = inv.clone();
-    let mut waste = Stock::new();
-    let mut remainder = Stock::new();
+    let purpose = if form == Form::Bench { Purpose::Bench } else { Purpose::Board };
+    let logs = timbers(inv, first);
     // Split wood makes the sturdier door. Without an axe or a log, weave one.
-    let woven = form == Form::Door && (!axe(inv) || stock(inv, first, 1.7).is_err());
-    let out = if woven || matches!(form, Form::Wattle | Form::Thatch) {
-        let woven = weave(inv, form)?;
-        for a in &woven.parts {
-            next.take_id(a.id).ok_or("Missing a component")?;
-        }
-        woven
+    let woven = form == Form::Door && (!axe(inv) || !logs.iter().any(|a| cutting::first(a, &purpose).is_some()));
+    let mut waste = Stock::new();
+    let (mut next, out, mut rest);
+    if woven || matches!(form, Form::Wattle | Form::Thatch) {
+        rest = cutting::missing(inv, &[], &[(Purpose::Rail, 2)]).map_err(|why| if why.is_empty() { "Bring two lengths of wood for the rails" } else { why })?;
+        next = std::mem::take(&mut rest.inv);
+        out = weave(&next, form)?;
+        for a in &out.parts { next.take_id(a.id).ok_or("Missing a component")?; }
     } else {
-        if !axe(inv) {
-            return Err("Carve and bind an axe first");
+        if !axe(inv) { return Err("Carve and bind an axe first"); }
+        if !logs.iter().any(|a| cutting::first(a, &purpose).is_some()) {
+            return Err("Haul wood with E   ·   1.7 m long and 6 cm thick for boards, 1.1 m and 8 cm for a bench");
         }
-        let length = if form == Form::Bench { 1.1 } else { 1.7 };
-        let a = stock(inv, first, length)?;
         let count = if form == Form::Board { 1 } else { 2 };
         let mut cords = inv.of(Item::Cord);
         if cords.len() < count {
             return Err("Twist two fibres per cord. Bring two cords for a bench or door, one for boards");
         }
         cords.truncate(count);
+        // A bench holds the log still, so less of it is hewn away.
+        let held = if nearby(w, e) { 0.94 } else { 0.8 };
+        let mut why = "Choose a thicker, straighter section";
+        let Some((a, milled)) = logs.iter().find_map(|a| {
+            cutting::find(a, &purpose, |cut| mill(a, cut, &cords, form, held).map_err(|e| why = e).ok()).map(|m| (a, m))
+        }) else { return Err(why) };
+        next = inv.clone();
         next.take_id(a.id).ok_or("Bring the wood closer")?;
-        for c in &cords {
-            next.take_id(c.id).ok_or("Bring cord")?;
-        }
-        let (mut piece, rest) = shorten(&a, if form == Form::Bench { 1.34 } else { 2.04 })?;
-        prune(&mut piece, &mut remainder)?;
-        close_ends(&mut piece);
-        remainder.extend(rest);
-        let out = if form == Form::Bench { bench(&piece, &cords)? } else {
-            // A bench holds the log still, so less of it is hewn away.
-            let held = if nearby(w, e) { 0.94 } else { 0.8 };
-            let mut boards = Vec::new();
-            let wide = reach(&cords);
-            rive(&piece, held, wide, &mut boards, &mut waste)?;
-            // Work up the log until the panel is as wide as a person.
-            while wide - boards.iter().map(|b| b.1).sum::<f32>() >= SLAT {
-                let Some(k) = remainder.iter().position(|a| a.length >= 1.7 && a.diameter >= 0.06 && wood(a)) else { break };
-                let Some((next, rest)) = another(&remainder[k], held, wide, &mut boards, &mut waste) else { break };
-                remainder.remove(k);
-                remainder.extend(rest);
-                remainder.extend(next);
-            }
-            course(boards, &cords, form)?
-        };
-        if stock_milligrams(&waste) + out.milligrams() + stock_milligrams(&remainder) != a.milligrams() + stock_milligrams(&cords) {
-            return Err("Try a clean cut below the fork");
-        }
-        out
-    };
-    // Only wood that still has its limbs can lie about as timber. A sawn
-    // offcut is a loose object like any other.
-    let (timber, sawn): (Stock, Stock) = remainder.into_iter().partition(|a| !a.shape.limbs.is_empty());
-    remainder = timber;
-    waste.extend(sawn);
+        for c in &cords { next.take_id(c.id).ok_or("Bring cord")?; }
+        rest = Outfit::rest(inv, a, milled.rest);
+        waste = milled.waste;
+        out = milled.out;
+    }
     if !next.haul(out.clone()) && !next.put(out.clone()) {
         return Err("Set down what you’re hauling first");
     }
@@ -403,21 +336,30 @@ fn fabricate(w: &mut World, e: Eye, first: u64, form: Form) -> Build<ArtifactRef
     for (k, heap) in heaps.iter().enumerate() {
         w.survival.drop_stock(place(k), heap, pose.y.xz());
     }
-    let trimmed = !remainder.is_empty();
-    for (k, rest) in remainder.into_iter().enumerate() {
-        let mut body = Downwood { id: rest.id, grams: rest.grams, pose, shape: rest.shape.clone(), record: Some(rest), ..Default::default() };
-        body.pose.origin += pose.y * 0.65 + pose.x * (0.24 * k as f32);
-        body.resting = !body.wake();
-        w.forest.wood.push(body);
-    }
-    if trimmed {
-        w.forest.rebuild(false);
-    }
+    let mut inv = std::mem::take(&mut w.survival.inv);
+    rest.settle(&mut inv);
+    w.survival.inv = inv;
+    let heap = rest.locate(w);
+    rest.lay(w, heap);
     Actions::follow_haul(w, e);
     w.actions.sound(Cue::Build);
     Ok(out)
 }
 fn backpack(w: &mut World) -> Build<()> {
+    match cutting::missing(&w.survival.inv, &[], &[(Purpose::Handle, 2)]) {
+        Ok(cut) if cut.cuts() => {
+            let mut done = Ok(());
+            cutting::work_with(w, cut, |w| {
+                done = frame_pack(w);
+                done.is_ok()
+            });
+            done
+        }
+        Err(why) if !why.is_empty() => Err(why),
+        _ => frame_pack(w),
+    }
+}
+fn frame_pack(w: &mut World) -> Build<()> {
     let inv = &mut w.survival.inv;
     if inv.has(Item::Pack, 1) {
         return Err("Already wearing a frame pack");

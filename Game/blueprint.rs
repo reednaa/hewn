@@ -191,6 +191,15 @@ pub mod work {
             if pinned != 0 { return bag.find_id(pinned).filter(fits); }
             bag.hauled().filter(fits).or_else(|| bag.stock().iter().find(|a| fits(a)).cloned())
         }
+        /// The same, or else the smallest piece of wood that can be cut to fit.
+        pub fn supply(&self, bag: &Inventory, role: &Role, mut pinned: u64, except: u64) -> Option<ArtifactRef> {
+            let whole = self.choose(bag, role, pinned, except);
+            if whole.is_some() || !matches!(role.kind, Item::Stick | Item::Log) { return whole; }
+            if role.from >= 0 { pinned = *self.done.get(role.from as usize)?; }
+            let purpose = crate::cutting::Purpose::Role(*role);
+            bag.hauled().iter().chain(bag.stock()).filter(|a| a.id != except && (pinned == 0 || a.id == pinned) && crate::cutting::serves(bag, a, &purpose))
+                .min_by_key(|a| a.milligrams()).cloned()
+        }
     }
     #[derive(Clone, PartialEq, Debug, Default)]
     pub struct Record { pub step: Step, pub a: u64, pub b: u64, pub out: u64, pub supplies: Vec<u64> }

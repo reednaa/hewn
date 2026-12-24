@@ -88,12 +88,14 @@ pub mod work {
                 let kind = s.target.kind;
                 let why = trial.reason(kind, manual);
                 if !why.is_empty() { return fail(why); }
-                if manual && !trial.ingredients(kind, true).iter().map(|a| a.id).eq(selected.iter().flatten().map(|a| a.id)) {
+                if manual && !trial.supplies(kind, true).iter().map(|a| trial.source(a)).eq(selected.iter().flatten().map(|a| a.id)) {
                     return fail("Check the selected materials");
                 }
-                if !trial.craft(kind, manual) { return fail("Choose stock that fits"); }
+                let Some(rest) = trial.craft_cut(kind, manual) else { return fail("Choose stock that fits") };
                 id = trial.find(kind).map_or(0, |a| a.id);
                 w.survival.inv = trial;
+                let heap = rest.locate(w);
+                rest.lay(w, heap);
             } else {
                 let old = std::mem::replace(&mut w.survival.inv, trial);
                 if !Storage::create(w, eye) {
@@ -102,6 +104,28 @@ pub mod work {
                 }
             }
             return finish(w, s, 0, 0, id, following, true, String::new());
+        }
+        // Wood of the wrong length is cut to the length of the role first.
+        let pinned = |role: &Role, id: u64| if role.from >= 0 { job.done.get(role.from as usize).copied().unwrap_or(0) } else { id };
+        for (k, role, id, needed) in [(0, &s.target, target, true), (1, &s.tool, tool, s.needs_tool())] {
+            if !needed || !matches!(role.kind, Item::Stick | Item::Log) || job.choose(bag, role, id, 0).is_some() { continue; }
+            let only = Some(pinned(role, id)).filter(|&id| id != 0);
+            match crate::cutting::outfit(bag, &[], &[(crate::cutting::Purpose::Role(*role), 1)], &[], only) {
+                Ok(cut) => {
+                    let piece = cut.pieces[0].id;
+                    let (mut s, mut pins) = (s.clone(), [target, tool]);
+                    pins[k] = piece;
+                    if k == 0 { s.target.from = -1; } else { s.tool.from = -1; }
+                    let mut done = Attempt::default();
+                    crate::cutting::work_with(w, cut, |w| {
+                        done = perform(w, eye, &s, pins[0], pins[1], following, selected);
+                        done.changed
+                    });
+                    return done;
+                }
+                Err(why) if !why.is_empty() => return fail(why),
+                Err(_) => {}
+            }
         }
         let Some(a) = job.choose(bag, &s.target, target, 0) else { return fail(format!("Choose a suitable {}", item_name(s.target.kind))) };
         let b = if s.needs_tool() { job.choose(bag, &s.tool, tool, a.id) } else { None };
@@ -117,9 +141,6 @@ pub mod work {
         }
         let bid = b.as_ref().map_or(0, |b| b.id);
         if s.placed() { return place(w, eye, s, a, following); }
-        if let Some(hauled) = bag.hauled() {
-            if hauled.id == a.id || hauled.id == bid { return fail("Set down hauled stock first"); }
-        }
         let mut used = vec![a.clone()];
         used.extend(b.clone());
         // The selected pieces come first, then the nearest suitable binding.

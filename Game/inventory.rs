@@ -258,9 +258,69 @@ impl Inventory {
         *self = next;
         true
     }
+    /// Put one piece away, and lay out the pack again if it takes that.
+    pub fn stow(&mut self, a: &ArtifactRef) -> bool {
+        if self.put(a.clone()) { return true; }
+        let mut next = self.clone();
+        if next.external.as_ref().is_some_and(|e| overlaps(a, e)) || !append_stock(&mut next.carried, std::slice::from_ref(a))
+            || !Self::fits(&next.carried) || !next.pockets.packing.repack(&next.carried) { return false; }
+        *self = next;
+        true
+    }
+    /// The pack once the sticks for a recipe are cut to length. The sticks
+    /// chosen first are cut first. Without one that will do, the log gives one.
+    fn cut_for(&self, item: Item) -> Result<crate::cutting::Outfit, &'static str> {
+        use crate::cutting::{outfit, Purpose};
+        let count = recipe_for(item).map_or(0, |r| r.inputs.iter().filter(|s| s.item == Item::Stick).map(|s| s.count).sum::<i32>());
+        if count == 0 { return Err(""); }
+        let purpose = Purpose::Shaft(item);
+        let chosen: Stock = self.of(Item::Stick).into_iter().take(count as usize).collect();
+        let keep: Vec<u64> = chosen.iter().filter(|a| purpose.fits(a)).map(|a| a.id).collect();
+        let mut next = crate::cutting::Outfit::whole(self);
+        let mut short = count - keep.len() as i32;
+        for a in chosen.iter().filter(|a| !keep.contains(&a.id)) {
+            if crate::cutting::first(a, &purpose).is_none() { continue; }
+            if short == 1 { return outfit(self, &[], &[(purpose, 1)], &keep, Some(a.id)); }
+            short -= 1;
+        }
+        short = count - keep.len() as i32;
+        if short > 0 { next = outfit(self, &[], &[(purpose, short)], &keep, None)?; }
+        for id in keep { next.inv.prefer(id); }
+        Ok(next)
+    }
+    /// The object in this pack that a piece is, or was cut from.
+    pub fn source(&self, a: &Artifact) -> u64 {
+        if self.find_id(a.id).is_some() { return a.id; }
+        a.ancestors.iter().rev().copied().find(|&id| self.find_id(id).is_some()).unwrap_or(a.id)
+    }
+    /// What a recipe would use up, with any wood cut to length.
+    pub fn supplies(&self, item: Item, manual: bool) -> Stock {
+        if !self.fault(item, manual).is_empty() && let Ok(cut) = self.cut_for(item) { return cut.inv.ingredients(item, manual); }
+        self.ingredients(item, manual)
+    }
     pub fn can_craft(&self, item: Item) -> bool { self.reason(item, false).is_empty() }
+    /// Make an item from the pack alone.
     pub fn craft(&mut self, item: Item, manual: bool) -> bool {
-        if !self.reason(item, manual).is_empty() { return false; }
+        let mut next = self.clone();
+        let done = next.craft_cut(item, manual).is_some_and(|rest| rest.settled());
+        if done { *self = next; }
+        done
+    }
+    /// Make an item and cut its wood to length. The result holds the offcuts
+    /// that have to lie on the ground.
+    pub fn craft_cut(&mut self, item: Item, manual: bool) -> Option<crate::cutting::Outfit> {
+        if self.make(item, manual) { return Some(Default::default()); }
+        let mut cut = self.cut_for(item).ok()?;
+        let mut next = std::mem::take(&mut cut.inv);
+        if !next.make(item, manual) { return None; }
+        let made = next.carried[0].id;
+        cut.settle(&mut next);
+        next.prefer(made);
+        *self = next;
+        Some(cut)
+    }
+    fn make(&mut self, item: Item, manual: bool) -> bool {
+        if !self.fault(item, manual).is_empty() { return false; }
         let inputs = self.ingredients(item, manual);
         if inputs.is_empty() { return false; }
         let mut next = self.clone();
@@ -279,6 +339,15 @@ impl Inventory {
     }
     /// Why an item cannot be made. Empty if it can.
     pub fn reason(&self, item: Item, manual: bool) -> String {
+        let why = self.fault(item, manual);
+        if why.is_empty() { return why; }
+        match self.cut_for(item) {
+            Ok(cut) => cut.inv.fault(item, manual),
+            Err(axe) if !axe.is_empty() => axe.into(),
+            Err(_) => why,
+        }
+    }
+    fn fault(&self, item: Item, manual: bool) -> String {
         let Some(r) = recipe_for(item) else { return "Gather this in the world".into() };
         if item == Item::Pack && self.has(item, 1) { return "Frame pack already worn".into(); }
         for s in r.inputs {

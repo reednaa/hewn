@@ -112,7 +112,28 @@ impl Storage {
         if distance(focus, eye.p) > Self::REACH || !visible(w, eye.p, focus) { return Err("Place the basket within clear reach"); }
         Ok(h)
     }
-    pub fn create(w: &mut World, eye: Eye) -> bool { with_bag(w, |w, inv| Self::create_with(w, eye, inv)) }
+    pub fn create(w: &mut World, eye: Eye) -> bool {
+        match Self::ribs(&w.survival.inv) {
+            Ok(cut) if cut.cuts() => crate::cutting::work_with(w, cut, |w| with_bag(w, |w, inv| Self::create_with(w, eye, inv))),
+            Err(why) if !why.is_empty() => Self::lend(w, |s, _| s.fail(why)),
+            _ => with_bag(w, |w, inv| Self::create_with(w, eye, inv)),
+        }
+    }
+    /// The first four sticks make the ribs, if they bend far enough. Others
+    /// are cut to length.
+    fn ribs(inv: &Inventory) -> Result<crate::cutting::Outfit, &'static str> {
+        use crate::cutting::{outfit, Outfit, Purpose};
+        let sticks: Stock = inv.of(Item::Stick).into_iter().take(4).collect();
+        if sticks.len() == 4 && basket_art::dimensions(&sticks).fits() { return Ok(Outfit::default()); }
+        let keep: Vec<u64> = sticks.iter().filter(|a| Purpose::Rib.fits(a)).map(|a| a.id).collect();
+        let mut next = outfit(inv, &[], &[(Purpose::Rib, 4 - keep.len() as i32)], &keep, None)?;
+        for id in keep { next.inv.prefer(id); }
+        Ok(next)
+    }
+    /// Whether the pack holds a basket, with any wood that has to be cut.
+    pub fn ready(inv: &Inventory) -> bool {
+        match Self::ribs(inv) { Ok(cut) if cut.cuts() => cut.inv.has_cost(Self::cost()), _ => inv.has_cost(Self::cost()) }
+    }
     pub fn create_with(w: &mut World, eye: Eye, inv: &mut Inventory) -> bool {
         Self::lend(w, |s, w| {
             if !inv.has_cost(Self::cost()) { return s.fail("Basket needs 4 sticks, 8 fibre and 2 cord"); }

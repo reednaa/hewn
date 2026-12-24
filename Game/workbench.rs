@@ -58,11 +58,11 @@ pub mod work {
             if !self.grouped() { return; }
             let kind = self.cursor.target.kind;
             let basket = self.cursor.op == Op::Basket;
-            let parts = if basket { Stock::new() } else { inv.ingredients(kind, false) };
+            let parts = if basket { Stock::new() } else { inv.supplies(kind, false) };
             let cost = if basket { Storage::cost().clone() } else { recipe_for(kind).map_or(Cost::new(), |r| r.inputs.to_vec()) };
             for s in cost {
                 let group = if parts.is_empty() { inv.of(s.item) } else { workshop::of(&parts, s.item) };
-                self.inputs.extend((0..s.count as usize).map(|i| Ingredient { kind: s.item, id: group.get(i).map_or(0, |a| a.id) }));
+                self.inputs.extend((0..s.count as usize).map(|i| Ingredient { kind: s.item, id: group.get(i).map_or(0, |a| inv.source(a)) }));
             }
         }
         pub fn chosen(&self, inv: &Inventory) -> Vec<Option<ArtifactRef>> { self.inputs.iter().map(|part| inv.find_id(part.id)).collect() }
@@ -103,7 +103,7 @@ pub mod work {
                 if self.following {
                     let wanted = if second { &self.cursor.tool } else { &self.cursor.target };
                     let job = &mut w.notebook.job;
-                    if !job.choose(&w.survival.inv, wanted, object.id, 0).is_some_and(|c| Arc::ptr_eq(&c, &object)) {
+                    if !job.supply(&w.survival.inv, wanted, object.id, 0).is_some_and(|c| Arc::ptr_eq(&c, &object)) {
                         let why = if wanted.from >= 0 { "This slot uses an earlier result".to_string() }
                             else if wanted.sharp { "Choose a matching sharp edge".into() } else { format!("Choose a fitting {}", item_name(wanted.kind)) };
                         return self.refuse(why);
@@ -202,8 +202,8 @@ pub mod work {
             self.a = 0;
             self.b = 0;
             if self.grouped() { return; }
-            self.a = id_of(j.choose(inv, &self.cursor.target, j.target, 0));
-            if self.cursor.needs_tool() { self.b = id_of(j.choose(inv, &self.cursor.tool, j.tool, self.a)); }
+            self.a = id_of(j.supply(inv, &self.cursor.target, j.target, 0));
+            if self.cursor.needs_tool() { self.b = id_of(j.supply(inv, &self.cursor.tool, j.tool, self.a)); }
             self.seat_head(inv);
         }
         pub fn show(&mut self, w: &mut World, selected: Option<ArtifactRef>) {
@@ -219,7 +219,7 @@ pub mod work {
                 let t = selected.or_else(|| inv.find(Item::Stone)).or_else(|| inv.stock().first().cloned());
                 self.cursor.target = role(t.as_ref().map_or(Item::Stone, |a| a.item));
                 self.a = id_of(t);
-                self.b = id_of(w.notebook.job.choose(inv, &self.cursor.tool, 0, self.a));
+                self.b = id_of(w.notebook.job.supply(inv, &self.cursor.tool, 0, self.a));
             }
             self.refresh(w);
         }
@@ -345,7 +345,7 @@ pub mod work {
                     let mut trial = inv.clone();
                     for a in stock.iter().rev().flatten() { trial.prefer(a.id); }
                     if trial.reason(kind, true).is_empty() && kind != Item::Stone {
-                        finished = fabricate(kind, &stock.into_iter().flatten().collect::<Stock>()).into_iter().next();
+                        finished = fabricate(kind, &trial.supplies(kind, true)).into_iter().next();
                     }
                 }
             } else if let Some(t) = &t { self.detail = self.describe(inv, t, u.as_ref()); }
@@ -508,7 +508,7 @@ pub mod work {
                 // Keep the user's striking tool on consecutive passes even
                 // when the exchange puts a fresher edge first in the pack.
                 let next = &job.steps[job.done.len()];
-                if next.op == op && next.tool.from < 0 && tool != 0 && job.choose(&w.survival.inv, &next.tool, tool, result.id).is_some() { job.tool = tool; }
+                if next.op == op && next.tool.from < 0 && tool != 0 && job.supply(&w.survival.inv, &next.tool, tool, result.id).is_some() { job.tool = tool; }
                 self.stage(w);
                 // Assist only the same operation on the same evolving piece.
                 if !repeat || pass >= 32 || !matches!(op, Op::Scrape | Op::Grind) || op != self.cursor.op || self.a != result.id || self.b != tool || tool == 0 { return; }
