@@ -106,12 +106,12 @@ fn drops() {
     w.step(eye, STEP);
     assert!(w.machines.hoist(1).unwrap().cargo.is_none() && w.housing.release.loose.len() == 1);
     // The hoist lets go of it at once, and nothing stays behind in the air.
-    let (at, b) = (w.housing.release.falling.chips[0].pose.origin, w.machines.all[1].body());
+    let (at, b) = (w.housing.release.falling[0].body.pose.origin, w.machines.all[1].body());
     assert!(b.trace(at - b.place.x * 2., at + b.place.x * 2.).is_none_or(|t| t.part != LOAD), "It is still there");
-    let start = w.housing.release.falling.chips[0].pose.origin.y;
+    let start = w.housing.release.falling[0].body.pose.origin.y;
     for _ in 0..360 { w.step(eye, STEP); }
     let node = w.survival.nodes.iter().flat_map(|n| &n.objects).find(|o| o.milligrams() == kg);
-    let y = w.housing.release.falling.chips.first().map(|c| c.pose.origin.y);
+    let y = w.housing.release.falling.first().map(|c| c.body.pose.origin.y);
     println!("The rope parted at {high:.2} m. The stone fell from {start:.2} to {y:?}, on the ground: {}", node.is_some());
     assert!(node.is_some() || y.is_some_and(|y| y < start - 0.8 * high as f32));
 }
@@ -170,7 +170,7 @@ fn hangs() {
     assert!(w.machines.hoist(1).unwrap().cargo.is_some());
     Machines::struck(&mut w, &blow(0.001, 12.), 0.00001);
     w.step(eye, STEP);
-    assert!(w.machines.hoist(1).unwrap().cargo.is_none() && w.housing.release.loose.len() + w.housing.release.falling.chips.len() > 0);
+    assert!(w.machines.hoist(1).unwrap().cargo.is_none() && w.housing.release.loose.len() + w.housing.release.falling.len() > 0);
     println!("An edge cuts the rope and the stone comes off");
 }
 /// Springs give way and carry nothing along that stands still.

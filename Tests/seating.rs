@@ -167,7 +167,31 @@ fn timber_on_timber() {
         assert!((pose(&w, base) != seat) == moves);
     }
 }
+/// Loose articles are rigid bodies too: they push timber, and end on the ground.
+fn stones_on_timber() {
+    let grown = |i: u32| forage::grow(Item::Stone, specimen_id(0x77, i), 0, false, false);
+    for (radius, moves) in [(0.03, true), (0.16, false)] {
+        let mut w = world();
+        terrace(&mut w);
+        let i = log(&mut w, 0xa319, SITE, 0.02, 1.5, radius);
+        settle(&mut w);
+        let seat = pose(&w, i);
+        let stone = (0..60).map(|k| grown(k)).max_by_key(|a| a.milligrams()).unwrap();
+        let (id, kg) = (stone.id, stone.milligrams() as f32 * 1.0e-6);
+        let at = w.forest.wood[i].pose.origin;
+        w.housing.release.toss(stone, Frame { origin: at + Y * (radius + 0.6) + Z * 0.02, ..Default::default() }, V3::ZERO, V3::ZERO, Mesh::default());
+        let mut release = std::mem::take(&mut w.housing.release);
+        let mut n = 0;
+        while !release.falling.is_empty() && n < 2400 { release.advance(&mut w, 1. / 120.); tick(&mut w); n += 1; }
+        w.housing.release = release;
+        settle(&mut w);
+        let node = w.survival.nodes.iter().find(|n| n.objects.iter().any(|a| a.id == id)).expect("the stone is gone");
+        println!("  a stone of {kg:.1} kg {} a log {:.0} mm thick, and lay {:.2} m from it after {:.1} s", if pose(&w, i) == seat { "left" } else { "moved" }, radius * 2000., distance(node.p.xz(), at.xz()), n as f32 / 120.);
+        assert!((pose(&w, i) != seat) == moves && (moves || (node.p.z - at.z).abs() > radius * 0.8 || (node.p.x - at.x).abs() > 0.75));
+    }
+}
 fn main() {
+    stones_on_timber();
     heavy_log_stays();
     light_stick_moves();
     losing_support_drops_it();

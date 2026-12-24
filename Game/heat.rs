@@ -209,7 +209,7 @@ pub fn settle(w: &mut World, eye: Eye, dt: f64) -> Vec<Radiator> {
     each!(w.storage.baskets, |baskets| for b in &mut baskets { c.all(w, &mut b.contents, b.p + Y * 0.15); });
     each!(w.actions.airborne.moving, |flying| for b in &mut flying { let (p, v) = (b.pose.point(b.center), b.velocity); c.one(w, &mut b.object, p, v); });
     each!(w.actions.bow.shafts, |shafts| for s in &mut shafts { let (p, v) = (s.point, s.velocity); c.one(w, &mut s.object, p, v); });
-    each!(w.housing.release, |fallen| for (a, b) in fallen.loose.iter_mut().zip(&fallen.falling.chips) { c.one(w, a, b.pose.origin, b.velocity); });
+    each!(w.housing.release, |fallen| for (a, b) in fallen.loose.iter_mut().zip(&fallen.falling) { c.one(w, a, b.body.pose.origin, b.body.motion.velocity); });
     each!(w.housing.structure.nodes, |nodes| for j in &mut nodes { let p = j.pose.origin; for a in j.member.iter_mut().chain(&mut j.cord) { c.one(w, a, p, V3::ZERO); } });
     each!(w.housing.houses, |houses| for h in &mut houses { let p = up(h.plan.center, w.ground(h.plan.center.x, h.plan.center.y) + 0.5); for stock in &mut h.plan.stock { c.all(w, stock, p); } });
     each!(w.home.supplies, |stock| if !stock.is_empty() { c.all(w, &mut stock, w.home.base(w) + Y * 0.1); });

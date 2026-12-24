@@ -637,6 +637,7 @@ impl World {
         let mut release = std::mem::take(&mut self.housing.release);
         release.advance(self, dt as f32);
         self.housing.release = release;
+        self.finish_timber();
         if !self.housing.structure.nodes.is_empty() && self.housing.structure.revision != self.bed.revision {
             self.housing.structure.revision = self.bed.revision;
             Housing::settle_frame(self);
@@ -663,7 +664,7 @@ impl World {
             crate::opened::Opened::follow(self);
             self.forest.draw(&mut self.moving, &self.opened, self.look);
             Home::draw(self);
-            self.housing.falling.draw(&mut self.moving, self.look);
+            self.housing.release.draw(&mut self.moving, self.look);
             crate::ordnance::Ordnance::draw(self);
             crate::machines::Machines::draw(self, eye.p);
         }

@@ -412,38 +412,42 @@ fn lift<W: TimberWorld + ?Sized>(w: &W, pose: &shaping::Frame, center: V3, corne
     }).fold(f32::NEG_INFINITY, f32::max)
 }
 
+/// Integrate wind pressure over both sides of a folded sheet. A leaf falling
+/// edge-on offers less area. Unequal pressure on the two halves also changes
+/// its angular speed. `inverse` is the inverse inertia per unit mass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sail(shape: &Mesh, f: &shaping::Frame, center: V3, radius: f32, inverse: V3, mass: f32, wind: V3, velocity: &mut V3, omega: &mut V3, dt: f32) {
+    let local = BranchStrain::local;
+    let (flow, spin) = (local(f, wind - *velocity), local(f, *omega));
+    let (mut force, mut moment) = (V3::ZERO, V3::ZERO);
+    for v in shape.v.chunks_exact(3) {
+        let (a, b, d) = (v[0].pos() - center, v[1].pos() - center, v[2].pos() - center);
+        let mut n = cross(b - a, d - a);
+        let twice = length(n);
+        if twice <= 1.0e-10 { continue; }
+        n /= twice;
+        let lever = (a + b + d) * (1. / 3.);
+        let vel = flow - cross(spin, lever);
+        let speed = dot(n, vel);
+        let load = (n * (speed * speed.abs()) + vel * (0.052 * length(vel))) * (0.30625 * twice);
+        force += load;
+        moment += cross(lever, load);
+    }
+    let (dv, dw) = (force * (dt / mass), moment * inverse * (dt / mass));
+    let limit = max(0.015, length(flow) + radius * length(spin));
+    let rate = max(length(dv), length(dw) * radius);
+    let fraction = limit / (limit + rate);
+    *velocity += f.direction(dv) * fraction;
+    *omega = (*omega + f.direction(dw) * fraction) * (-dt * 2.34).exp();
+}
+
 fn advance<W: TimberWorld + ?Sized>(w: &W, clock: Option<f32>, c: &mut WoodChip, m: &Geometry, corners: &[V3], dt: f32, clear:bool) {
     c.age += dt;
     let local = BranchStrain::local;
     if c.foliage {
-        // Integrate wind pressure over both sides of the folded
-        // sheet. A leaf falling edge-on offers less area. Unequal
-        // pressure on the two halves also changes its angular speed.
-        let f = &c.pose;
-        let mass = c.milligrams as f32 * 1.0e-6;
-        let p = f.point(m.center);
+        let p = c.pose.point(m.center);
         let wind = plant_wind(p, clock.unwrap_or(c.age), p.y - w.ground(p.x, p.z) - m.radius);
-        let (flow, spin) = (local(f, wind - c.velocity), local(f, c.omega));
-        let (mut force, mut moment) = (V3::ZERO, V3::ZERO);
-        for v in c.shape.v.chunks_exact(3) {
-            let (a, b, d) = (v[0].pos() - m.center, v[1].pos() - m.center, v[2].pos() - m.center);
-            let mut n = cross(b - a, d - a);
-            let twice = length(n);
-            if twice <= 1.0e-10 { continue; }
-            n /= twice;
-            let lever = (a + b + d) * (1. / 3.);
-            let vel = flow - cross(spin, lever);
-            let speed = dot(n, vel);
-            let load = (n * (speed * speed.abs()) + vel * (0.052 * length(vel))) * (0.30625 * twice);
-            force += load;
-            moment += cross(lever, load);
-        }
-        let (dv, dw) = (force * (dt / mass), moment * m.inverse * (dt / mass));
-        let limit = max(0.015, length(flow) + m.radius * length(spin));
-        let rate = max(length(dv), length(dw) * m.radius);
-        let fraction = limit / (limit + rate);
-        c.velocity += f.direction(dv) * fraction;
-        c.omega = (c.omega + f.direction(dw) * fraction) * (-dt * 2.34).exp();
+        sail(&c.shape, &c.pose, m.center, m.radius, m.inverse, c.milligrams as f32 * 1.0e-6, wind, &mut c.velocity, &mut c.omega, dt);
     }
     let center = c.pose.point(m.center) + (c.velocity - Y * (4.905 * dt)) * dt;
     c.velocity.y -= 9.81 * dt;

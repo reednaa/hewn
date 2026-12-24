@@ -778,6 +778,8 @@ impl RigidMotion {
         self.contacts = contacts;
     }
 
+    /// Whether it touched soil or rock in the last step, and not only what stands on them.
+    pub fn grounded(&self) -> bool { self.contacts.iter().any(|c| c.neighbor < 0 && c.house < 0) }
     pub fn fitted(&self) -> bool { self.mass > 0. }
     pub fn wake(&mut self) { self.quiet = 0.; }
     #[inline] pub fn center(&self, pose: &Frame) -> V3 { pose.point(self.local_center) }
@@ -908,13 +910,15 @@ impl RigidMotion {
     /// varies quadratically in area. Attached sprays contribute the measured
     /// area-weighted moments of their own triangles. A detached chip without
     /// a limb record must be given its own measured grams.
-    pub fn fit(&mut self, shape: &Mesh, grams: i32) -> bool {
+    pub fn fit(&mut self, shape: &Mesh, grams: i32) -> bool { self.fit_mass(shape, grams as f64 * 0.001) }
+    /// `kg` is only needed for a shape without limbs, which has no weight of its own.
+    pub fn fit_mass(&mut self, shape: &Mesh, kg: f64) -> bool {
         let before = std::mem::take(self);
         if shape.v.is_empty() || !shape.v.len().is_multiple_of(3) { return false; }
         let mut moments = Moments::default();
         let base = shape.limbs.first().map_or_else(|| shaping::bounds(shape).mid(), |l| l.a);
         if shape.limbs.is_empty() {
-            if grams < 1 { return false; }
+            if !(kg > 0.) { return false; }
             // An unoriented convex chip can still be integrated about its
             // interior. Preserve signed volumes on closed fracture meshes.
             let (mut flux, mut total) = (D::default(), 0.);
@@ -925,7 +929,7 @@ impl RigidMotion {
                 total += n.len();
             }
             let Some(integral) = Moments::faces(&shape.v, base, base, true, flux.len() > 0.0001 * total) else { return false };
-            moments.include(&integral, grams as f64 * 0.001);
+            moments.include(&integral, kg);
             self.surface(&shape.v, 0.005, -1);
         }
         for (i, limb) in shape.limbs.iter().enumerate() {

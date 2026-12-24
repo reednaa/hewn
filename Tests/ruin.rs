@@ -147,7 +147,7 @@ fn failure(scene: i32) {
     assert!(!p.roof && p.stock[1].is_empty() && p.stock[5].is_empty());
     assert!(!r.w.housing.sheltered(p.center) && !r.w.housing.door_near(r.building_view()));
     assert!(!p.stock[2].is_empty() && !p.stock[4].is_empty());
-    assert!(r.w.housing.falling.active() > 0 && r.w.forest.active > 0);
+    assert!(r.w.housing.falling.len() > 0 && r.w.forest.active > 0);
     // A released rafter may already have shed a branch during the swing.
     // Require its original body and account for the whole source tree.
     let bodies = |tree: u64| r.w.forest.wood.iter().filter(move |b| b.shape.tree_id == tree);
@@ -163,9 +163,9 @@ fn failure(scene: i32) {
     assert!(stem == post.milligrams() && pieces >= 2 && atoms > 0);
     check_assembly(&r.w.housing);
     restore(r.w, r.eye);
-    let count = r.w.housing.falling.active();
+    let count = r.w.housing.falling.len();
     r.wait(1.4);
-    assert!(total(r.w) == original && r.w.housing.falling.active() < count);
+    assert!(total(r.w) == original && r.w.housing.falling.len() < count);
     println!("  scene {scene}, {}, {swings} swings, {pieces} timber sections, {atoms} atoms, {stem} mg accounted for", item_name(r.w.actions.held));
 }
 fn main() { for scene in 0..3 { failure(scene); } }

@@ -480,10 +480,10 @@ impl World {
                 tree.motion.yield_to(&tree.pose, bump.limb, bump.p, j, bump.drift);
             });
         }
-        for i in 0..self.housing.release.falling.chips.len() {
-            let chip = &self.housing.release.falling.chips[i];
-            let mass = chip.milligrams as f32 * 1e-6;
-            if chip.settled || mass <= 0. {
+        for i in 0..self.housing.release.falling.len() {
+            let chip = &self.housing.release.falling[i].body;
+            let mass = chip.motion.mass;
+            if mass <= 0. {
                 continue;
             }
             let contacts: Vec<_> = chip
@@ -493,11 +493,14 @@ impl World {
                 .step_by(chip.shape.v.len().div_ceil(128).max(1))
                 .flat_map(|a| {
                     let p = chip.pose.point(a.pos());
-                    let v = chip.velocity + cross(chip.omega, p - chip.pose.origin);
+                    let v = chip.motion.velocity_at(&chip.pose, p);
                     people.iter().map(move |&(person, _, drift)| Bump { p, v, mass, radius: 0., limb: -1, person, drift })
                 })
                 .collect();
-            self.debris_hits(dt, &contacts, |w, _, j| w.housing.release.falling.chips[i].velocity += j / mass);
+            self.debris_hits(dt, &contacts, |w, bump, j| {
+                let chip = &mut w.housing.release.falling[i].body;
+                chip.motion.impulse(&chip.pose, bump.p, j);
+            });
         }
     }
     /// A wheel, a rod or a load on a rope hits whoever is in its way.

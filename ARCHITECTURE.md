@@ -95,7 +95,7 @@ Stone has no texture. Each rock, cobble and broken face has one colour, set by `
 
 Stone and the tool share contact work. A chip leaves the same triangle skin used for the next collision. A worn flake has its own shape, removed mineral addresses and residual cracks. The handle uses its original mounting frame, so wear can shorten the working reach. [EdgeWear](Tests/edge_wear.rs) follows the damaged flake through removal, reassembly and reload. [Throw](Tests/throw.rs) checks a spinning projectile, the struck rock, a second throw into wood and a mid-flight save.
 
-A shelter takes a hit through the actual fitted triangle. Its local wood solver can release part of a bearing pole. A support graph propagates the loss to other members. Freed timbers enter the same falling-body solver as a tree. Loose fittings, baskets and their contents retain the corresponding object records. [Ruin](Tests/ruin.rs) verifies all three landscapes.
+A shelter takes a hit through the actual fitted triangle. Its local wood solver can release part of a bearing pole. A support graph propagates the loss to other members. Freed timbers enter the same falling-body solver as a tree. Loose fittings, baskets and their contents retain the corresponding object records. They move through the same solver, so they push timber and rest on roofs and machines. The ground can only keep what lies on it, so an article that stops on top of timber rolls off first. Tools and stones in flight still use the swept path of `flight.rs` until they lose their speed. Small chips keep their own solver. [Ruin](Tests/ruin.rs) verifies all three landscapes.
 
 ## Machines, gas and fire
 

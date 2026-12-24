@@ -1007,6 +1007,34 @@ impl Forest {
         Self::overlaps(trees,wood,own,body,boxes,result,bounds,&moving,None);
         bounds
     }
+    /// A round bar along the longest side, as thick as the other two on average.
+    fn core(shape: &Mesh) -> TimberAxis {
+        let b = shaping::bounds(shape);
+        let s = b.size();
+        let (axis, long, r) = if s.x >= s.y && s.x >= s.z { (X, s.x, (s.y + s.z) * 0.25) }
+            else if s.y >= s.z { (Y, s.y, (s.x + s.z) * 0.25) } else { (Z, s.z, (s.x + s.y) * 0.25) };
+        let half = axis * max(0.0005, long * 0.5 - r);
+        TimberAxis { a: b.mid() - half, b: b.mid() + half, start: r, end: r, limb: -1 }
+    }
+    /// Move a loose thing that is not part of the forest among its timber, and
+    /// wake whatever it shifts. Returns whether it came to rest.
+    pub fn step_among<W: ForestWorld + ?Sized>(w: &mut W, p: &mut Downwood, dt: f32) -> bool {
+        let mut wood = take(&mut w.forest_mut().wood);
+        let neighbors = Self::partners(&w.forest().trees, &mut wood, p, dt, &[]);
+        let settled = p.motion.step(w, &mut p.pose, dt, None, None, &neighbors, &mut wood[..]);
+        let mut woken = false;
+        for b in wood.iter_mut().filter(|b| b.resting && b.motion.disturbed) {
+            b.resting = false;
+            b.motion.wake();
+            b.motion.branches.fit(&b.shape);
+            b.leaves.fit(&b.shape);
+            woken = true;
+        }
+        let f = w.forest_mut();
+        f.wood = wood;
+        if woken { f.rebuild(false); }
+        settled
+    }
     pub(crate) fn segments(body:&Downwood, dt:f32, moving:&mut Vec<Segment>) -> shaping::Extents {
         moving.clear();
         let mut bounds = shaping::Extents::default();
@@ -1024,6 +1052,17 @@ impl Forest {
             bounds.add(hi);
             Segment { local, world, lo, hi, margin }
         }));
+        // A stone or a basket has no limbs. Its long core meets timber for it.
+        if body.shape.limbs.is_empty() && motion.fitted() {
+            let local = Self::core(&body.shape);
+            let world = local.world(&body.pose);
+            let speed = speed + turn * distance(world.a, center).max(distance(world.b, center));
+            let margin = local.start + 0.004 + dt * (speed + 10. * dt);
+            let (lo, hi) = (vmin(world.a, world.b) - margin, vmax(world.a, world.b) + margin);
+            bounds.add(lo);
+            bounds.add(hi);
+            moving.push(Segment { local, world, lo, hi, margin });
+        }
         bounds
     }
     pub(crate) fn overlaps(trees:&[Tree], wood:&[Downwood], own:usize, body:&Downwood,
