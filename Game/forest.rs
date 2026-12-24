@@ -142,9 +142,9 @@ impl Downwood {
     pub fn prime(&mut self) -> bool {
         if self.motion.fitted() { return true; }
         let m = &mut self.motion;
-        let (branches, velocity, omega, quiet, rest) = (take(&mut m.branches), m.velocity, m.omega, m.quiet, m.rest);
+        let (branches, velocity, omega, quiet, rest, soil) = (take(&mut m.branches), m.velocity, m.omega, m.quiet, m.rest, m.soil);
         let ok = m.fit(&self.shape, self.grams);
-        (m.branches, m.velocity, m.omega, m.quiet, m.rest) = (branches, velocity, omega, quiet, rest);
+        (m.branches, m.velocity, m.omega, m.quiet, m.rest, m.soil) = (branches, velocity, omega, quiet, rest, soil);
         ok
     }
     /// The shape gained limbs where it lies. Fit everything that is measured
@@ -170,6 +170,54 @@ impl Downwood {
         if !self.motion.fit(&self.shape, self.grams) { return false; }
         self.motion.branches = prior;
         self.motion.branches.fit(&self.shape)
+    }
+    /// Hit a body where it lies. All that reaches it within one tick adds up in
+    /// its velocity. It stays exactly in place until that beats the hold of
+    /// its bed, and the next tick forgets what did not. True if it moves.
+    pub fn struck(&mut self, point: V3, impulse: V3, work: f32, incoming: f32) -> bool {
+        if !self.resting || !self.prime() { return false; }
+        let quiet = self.motion.quiet;
+        self.motion.receive_strike(&self.pose, point, impulse, work, incoming);
+        let given = (self.motion.velocity, self.motion.omega);
+        if !self.motion.let_go(&self.pose) {
+            (self.motion.velocity, self.motion.omega, self.motion.quiet) = (given.0, given.1, quiet);
+            return false;
+        }
+        let (velocity, omega) = (self.motion.velocity, self.motion.omega);
+        if !self.wake() { self.resting = true; return false; }
+        (self.motion.velocity, self.motion.omega) = (velocity, omega);
+        true
+    }
+    /// A piece that just came loose where it lay. It settles anew, but the
+    /// blow drives it only with what the hold of its bed leaves over.
+    pub fn parted(&mut self, soil: f32, point: V3, impulse: V3, work: f32, incoming: f32) {
+        self.motion.soil = soil;
+        self.motion.receive_strike(&self.pose, point, impulse, work, incoming);
+        if !self.motion.let_go(&self.pose) { (self.motion.velocity, self.motion.omega) = (V3::ZERO, V3::ZERO); }
+        self.motion.soil = 0.;
+    }
+    /// How hard the earth on both sides of the wood holds it, in newtons.
+    fn dug_in<W: TimberWorld + ?Sized>(&self, w: &W) -> f32 {
+        // Undrained shear strength of firm soil, on both faces of the wedge it pushes up.
+        const PASSIVE: f32 = 2. * 8000.;
+        let mut area = 0.;
+        for (i, l) in self.shape.limbs.iter().enumerate().filter(|(_, l)| Forest::solid_limb(l)) {
+            let f = self.motion.branches.frame(&self.pose, i as i32);
+            let (a, b) = (f.point(l.a), f.point(l.b));
+            let across = cross(b - a, Y);
+            // An upright piece is held all round, whichever side is tried.
+            let across = if length_squared(across) > 1.0e-8 { unit(across) } else { X };
+            let n = clamp((distance(a, b) / 0.28) as i32, 1, 44);
+            for k in 0..n {
+                let t = (k as f32 + 0.5) / n as f32;
+                let (p, r) = (blend(a, b, t), blend(l.r0, l.r1, t));
+                let side = across * (r + 0.1);
+                let (q, s) = (p - side, p + side);
+                let depth = min(w.ground(q.x, q.z), w.ground(s.x, s.z)) - p.y + r;
+                area += clamp(depth, 0., 2. * r) * length(b.xz() - a.xz()) / n as f32;
+            }
+        }
+        area * PASSIVE
     }
     /// After a fracture the material points retain their instantaneous
     /// velocity. Refit the inertia around each new mass centre. The rock
@@ -576,7 +624,12 @@ impl Forest {
             Some(w) => { *source = take(&mut w.source); take(&mut w.work.result) }
             None => wood::fracture(source, &hit, gravity, rooted),
         };
-        if result.limb < 0 || (!result.separated && result.failed==0 && result.removed.is_empty()) { return false; }
+        if result.limb < 0 || (!result.separated && result.failed==0 && result.removed.is_empty()) {
+            // It cut nothing, but it can still knock a loose piece away.
+            let moved = body.is_some_and(|b| b.struck(contact.point, unit(contact.motion) * contact.momentum, contact.energy * 0.25, length(contact.motion)));
+            if moved { self.rebuild(false); }
+            return false;
+        }
         let origin = source.tree_id;
         self.last.p = contact.point;
         self.last.energy = result.energy;
@@ -625,13 +678,24 @@ impl Forest {
         }
         if released {
             if prepared.is_none() { loose.wake(); } else if !loose.leaves.points.is_empty() { loose.leaves.fit(&loose.shape); }
-            loose.motion.receive_strike(&loose.pose, contact.point, impulse * 0.45, contact.energy * 0.09, incoming);
+            let (push, work) = (impulse * 0.45, contact.energy * 0.09);
+            if let Some(b) = &body {
+                let share = loose.grams as f32 / (loose.grams + b.grams).max(1) as f32;
+                loose.parted(b.motion.soil * share, contact.point, push, work, incoming);
+            } else { loose.motion.receive_strike(&loose.pose, contact.point, push, work, incoming); }
         }
         // Even when fibres survive, a loose piece can roll or recoil.
         if let Some(b) = &mut body {
-            let (push, work) = if released { (0.16, 0.04) } else { (0.37, 0.07) };
-            if released { b.id = Self::cut_id(&mut self.cuts, origin); }
-            if b.wake() || released { b.motion.receive_strike(&b.pose, contact.point, impulse * push, contact.energy * work, incoming); }
+            if released {
+                b.id = Self::cut_id(&mut self.cuts, origin);
+                let soil = b.motion.soil * b.grams as f32 / (loose.grams + b.grams).max(1) as f32;
+                // The two halves no longer carry each other.
+                b.wake();
+                b.parted(soil, contact.point, impulse * 0.16, contact.energy * 0.04, incoming);
+            } else {
+                b.regrown();
+                b.struck(contact.point, impulse * 0.37, contact.energy * 0.07, incoming);
+            }
         }
         if released {
             self.feedback = if !rooted { "Timber separated" } else { "Branch detached" }.into();
@@ -1031,6 +1095,8 @@ impl Forest {
             if t.stir > 0. { t.leaves = leaves; }
         }
         let mut wood = take(&mut w.forest_mut().wood);
+        // The ground has taken up every blow that did not move a body.
+        for m in wood.iter_mut().filter(|p| p.resting).map(|p| &mut p.motion) { (m.velocity, m.omega) = (V3::ZERO, V3::ZERO); }
         let mut first = wood.len();
         let changed = !wood.is_empty() && Self::tick_wood(w, &mut wood, dt, breeze, &mut first);
         let f = w.forest_mut();
@@ -1049,10 +1115,10 @@ impl Forest {
         }
         let (bed, house) = (w.bed_revision().unwrap_or(0), w.housing_revision());
         let f = w.forest_mut();
-        let earth_moved = f.bed_revision != bed;
+        let (since, earth_moved) = (f.bed_revision, f.bed_revision != bed);
         if earth_moved || f.support_revision != f.revision || f.house_revision != house {
             (f.bed_revision, f.support_revision, f.house_revision) = (bed, f.revision, house);
-            if Self::wake_unsupported(w, wood, earth_moved) { changed = true; *first = 0; }
+            if Self::wake_unsupported(w, wood, earth_moved.then_some(since)) { changed = true; *first = 0; }
         }
         if w.forest().active == 0 && !changed { return false; }
         // Several falling crowns can shed hundreds of pieces. A peer impulse
@@ -1113,7 +1179,8 @@ impl Forest {
     }
     /// Recheck a sleeping pile after its supporting timber is
     /// picked up, its roof collapses, or the soil is dug away.
-    fn wake_unsupported<W: ForestWorld + ?Sized>(w: &W, wood: &mut [Downwood], earth_moved: bool) -> bool {
+    fn wake_unsupported<W: ForestWorld + ?Sized>(w: &W, wood: &mut [Downwood], since: Option<i32>) -> bool {
+        let earth_moved = since.is_some();
         let mut held = vec![true; wood.len()];
         let mut supports = vec![];
         let mut on = vec![];
@@ -1141,6 +1208,12 @@ impl Forest {
         while update {
             update = false;
             for &(i, j) in &supports { if !held[i] && held[j] { held[i] = true; update = true; } }
+        }
+        if let (Some(since), Some(bed)) = (since, w.soil()) {
+            for (p, _) in wood.iter_mut().zip(&held).filter(|(p, held)| p.resting && **held && p.motion.quiet > 0.) {
+                let b = Self::body_bounds(p);
+                if bed.changed_near(b.mid().xz(), 0.5 * length(b.size().xz()) + 0.2, since) { p.motion.soil = p.dug_in(w); }
+            }
         }
         let mut woken = false;
         for (p, _) in wood.iter_mut().zip(held).filter(|(p, held)| p.resting && !held) { p.wake(); woken = true; }
@@ -1206,6 +1279,7 @@ impl Forest {
             if settled { cut.moving = 0; cut.felled = true; p.hinge = -1; }
         }
         p.resting = settled;
+        if settled { p.motion.soil = p.dug_in(w); }
         settled
     }
     /// Bend the leaves of a body that just moved. True if one tore off.

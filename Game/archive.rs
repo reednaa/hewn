@@ -565,10 +565,10 @@ impl<'a> Archive<'a> {
         check(body.shape.tree_id != 0 && body.grams > 0 && Downwood::weigh(&body.shape) == body.grams)?;
         let motion = &mut body.motion;
         if self.reading && !body.resting { check(motion.fit(&body.shape, body.grams))?; }
-        fields!(self; motion.velocity, motion.omega, motion.quiet);
+        fields!(self; motion.velocity, motion.omega, motion.quiet, motion.soil);
         fields!(self; motion.rest.center, motion.rest.tip, motion.rest.time);
         check((0. ..1.).contains(&motion.rest.time))?;
-        check(motion.quiet >= 0. && length(motion.velocity) < 500. && length(motion.omega) < 10000.)?;
+        check(motion.quiet >= 0. && (0. ..1.0e9).contains(&motion.soil) && length(motion.velocity) < 500. && length(motion.omega) < 10000.)?;
         let branches = &mut motion.branches;
         let mut bent = !branches.bends.is_empty();
         fields!(self; bent);

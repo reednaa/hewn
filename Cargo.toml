@@ -84,6 +84,11 @@ path = "Tests/cutting.rs"
 harness = false
 
 [[test]]
+name = "seating"
+path = "Tests/seating.rs"
+harness = false
+
+[[test]]
 name = "progression"
 path = "Tests/progression.rs"
 harness = false

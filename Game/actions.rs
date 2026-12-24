@@ -482,6 +482,11 @@ impl Actions {
         let prior = stroke_pose(from.unwrap_or(e), &own.edge, start, 0., 0.);
         sweep_edge(w, &own.edge, &prior, &stroke_pose(e, &own.edge, end, 0., 0.), (end - start) * Self::PERIOD, true)
     }
+    /// Whether a blow gives a loose object more than friction takes to hold it.
+    pub fn budges(a: &ArtifactRef, hit: &WoodImpact, energy: f32) -> bool {
+        let kg = max(0.001, a.milligrams() as f32 * 1.0e-6);
+        min(0.7 * energy, sq(1.7 * hit.momentum) / (2. * kg)) > crate::timber_dynamics::hold(kg, 0.)
+    }
     pub fn loosen(w: &mut World, a: &ArtifactRef, pose: &shaping::Frame, hit: &WoodImpact, energy: f32) {
         let kg = max(0.001, a.milligrams() as f32 * 1.0e-6);
         let speed = min(5.3, (1.4 * max(0., energy) / kg).sqrt());
@@ -524,10 +529,10 @@ impl Actions {
             s.replace(&at, None);
             let edge = if worn != 0 { "    Edge chipped" } else { "" };
             w.actions.flash_for(format!("Freed {} g of {}{edge}", obj.grams, specimen_name(&obj)), 1.4);
-        } else if (freed || !at.embedded) && work > 0.018 && s.replace(&at, None) {
+        } else if (freed || !at.embedded && Self::budges(&obj, hit, (work - spent) * 0.25)) && work > 0.018 && s.replace(&at, None) {
             Self::loosen(w, &obj, &at.pose, hit, (work - spent) * 0.25);
             w.actions.flash_for(if freed { "Stone freed   Pack full" } else { "Loose stone struck" }, 1.2);
-        } else { w.actions.flash_for(if chipped { "Stone chipped" } else { "Stone still embedded" }, 1.2); }
+        } else { w.actions.flash_for(if chipped { "Stone chipped" } else if at.embedded { "Stone still embedded" } else { "Too heavy to shift" }, 1.2); }
     }
     pub fn resource_strike(w: &mut World, mut hit: WoodImpact, load: &EdgeContact) {
         let at = w.survival.contact(hit.source, hit.face);
@@ -544,14 +549,9 @@ impl Actions {
             f.rebuild(true);
             w.actions.edge.load_wood(&mut hit);
             if f.impact(&hit) { w.actions.flash_for(f.feedback.clone(), 1.2); }
-            else {
-                let free = &mut f.wood[hit.body as usize];
-                let incoming = length(hit.motion);
-                if free.wake() { free.motion.receive_strike(&free.pose, hit.point, unit(hit.motion) * hit.momentum, hit.energy * 0.25, incoming); }
-                f.rebuild(true);
-            }
+            else { f.rebuild(true); }
             w.actions.sound(Cue::Chop);
-        } else if load.normal > 0.1 && w.survival.replace(&at, None) {
+        } else if load.normal > 0.1 && (at.embedded || Self::budges(&obj, &hit, load.normal * 0.14)) && w.survival.replace(&at, None) {
             Self::loosen(w, &obj, &at.pose, &hit, load.normal * 0.14);
             w.actions.sound(Cue::Knock);
         }

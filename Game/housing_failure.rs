@@ -46,7 +46,7 @@ impl<'a> HouseFailure<'a> {
             if share > 0. {
                 let hit = self.hit;
                 let incoming = 2. * hit.energy / max(1.0e-6, hit.momentum);
-                body.motion.receive_strike(&body.pose, hit.point, unit(hit.motion) * (hit.momentum * share), hit.energy * 0.22 * share, incoming);
+                body.parted(0., hit.point, unit(hit.motion) * (hit.momentum * share), hit.energy * 0.22 * share, incoming);
             }
         } else { body.resting = true; }
         self.forest.wood.push(body);

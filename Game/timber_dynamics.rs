@@ -231,6 +231,15 @@ struct Contact {
 }
 
 const GRAVITY: f32 = 9.81;
+/// Coulomb friction of bark and stone on the ground.
+const FRICTION: f32 = 0.72;
+/// Work that must be done on a resting body before it lets go of its bed.
+/// Until it has slid this far, bark, grit and soil only give and spring back.
+/// `soil` is the push in newtons of the earth beside its buried part.
+pub fn hold(kg: f32, soil: f32) -> f32 {
+    const SLIP: f32 = 0.003;
+    (FRICTION * GRAVITY * kg + soil) * SLIP
+}
 /// Contacts are kept within this distance of a surface.
 const SKIN: f32 = 0.0015;
 
@@ -275,6 +284,8 @@ pub struct TimberDynamics {
     /// The limb end farthest from the mass centre.
     tip: V3, reach2: f32, envelope: f32,
     pub mass: f32, pub quiet: f32, pub rest: Rest,
+    /// Newtons with which the earth beside its buried part holds a resting body.
+    pub soil: f32,
     pub local_center: V3, pub velocity: V3, pub omega: V3,
     pub reaction: V3, pub moment: V3,
     pub angle_change: f32, pub impact_impulse: f32,
@@ -288,7 +299,7 @@ impl Default for TimberDynamics {
     fn default() -> Self {
         let none = TimberStrike::default();
         TimberDynamics { tensor: Matrix::default(), inverse: Matrix::default(), support: vec![], woody: 0, corners: vec![], bark: Bark::default(), skins: vec![],
-            contacts: vec![], tip: V3::ZERO, reach2: 0., envelope: 0., mass: 0., quiet: 0., rest: Rest::default(), local_center: V3::ZERO, velocity: V3::ZERO,
+            contacts: vec![], tip: V3::ZERO, reach2: 0., envelope: 0., mass: 0., quiet: 0., rest: Rest::default(), soil: 0., local_center: V3::ZERO, velocity: V3::ZERO,
             omega: V3::ZERO, reaction: V3::ZERO, moment: V3::ZERO, angle_change: 0., impact_impulse: 0., stone_hit: none, soil_hit: none,
             house_hit: none, timber_hit: none, house_face: -1, disturbed: false, branches: BranchStrain::default(), strikes: vec![] }
     }
@@ -519,13 +530,19 @@ impl TimberDynamics {
             other_arm = t.p - motion.center(&peer.pose);
             other_point = local(&peer.pose, t.p - peer.pose.origin);
             relative -= motion.branch_velocity(&peer.pose, peer.peer.limb, t.p);
-            resting = Some(peer.resting);
+            resting = Some((peer, motion));
         }
         let impact = dot(t.n, relative);
+        // A body at rest that this contact cannot shift is met as fixed.
+        let coupled = resting.is_some_and(|(peer, motion)| !peer.resting || impact < 0. && {
+            let theirs = motion.response(&motion.spin(&peer.pose), &peer.pose, peer.peer.limb, other_arm, other_point, t.n);
+            let j = -1.105 * impact / (theirs + self.response(&self.spin(pose), pose, t.limb, arm, body_point, t.n));
+            0.5 * j * j * theirs > hold(motion.mass, motion.soil)
+        });
         let target = if impact < -0.72 { -0.105 * impact } else { 0. };
         out.push(Contact { arm, normal: t.n, tangent: V3::ZERO, gap: t.gap, target, normal_impulse: 0., radius: t.radius, approach: -impact,
             normal_response: 0., limb: t.limb, house: t.house, neighbor: t.neighbor, stone: t.stone,
-            coupled: resting.is_some_and(|resting| !resting || -impact > 0.36), material: t.material, body_point, other_arm, other_point });
+            coupled, material: t.material, body_point, other_arm, other_point });
     }
     fn gather<W: TimberWorld + ?Sized, P: Peers + ?Sized>(&mut self, w: &W, pose: &Frame, mut contact: Option<&mut StumpSurface>, dt: f32,
         neighbors: &[TimberNeighbor], peers: &mut P) {
@@ -630,6 +647,7 @@ impl TimberDynamics {
     /// response. Meshes, contact history and fracture skins stay in place.
     pub(crate) fn copy_response(&mut self, source:&Self) {
         self.mass = source.mass;
+        self.soil = source.soil;
         self.local_center = source.local_center;
         self.velocity = source.velocity;
         self.omega = source.omega;
@@ -705,7 +723,7 @@ impl TimberDynamics {
                     let slip = v - n * dot(v, n);
                     let mut next = c.tangent;
                     if length_squared(slip) > 1.0e-14 { next -= slip / response(self, peers, c, unit(slip)); }
-                    let bound = 0.72 * c.normal_impulse;
+                    let bound = FRICTION * c.normal_impulse;
                     if length_squared(next) > bound * bound { next = unit(next) * bound; }
                     converged &= j == 0. && next == c.tangent;
                     push(self, peers, c, next - c.tangent);
@@ -835,6 +853,17 @@ impl TimberDynamics {
         if !(approach > 0.) { return V3::ZERO; }
         let limit = 1.105 * approach / self.response(&self.spin(pose), pose, -1, point - self.center(pose), V3::ZERO, n);
         self.bounded_impulse(pose, point, n * size.min(limit), work)
+    }
+    /// Take the hold of its bed out of what a body at rest was just given.
+    /// False if nothing is left to move it.
+    pub fn let_go(&mut self, pose: &Frame) -> bool {
+        let given = 0.5 * (self.mass * length_squared(self.velocity) + dot(self.omega, self.inertia(pose, self.omega)));
+        let left = given - hold(self.mass, self.soil);
+        if !(left > 0.) { return false; }
+        let share = (left / given).sqrt();
+        self.velocity *= share;
+        self.omega *= share;
+        true
     }
     /// Drag and collisions on a spray share the same generalized velocity
     /// as bark contact. Stop the reaction at zero incident speed so the

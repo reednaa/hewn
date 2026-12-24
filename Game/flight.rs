@@ -60,7 +60,7 @@ impl FreeImpact {
             }
         }
         let resistance = object.milligrams() as f32 * 1.0e-6 * if source.embedded { 3.8 } else { 0.15 };
-        if hit.energy > resistance && w.survival.replace(&source, None) {
+        if hit.energy > resistance && (source.embedded || Actions::budges(&object, hit, (hit.energy - resistance) * 0.24)) && w.survival.replace(&source, None) {
             Actions::loosen(w, &object, &source.pose, hit, (hit.energy - resistance) * 0.24);
         }
         true
