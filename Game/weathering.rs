@@ -74,6 +74,14 @@ pub(crate) fn wood(w: &mut World, batch: u64) {
     fitted(w, batch);
     dropped(w, batch);
 }
+/// Rot a piece by `n` grades. Returns whether it now shows moss and fungi.
+fn soften(m: &mut Mesh, n: u8, id: u64, pose: &shaping::Frame) -> bool {
+    let firm = m.decay < woodland::SOFT;
+    m.decay = m.decay.saturating_add(n);
+    firm && m.decay >= woodland::SOFT && woodland::fruit(m, &mut RNG::new(id as u32), overhead(pose))
+}
+/// Straight up, as seen from a piece that lies in this pose.
+pub(crate) fn overhead(pose: &shaping::Frame) -> V3 { v3(pose.x.y, pose.y.y, pose.z.y) }
 fn turn(id: u64, batch: u64) -> bool { (id ^ id >> 17) % 16 == batch }
 
 /// Trunks and branches on the ground.
@@ -88,13 +96,8 @@ fn lying(w: &mut World, batch: u64) {
         let p = b.shape.limbs.first().map_or(b.pose.origin, |l| b.pose.point((l.a + l.b) * 0.5));
         let n = grades(life(species(&b.shape), radius, true, Contact::Lying, exposure(w, p, damp(w, p.xz()))), b.id, age);
         if n == 0 { return true; }
-        let firm = b.shape.decay < woodland::SOFT;
-        b.shape.decay = b.shape.decay.saturating_add(n);
         softer = true;
-        if firm && b.shape.decay >= woodland::SOFT && b.record.is_none() {
-            let above = v3(b.pose.x.y, b.pose.y.y, b.pose.z.y);
-            if woodland::fruit(&mut b.shape, &mut RNG::new(b.id as u32), above) { b.grams = Downwood::weigh(&b.shape); shown = true; }
-        }
+        if soften(&mut b.shape, n, b.id, &b.pose) { b.regrown(); shown = true; }
         // The next bend measures the weaker section afresh.
         for bend in &mut b.motion.branches.bends { bend.limits.clear(); bend.layout = None; }
         if let Some(a) = &mut b.record { Arc::make_mut(a).shape.decay = b.shape.decay; }
@@ -121,12 +124,11 @@ fn lying(w: &mut World, batch: u64) {
         let n = grades(life(species(&t.shape), radius, true, Contact::Lying, Exposure { wet, roofed: false, drowned: false, flow: 0. }), t.shape.tree_id, age);
         if n == 0 { continue; }
         let t = &mut w.forest.trees[k];
-        let firm = t.shape.decay < woodland::SOFT;
-        t.shape.decay = t.shape.decay.saturating_add(n);
         struck = true;
-        if firm && t.shape.decay >= woodland::SOFT {
-            let id = t.shape.tree_id;
-            if woodland::fruit(&mut t.shape, &mut RNG::new(id as u32), Y) { grown.push(k..k + 1); }
+        let id = t.shape.tree_id;
+        if soften(&mut t.shape, n, id, &shaping::Frame::default()) {
+            if !t.leaves.points.is_empty() { t.leaves.fit(&t.shape); }
+            grown.push(k..k + 1);
         }
     }
     // A blow that was worked out on the harder wood no longer holds.
@@ -191,7 +193,7 @@ fn sprout(w: &mut World, k: usize) -> bool {
 /// Members and lashings of everything that was built.
 fn fitted(w: &mut World, batch: u64) {
     let mut nodes = std::mem::take(&mut w.housing.structure.nodes);
-    let mut weaker = false;
+    let (mut weaker, mut shown) = (false, false);
     for j in &mut nodes {
         let id = j.article().id;
         if !turn(id, batch) { continue; }
@@ -202,8 +204,9 @@ fn fitted(w: &mut World, batch: u64) {
             let n = grades(life(species(&a.shape), radius, !a.shape.limbs.is_empty(), if j.parent == 0 { Contact::Foot } else { Contact::Clear }, open), id, w.age);
             if n > 0 {
                 let before = treeparts::timber(&a.shape).strength;
+                let pose = j.pose;
                 let a = Arc::make_mut(j.member.as_mut().unwrap());
-                a.shape.decay = a.shape.decay.saturating_add(n);
+                shown |= soften(&mut a.shape, n, id, &pose);
                 // A lashed member fails at its cord, one on the ground by itself.
                 if j.cord.is_none() { j.capacity *= treeparts::timber(&a.shape).strength / before; }
                 weaker = true;
@@ -222,6 +225,7 @@ fn fitted(w: &mut World, batch: u64) {
         }
     }
     w.housing.structure.nodes = nodes;
+    if shown { w.housing.rebuild(); }
     // Most members only soften a little. Move nothing until one gives way.
     if weaker {
         let mut frame = std::mem::take(&mut w.housing.structure);
@@ -252,13 +256,17 @@ fn fitted(w: &mut World, batch: u64) {
 /// balance: as much falls there as rots away, so its finds stay as they are.
 fn dropped(w: &mut World, batch: u64) {
     let mut nodes = std::mem::take(&mut w.survival.nodes);
-    let mut gone = Vec::new();
+    let mut changed = Vec::new();
     for (k, n) in nodes.iter_mut().enumerate() {
         if !n.dropped || k as u64 % 16 != batch || n.objects.is_empty() { continue; }
         let open = exposure(w, n.p, damp(w, n.p.xz()));
         let age = w.age;
         let count = n.objects.len();
+        // The slope below is only a cache. What stays on the wood must not hang on it.
+        let poses: Vec<_> = n.objects.iter().map(|a| crate::world::forage::resting_frame(n, a, V2::ZERO)).collect();
+        let (mut poses, mut shown) = (poses.into_iter(), false);
         n.objects.retain_mut(|a| {
+            let pose = poses.next().unwrap();
             let fibre = matches!(a.item, Item::Fibre | Item::Cord);
             if !fibre && !grained(&a.shape) { return true; }
             let kind = if fibre { Species::Pine } else { species(&a.shape) };
@@ -267,14 +275,19 @@ fn dropped(w: &mut World, batch: u64) {
             let rot = a.shape.decay.saturating_add(add);
             // A tool or a panel falls apart no further than its softest wood.
             let whole = !fibre && !matches!(a.item, Item::Stick | Item::Log);
-            if rot < DUST || whole { Arc::make_mut(a).shape.decay = min(rot, DUST - 1); return true; }
+            if rot < DUST || whole {
+                let add = min(rot, DUST - 1) - min(a.shape.decay, DUST - 1);
+                let id = a.id;
+                shown |= soften(&mut Arc::make_mut(a).shape, add, id, &pose);
+                return true;
+            }
             w.forest.returned[0] += a.milligrams();
             false
         });
-        if n.objects.len() != count { gone.push(k); }
+        if n.objects.len() != count || shown { changed.push(k); }
     }
     w.survival.nodes = nodes;
-    for k in gone { w.survival.redraw(k); }
+    for k in changed { w.survival.redraw(k); }
 }
 
 /// Pieces recovered from a weathered object are as soft as the object was.

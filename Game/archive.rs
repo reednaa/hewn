@@ -1257,10 +1257,10 @@ pub fn resume(fresh: &mut World, eye: &mut Eye, time: &mut f32, bytes: &[u8]) ->
 }
 /// The generator that grew the world of a save, if its header can be read.
 pub fn grown_by(bytes: &[u8]) -> Option<i32> {
-    let magic = 0x5357424di32.to_le_bytes();
-    let at = bytes.get(..32)?.windows(4).position(|w| w == magic)?;
+    // The seed can hold any number, so the header is read by place.
+    let at = if world_seed(bytes).is_some() { 16 } else { 0 };
     let word = |i: usize| bytes.get(at + 4 * i..at + 4 * i + 4).map(|b| i32::from_le_bytes(b.try_into().unwrap()));
-    (word(1)? == VERSION).then(|| word(2)).flatten().filter(|r| (WorldSpec::REVISION..=WorldSpec::NEWEST).contains(r))
+    (word(0)? == 0x5357424d && word(1)? == VERSION).then(|| word(2)).flatten().filter(|r| (WorldSpec::REVISION..=WorldSpec::NEWEST).contains(r))
 }
 pub fn load(path: &Path) -> Res<Bytes> {
     let file = std::fs::File::open(path).map_err(|_| Error::new("No save for this landscape"))?;
@@ -1279,4 +1279,17 @@ pub fn store(path: &Path, data: &[u8]) -> Res {
         std::fs::rename(&temp, path)
     };
     write().map_err(|_| Error::new("Could not write save"))
+}
+
+#[cfg(test)]
+mod header_checks {
+    use super::*;
+    #[test]
+    fn a_seed_cannot_pass_for_the_header() {
+        for seed in [7u64, 0x5357424d, 0x5357424d << 32, 0x0000001b_5357424d] {
+            let mut bytes = Bytes::new();
+            for word in [GENERATED_MAGIC as u32, GENERATED_FORMAT as u32, seed as u32, (seed >> 32) as u32, 0x5357424d, VERSION as u32, WorldSpec::WOODS as u32] { bytes.extend_from_slice(&word.to_le_bytes()); }
+            assert_eq!((world_seed(&bytes), grown_by(&bytes)), (Some(seed), Some(WorldSpec::WOODS)));
+        }
+    }
 }

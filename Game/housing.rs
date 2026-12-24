@@ -468,7 +468,7 @@ impl Housing {
         found
     }
 
-    fn rebuild(&mut self) {
+    pub(crate) fn rebuild(&mut self) {
         use house_art::Assembly;
         let Housing { contact, members, solids, houses, structure, .. } = self;
         contact.clear();

@@ -53,7 +53,7 @@ Choose **First Aid → Make Bandage** with two pieces of fibre and one cord, or 
 
 ### Break wood by hand
 
-Thin wood needs no axe. Aim at a bush stem, a bough, a sapling or a stick within reach and **hold E** to bend it until it snaps. The prompt appears only where two hands stand a chance, up to about 3 cm for green wood. Oak holds longer than willow, and rotten wood gives way sooner. Keep pulling if the fibres start to tear. A crack stays in the wood even if you let go. A stick broken off a plant goes into your pack if there is room.
+Thin wood needs no axe. Aim at a bush stem, a bough, a sapling or a stick within reach and **hold E** to bend it until it snaps. The prompt appears only where two hands stand a chance, up to about 3 cm for green wood. Oak holds longer than willow, and rotten wood gives way sooner. Keep pulling if the fibres start to tear. A crack stays in the wood even if you let go. A stick broken off a plant goes into your pack if there is room. Sticks shaped at the bench break by the same rule.
 
 ### Remove branches
 
@@ -276,6 +276,8 @@ The land slowly takes back every change. Footprints close within minutes, chips 
 
 - Line a pit with boards, logs or stone and its walls stay up. Put a roof over it to keep the soil dry.
 - Wood rots where it is wet. Keep timber off the ground and under a roof. Oak lasts more than twice as long as pine.
+- Moss and shelf fungi mark logs and stumps that have gone soft.
+- Leave the stump of a hazel or willow alive and it grows new poles.
 - Look at a fitted piece with empty hands to read its condition and the cause.
 
 Time stands still while the game is closed.

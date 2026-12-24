@@ -354,7 +354,7 @@ mod checks {
     #[test]
     fn wide_lands_have_wide_biomes() {
         const STEP: f32 = 10.;
-        let poor: Vec<String> = (1..=100u64).filter_map(|seed| {
+        let survey = |seed: u64| {
             let mut g = WorldGenerator::revised(seed, WorldSpec::WIDE);
             g.generate();
             let e = Ecology::new(&g);
@@ -362,21 +362,28 @@ mod checks {
             let at = |i: usize| v2((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) * STEP - 0.5 * n as f32 * STEP;
             let map: Vec<Option<Biome>> = (0..n * n).map(|i| { let s = e.site(at(i)); (s.dry >= 0.31).then(|| e.biome(at(i), &s)) }).collect();
             let kinds = Biome::ALL.iter().filter(|b| map.iter().filter(|m| **m == Some(**b)).count() >= 25).count();
-            let (mut seen, mut wide) = (vec![false; n * n], 0);
+            let (mut seen, mut wide) = (vec![false; n * n], [false; Biome::ALL.len()]);
             for first in 0..n * n {
                 if seen[first] || map[first].is_none() { continue; }
-                let (mut lo, mut hi, mut list) = ((n, n), (0, 0), vec![first]);
+                let (mut lo, mut hi, mut list, mut cells) = ((n, n), (0, 0), vec![first], 0);
                 seen[first] = true;
                 while let Some(i) = list.pop() {
                     let (x, z) = (i % n, i / n);
+                    cells += 1;
                     (lo, hi) = ((lo.0.min(x), lo.1.min(z)), (hi.0.max(x), hi.1.max(z)));
                     let next = [(x > 0).then(|| i - 1), (x + 1 < n).then(|| i + 1), (z > 0).then(|| i - n), (z + 1 < n).then(|| i + n)];
                     for j in next.into_iter().flatten() { if !seen[j] && map[j] == map[first] { seen[j] = true; list.push(j); } }
                 }
-                if (hi.0 - lo.0).max(hi.1 - lo.1) as f32 * STEP >= 200. { wide += 1; }
+                if (hi.0 - lo.0).max(hi.1 - lo.1) as f32 * STEP >= 200. && cells as f32 * sq(STEP) > 10000. { wide[Biome::ALL.iter().position(|b| Some(*b) == map[first]).unwrap()] = true; }
             }
+            let wide = wide.iter().filter(|w| **w).count();
             (kinds < 5 || wide < 2).then(|| format!("seed {seed}: {kinds} biomes, {wide} of them over 200 m across"))
-        }).collect();
+        };
+        // Each seed stands alone, so four threads share them out.
+        let poor: Vec<String> = std::thread::scope(|s| {
+            let parts: Vec<_> = (1..=4u64).map(|k| { let survey = &survey; s.spawn(move || (k..=100).step_by(4).filter_map(survey).collect::<Vec<_>>()) }).collect();
+            parts.into_iter().flat_map(|p| p.join().unwrap()).collect()
+        });
         assert!(poor.is_empty(), "{}", poor.join("\n"));
     }
 }

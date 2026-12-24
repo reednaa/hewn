@@ -125,14 +125,15 @@ impl World {
             && !self.party.players.iter().any(|p| p.id != id && p.present() && distance(p.body.view.p.xz(), q) < 0.55)
     }
     pub fn spawn_near(&self, origin: Eye, host: Eye, id: u64) -> Res<Eye> {
-        for ring in 0..50 {
+        // Stand clear of canes and boughs if there is such a place.
+        for (free, ring) in [true, false].into_iter().flat_map(|free| (0..50).map(move |ring| (free, ring))) {
             for k in 0..24 {
                 let q = origin.p.xz() + radial(k as f32 * TAU / 24.).xz() * (ring as f32 * 0.45);
                 if (id != HOST && distance(q, host.p.xz()) < 0.8) || !self.free_spawn(q, id) {
                     continue;
                 }
                 let p = up(q, self.floor(q) + 1.58);
-                if !Actions::clear(self, p - Y * 1.42, p + Y * 0.17) {
+                if !Actions::clear(self, p - Y * 1.42, p + Y * 0.17) || free && self.tangle(q) > 0.05 {
                     continue;
                 }
                 let mut e = origin;

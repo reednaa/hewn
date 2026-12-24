@@ -138,8 +138,8 @@ pub(crate) fn trunks(w: &mut World, area: &Area, stems: &[Sprout]) {
             bare(&mut shape, 0.014);
             if fall(w, shape, up(p, g.height(p)), direction, height, true) {
                 if let Some(b) = w.forest.wood.last_mut() && b.id == id && b.shape.decay >= woodland::SOFT {
-                    let above = v3(b.pose.x.y, b.pose.y.y, b.pose.z.y);
-                    if woodland::fruit(&mut b.shape, &mut r, above) { b.grams = Downwood::weigh(&b.shape); }
+                    let above = crate::weathering::overhead(&b.pose);
+                    if woodland::fruit(&mut b.shape, &mut r, above) { b.regrown(); }
                 }
                 break;
             }

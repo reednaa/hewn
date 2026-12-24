@@ -136,6 +136,20 @@ impl Downwood {
         (m.branches, m.velocity, m.omega, m.quiet) = (branches, velocity, omega, quiet);
         ok
     }
+    /// The shape gained limbs where it lies. Fit everything that is measured
+    /// from it, as loading a save would, and leave its rest and bends alone.
+    pub fn regrown(&mut self) {
+        self.grams = Self::weigh(&self.shape);
+        if let Some(a) = &mut self.record { std::sync::Arc::make_mut(a).shape = self.shape.clone(); }
+        if !self.leaves.points.is_empty() { self.leaves.fit(&self.shape); }
+        if !self.motion.branches.bends.is_empty() { self.motion.branches.fit(&self.shape); }
+        if self.motion.fitted() {
+            let rest = self.motion.rest;
+            self.motion.mass = 0.;
+            self.prime();
+            self.motion.rest = rest;
+        }
+    }
     pub fn wake(&mut self) -> bool {
         self.resting = false;
         self.stir = 0.;

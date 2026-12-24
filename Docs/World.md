@@ -25,6 +25,11 @@ The three earlier landscapes remain accessible in Game.
 Each biome splits into stands with one leading species and one age. Nature takes back
 footprints, chips and unprotected holes. A hole lasts if boards, stones or a roof protect it.
 
+Trees drop litter: about 3 cm under oaks and pines, 4 cm under firs and 2 cm under
+birches. It is soft underfoot, can be dug, and returns after it is cleared. Cut hazel
+and willow send up new shoots from the stump. Moss and shelf fungi mark wood that has
+rotted soft.
+
 ## The first playable region
 
 Each seed chooses a terrain family, broad relief, climate, channel path,

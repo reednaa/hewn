@@ -172,6 +172,68 @@ fn forest_floor() {
     elapse(&mut w, 6.);
     println!("  {before} bare places in the woods, {} after six hours", gone(&w));
     assert!(before == 60 && gone(&w) < 20 && w.bed.conserved(&w.tool.inventory()));
+    // It is leaves again, not loam at the old height.
+    let soft = deep.iter().filter(|&&id| { let c = &w.bed.cells[id as usize]; c.cover() == LITTER && c.bearing().pressure < 20000. }).count();
+    assert!(soft > 40, "only {soft} of 60 places have their litter back");
+}
+/// Every log that goes soft shows it, whoever put it there. Its fungi weigh
+/// nothing extra, and a reload on the way changes nothing.
+fn fungi() {
+    let mut w = world();
+    let at = plot(&w, 0);
+    let log = |id: u64, r: f32| {
+        let mut m = Mesh { decay: hewn::woodland::SOFT - 1, ..Default::default() };
+        treeparts::record(&mut m, id);
+        let stem = treeparts::rod(&mut m, -1, TreeRole::Trunk, -Y * 0.5, Y * 0.5, r, r * 0.9, 8, 0x8a6446, Species::Pine);
+        treeparts::rod(&mut m, stem, TreeRole::Branch, Y * 0.2, Y * 0.4 + X * 0.6, r * 0.8, r * 0.6, 8, 0x8a6446, Species::Pine);
+        treeparts::to_artifact(&m, id).unwrap()
+    };
+    // Shed by a tree, put down after a haul, and dropped from the pack.
+    for (k, id) in [(0, 9001u64), (1, 9002)] {
+        let a = log(id, 0.06);
+        let p = at + v2(k as f32 * 2., 0.);
+        let pose = shaping::Frame { origin: up(p, w.ground(p.x, p.y) + 0.06), x: Y, y: X, z: -Z };
+        let mut b = Downwood { shape: a.shape.clone(), pose, grams: a.grams, id, record: (k == 1).then(|| a.clone()), ..Default::default() };
+        assert!(b.wake());
+        // One bough is still under strain.
+        b.motion.branches.bends[0].angle = Z * 0.1;
+        b.motion.branches.refresh();
+        b.resting = true;
+        w.forest.wood.push(b);
+    }
+    let spot = at + v2(0., 2.);
+    let spot = up(spot, w.ground(spot.x, spot.y));
+    assert!(w.survival.drop(spot, log(9003, 0.05), v2(1., 0.)) >= 0);
+    fn shapes(w: &World) -> Vec<&Mesh> {
+        w.forest.wood.iter().filter(|b| b.id > 9000 && b.id < 9003).map(|b| &b.shape)
+            .chain(w.survival.nodes.iter().flat_map(|n| &n.objects).filter(|a| a.id == 9003).map(|a| &a.shape)).collect()
+    }
+    let shelves = |w: &World| shapes(w).iter().map(|m| m.limbs.iter().filter(|l| l.role == TreeRole::Foliage).count()).collect::<Vec<_>>();
+    let mass = |w: &World| shapes(w).iter().map(|m| treeparts::milligrams(m)).collect::<Vec<_>>();
+    let before = mass(&w);
+    assert!(shelves(&w) == [0, 0, 0]);
+    let eye = w.spawn;
+    // One step seats the dropped log on the ground.
+    w.step(eye, 1. / 60.);
+    let bytes = archive::capture(&mut w, eye, 0.).unwrap();
+    let mut copy = world();
+    let (mut e, mut t) = (Eye::default(), 0.);
+    archive::resume(&mut copy, &mut e, &mut t, &bytes).unwrap();
+    for x in [&mut w, &mut copy] { elapse(x, 1.5); }
+    println!("Shelves on a shed, a hauled and a dropped log: {:?}", shelves(&w));
+    assert!(shelves(&w).iter().all(|n| *n > 3) && mass(&w) == before, "{before:?} became {:?}", mass(&w));
+    for b in w.forest.wood.iter().filter(|b| b.id > 9000 && b.id < 9003) {
+        assert!(b.grams == Downwood::weigh(&b.shape) && b.motion.branches.owner.len() == b.shape.limbs.len());
+        assert!((b.motion.branches.bends[0].angle - Z * 0.1) == V3::ZERO, "the bough sprang back");
+    }
+    let (one, two) = (archive::capture(&mut w, eye, 0.).unwrap(), archive::capture(&mut copy, e, t).unwrap());
+    assert!(one == two, "a reload changed {} of {} bytes", one.iter().zip(&two).filter(|(a, b)| a != b).count(), one.len());
+    // Woken up, both go on alike.
+    for x in [&mut w, &mut copy] {
+        for b in x.forest.wood.iter_mut().filter(|b| b.id > 9000 && b.id < 9003) { b.pose.origin.y += 0.3; assert!(b.wake()); }
+        for _ in 0..90 { x.step(eye, 1. / 60.); }
+    }
+    assert!(archive::capture(&mut w, eye, 0.).unwrap() == archive::capture(&mut copy, eye, 0.).unwrap(), "a reload changed the fall of a log");
 }
 /// A hazel cut to its stool grows back, shoot by shoot, and a dead one never does.
 fn coppice() {
@@ -333,7 +395,7 @@ fn main() {
     let begin = std::time::Instant::now();
     rot();
     std::thread::scope(|s| {
-        let jobs: [fn(); 9] = [forest_floor, holes, prints, cut_grass, chips, posts, reload, classic, coppice];
+        let jobs: [fn(); 10] = [fungi, forest_floor, holes, prints, cut_grass, chips, posts, reload, classic, coppice];
         let threads: Vec<_> = jobs.into_iter().map(|j| s.spawn(j)).collect();
         for t in threads { t.join().unwrap(); }
     });

@@ -152,6 +152,7 @@ pub const SOFT: u8 = 131;
 /// Shelves of fungus and a coat of moss on soft wood, for whoever wants to
 /// know where a log gives way first. `above` is up as the wood lies.
 /// They are part of the wood: a cut shares them out and a carried log keeps them.
+/// They feed on it too, so all their weight comes out of the limb they grow on.
 pub fn fruit(g: &mut Mesh, r: &mut RNG, above: V3) -> bool {
     let stout = |l: &TreeLimb| matches!(l.role, TreeRole::Trunk | TreeRole::Branch | TreeRole::Extension) && l.r0 > 0.035 && l.net_volume == 0.;
     let hosts: Vec<usize> = (0..g.limbs.len()).filter(|&i| stout(&g.limbs[i])).collect();
@@ -196,6 +197,10 @@ pub fn fruit(g: &mut Mesh, r: &mut RNG, above: V3) -> bool {
             }
         }
         treeparts::foliage(g, host as i32, foot, first);
+        let shelf = g.limbs.len() - 1;
+        let grams = g.limbs[shelf].grams.min(g.limbs[host].grams - 1);
+        g.limbs[shelf].set_mass(grams as i64 * 1000);
+        g.limbs[host].grams -= grams;
     }
     true
 }
@@ -235,9 +240,10 @@ mod checks {
     #[test]
     fn soft_wood_shows() {
         let mut m = grow(9, SOFT, |m, r| tree(m, Species::Oak, r, V3::ZERO, 6., 0x5f8a3c, 1));
-        let (limbs, corners) = (m.limbs.len(), m.v.len());
+        let (limbs, corners, mass) = (m.limbs.len(), m.v.len(), treeparts::milligrams(&m));
         assert!(fruit(&mut m, &mut RNG::new(4), X) && treeparts::valid(&m));
         assert!(m.limbs.len() >= limbs + 3 && m.v.len() > corners);
+        assert!(treeparts::milligrams(&m) == mass, "fungi grew out of nothing");
         assert!(!fruit(&mut m, &mut RNG::new(4), X), "fungus grew on fungus");
     }
     #[test]
