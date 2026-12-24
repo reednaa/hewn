@@ -130,6 +130,10 @@ impl Storage {
         for id in keep { next.inv.prefer(id); }
         Ok(next)
     }
+    /// What a basket would use up, with the ribs cut to length.
+    pub fn supplies(inv: &Inventory) -> Stock {
+        match Self::ribs(inv) { Ok(cut) if cut.cuts() => cut.inv.stock().to_vec(), _ => inv.stock().to_vec() }
+    }
     /// Whether the pack holds a basket, with any wood that has to be cut.
     pub fn ready(inv: &Inventory) -> bool {
         match Self::ribs(inv) { Ok(cut) if cut.cuts() => cut.inv.has_cost(Self::cost()), _ => inv.has_cost(Self::cost()) }

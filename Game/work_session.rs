@@ -107,13 +107,15 @@ pub mod work {
         }
         // Wood of the wrong length is cut to the length of the role first.
         let pinned = |role: &Role, id: u64| if role.from >= 0 { job.done.get(role.from as usize).copied().unwrap_or(0) } else { id };
+        let first = job.choose(bag, &s.target, target, 0).map_or(0, |a| a.id);
+        let taken = [first];
         for (k, role, id, needed) in [(0, &s.target, target, true), (1, &s.tool, tool, s.needs_tool())] {
-            if !needed || !matches!(role.kind, Item::Stick | Item::Log) || job.choose(bag, role, id, 0).is_some() { continue; }
+            if !needed || !matches!(role.kind, Item::Stick | Item::Log) || job.choose(bag, role, id, if k == 1 { first } else { 0 }).is_some() { continue; }
             let only = Some(pinned(role, id)).filter(|&id| id != 0);
-            match crate::cutting::outfit(bag, &[], &[(crate::cutting::Purpose::Role(*role), 1)], &[], only) {
+            match crate::cutting::outfit(bag, &[], &[(crate::cutting::Purpose::Role(*role), 1)], if k == 1 { &taken } else { &[] }, only) {
                 Ok(cut) => {
                     let piece = cut.pieces[0].id;
-                    let (mut s, mut pins) = (s.clone(), [target, tool]);
+                    let (mut s, mut pins) = (s.clone(), [if k == 1 { first } else { target }, tool]);
                     pins[k] = piece;
                     if k == 0 { s.target.from = -1; } else { s.tool.from = -1; }
                     let mut done = Attempt::default();

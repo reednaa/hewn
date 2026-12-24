@@ -38,7 +38,7 @@ impl FreeImpact {
                 if struck { w.update_cover(); }
                 struck
             }
-            Impact::Tree => w.forest.impact(&hit),
+            Impact::Tree => w.forest.impact(&hit) || w.forest.last.shoved,
             Impact::Source => Self::strike_source(w, &hit),
             Impact::Basket => Storage::impact(w, &hit, |w, object, pose, joules| Actions::loosen(w, &object, &pose, &hit, joules)),
             _ => false,

@@ -284,7 +284,7 @@ fn fabricate(w: &mut World, e: Eye, first: u64, form: Form) -> Build<ArtifactRef
     let mut waste = Stock::new();
     let (mut next, out, mut rest);
     if woven || matches!(form, Form::Wattle | Form::Thatch) {
-        rest = cutting::missing(inv, &[], &[(Purpose::Rail, 2)]).map_err(|why| if why.is_empty() { "Bring two lengths of wood for the rails" } else { why })?;
+        rest = cutting::packed(inv, &[(Purpose::Rail, 2)]).map_err(|why| if why.is_empty() { "Bring two lengths of wood for the rails" } else { why })?;
         next = std::mem::take(&mut rest.inv);
         out = weave(&next, form)?;
         for a in &out.parts { next.take_id(a.id).ok_or("Missing a component")?; }
@@ -346,7 +346,7 @@ fn fabricate(w: &mut World, e: Eye, first: u64, form: Form) -> Build<ArtifactRef
     Ok(out)
 }
 fn backpack(w: &mut World) -> Build<()> {
-    match cutting::missing(&w.survival.inv, &[], &[(Purpose::Handle, 2)]) {
+    match cutting::packed(&w.survival.inv, &[(Purpose::Handle, 2)]) {
         Ok(cut) if cut.cuts() => {
             let mut done = Ok(());
             cutting::work_with(w, cut, |w| {

@@ -245,9 +245,11 @@ pub struct ForestDamage {
     pub removed: i32, pub grams: i32, pub failed: i32, pub links: i32,
     pub tree: i32, pub body: i32,
     pub released: bool,
+    /// It cut nothing, but it moved a loose piece.
+    pub shoved: bool,
 }
 impl Default for ForestDamage {
-    fn default() -> Self { ForestDamage { p: V3::ZERO, energy: 0., removed: 0, grams: 0, failed: 0, links: 0, tree: -1, body: -1, released: false } }
+    fn default() -> Self { ForestDamage { p: V3::ZERO, energy: 0., removed: 0, grams: 0, failed: 0, links: 0, tree: -1, body: -1, released: false, shoved: false } }
 }
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Landing {
@@ -627,7 +629,7 @@ impl Forest {
         if result.limb < 0 || (!result.separated && result.failed==0 && result.removed.is_empty()) {
             // It cut nothing, but it can still knock a loose piece away.
             let moved = body.is_some_and(|b| b.struck(contact.point, unit(contact.motion) * contact.momentum, contact.energy * 0.25, length(contact.motion)));
-            if moved { self.rebuild(false); }
+            if moved { self.last.shoved = true; self.rebuild(false); }
             return false;
         }
         let origin = source.tree_id;
@@ -938,10 +940,10 @@ impl Forest {
                 let b = &mut self.wood[s.body as usize];
                 let Some(shorn) = Self::shear(&mut b.shape, &mut b.leaves, &b.pose, &b.motion.branches, None, sweep, clock, same, &mut self.debris) else { continue };
                 if shorn.broken {
-                    let quiet = b.motion.quiet;
+                    let (quiet, soil) = (b.motion.quiet, b.motion.soil);
                     b.record = None;
                     b.wake();
-                    b.motion.quiet = quiet;
+                    (b.motion.quiet, b.motion.soil) = (quiet, soil);
                     b.resting = true;
                     changed = true;
                 }
@@ -1017,22 +1019,20 @@ impl Forest {
         TimberAxis { a: b.mid() - half, b: b.mid() + half, start: r, end: r, limb: -1 }
     }
     /// Move a loose thing that is not part of the forest among its timber, and
-    /// wake whatever it shifts. Returns whether it came to rest.
-    pub fn step_among<W: ForestWorld + ?Sized>(w: &mut W, p: &mut Downwood, dt: f32) -> bool {
+    /// wake whatever it shifts. `boxes` are the bounds of the timber. The caller
+    /// rebuilds the forest if any is `woken`. Returns whether it came to rest.
+    pub fn step_among<W: ForestWorld + ?Sized>(w: &mut W, p: &mut Downwood, dt: f32, boxes: &[shaping::Extents], woken: &mut bool) -> bool {
         let mut wood = take(&mut w.forest_mut().wood);
-        let neighbors = Self::partners(&w.forest().trees, &mut wood, p, dt, &[]);
+        let neighbors = Self::partners(&w.forest().trees, &mut wood, p, dt, boxes);
         let settled = p.motion.step(w, &mut p.pose, dt, None, None, &neighbors, &mut wood[..]);
-        let mut woken = false;
         for b in wood.iter_mut().filter(|b| b.resting && b.motion.disturbed) {
             b.resting = false;
             b.motion.wake();
             b.motion.branches.fit(&b.shape);
             b.leaves.fit(&b.shape);
-            woken = true;
+            *woken = true;
         }
-        let f = w.forest_mut();
-        f.wood = wood;
-        if woken { f.rebuild(false); }
+        w.forest_mut().wood = wood;
         settled
     }
     pub(crate) fn segments(body:&Downwood, dt:f32, moving:&mut Vec<Segment>) -> shaping::Extents {

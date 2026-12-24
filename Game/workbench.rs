@@ -58,7 +58,7 @@ pub mod work {
             if !self.grouped() { return; }
             let kind = self.cursor.target.kind;
             let basket = self.cursor.op == Op::Basket;
-            let parts = if basket { Stock::new() } else { inv.supplies(kind, false) };
+            let parts = if basket { Storage::supplies(inv) } else { inv.supplies(kind, false) };
             let cost = if basket { Storage::cost().clone() } else { recipe_for(kind).map_or(Cost::new(), |r| r.inputs.to_vec()) };
             for s in cost {
                 let group = if parts.is_empty() { inv.of(s.item) } else { workshop::of(&parts, s.item) };

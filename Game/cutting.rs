@@ -58,10 +58,10 @@ impl Purpose {
         match self {
             Purpose::Bench => [0.074, 9.],
             Purpose::Board => [0.06, 9.],
-            Purpose::Rail | Purpose::Handle | Purpose::Splint | Purpose::Shaft(_) | Purpose::Rib => [0.012, 0.055],
+            Purpose::Rail | Purpose::Handle | Purpose::Splint | Purpose::Shaft(_) | Purpose::Rib => [0.012, 0.073],
             Purpose::Rod(_) => [0.012, 0.12],
-            Purpose::Post(HousePart::Deck) => [0.05, 0.48],
-            Purpose::Post(_) => [0.05, 0.23],
+            Purpose::Post(HousePart::Deck) => [0., 0.48],
+            Purpose::Post(_) => [0., 0.23],
             Purpose::Brush => [0., 0.19],
             Purpose::Cart(_) | Purpose::Furnace(_) => [0.012, 0.3],
             Purpose::Role(r) if r.diameter > 0. => [r.diameter * (1. - r.tolerance), r.diameter * (1. + r.tolerance)],
@@ -337,14 +337,18 @@ pub fn outfit(inv: &Inventory, yard: &[ArtifactRef], jobs: &[(Purpose, i32)], ke
         for _ in 0..*count {
             // Offcuts first, then the smallest piece that will do.
             pool.sort_by_key(|s| (s.root == s.a.id, s.a.milligrams()));
-            let Some((k, cut)) = pool.iter().enumerate().find_map(|(k, s)| Some((k, first(&s.a, purpose)?))) else { return Err("") };
+            // What is in the hands may do as it is.
+            let whole = pool.iter().position(|s| s.origin == Origin::Hauled && s.root == s.a.id && purpose.fits(&s.a));
+            let found = whole.map(|k| (k, Cut { piece: pool[k].a.clone(), offcuts: vec![] }))
+                .or_else(|| pool.iter().enumerate().find_map(|(k, s)| Some((k, first(&s.a, purpose)?))));
+            let Some((k, cut)) = found else { return Err("") };
             let s = pool.remove(k);
             if s.root == s.a.id { used.push(s.root); }
             pool.extend(cut.offcuts.into_iter().map(|(a, place)| Stick { a, place: shaping::combined(&s.place, &place), ..s }));
             out.pieces.push(cut.piece);
         }
     }
-    if !crate::joinery::axe(inv) { return Err(NO_AXE); }
+    if !crate::joinery::axe(inv) && out.pieces.iter().any(|p| !used.contains(&p.id)) { return Err(NO_AXE); }
     for id in used {
         if let Some(a) = yard.iter().find(|a| a.id == id) { out.staged.push(a.clone()); }
         else if out.inv.take_id(id).is_none() { return Err(""); }
@@ -354,9 +358,12 @@ pub fn outfit(inv: &Inventory, yard: &[ArtifactRef], jobs: &[(Purpose, i32)], ke
     Ok(out)
 }
 /// Fill in only what is missing. Wood that fits already is left whole.
-pub fn missing(inv: &Inventory, yard: &[ArtifactRef], jobs: &[(Purpose, i32)]) -> Result<Outfit, &'static str> {
+pub fn missing(inv: &Inventory, yard: &[ArtifactRef], jobs: &[(Purpose, i32)]) -> Result<Outfit, &'static str> { fill(inv, yard, jobs, inv.hauled()) }
+/// The same for a recipe that only takes from the pack. A hauled piece that
+/// fits is put with it whole.
+pub fn packed(inv: &Inventory, jobs: &[(Purpose, i32)]) -> Result<Outfit, &'static str> { fill(inv, &[], jobs, None) }
+fn fill(inv: &Inventory, yard: &[ArtifactRef], jobs: &[(Purpose, i32)], hauled: Option<ArtifactRef>) -> Result<Outfit, &'static str> {
     let mut keep = vec![];
-    let hauled = inv.hauled();
     let short: Vec<_> = jobs.iter().map(|(purpose, count)| {
         let have: Vec<u64> = hauled.iter().chain(inv.stock()).chain(yard).filter(|a| !keep.contains(&a.id) && purpose.fits(a)).take(*count as usize).map(|a| a.id).collect();
         let short = *count - have.len() as i32;
@@ -397,7 +404,7 @@ impl Outfit {
     pub fn settled(&self) -> bool { self.offcuts.is_empty() && self.hauled.is_none() }
     /// Find where each offcut lay, while the timber it came from is there.
     pub fn locate(&self, w: &World) -> Heap {
-        let e = &w.actions.previous_eye;
+        let e = &w.actions.here;
         let floor = w.ground(e.p.x, e.p.z);
         let feet = Frame { origin: up(e.p.xz(), floor + 0.1), ..shaping::along_ref(V3::ZERO, e.right(), Y) };
         Heap(self.offcuts.iter().map(|o| {

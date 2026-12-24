@@ -96,7 +96,33 @@ fn attempt(w: &mut World, name: &str, log: &ArtifactRef, cords: u32, extra: &[(I
     }
     println!("{name} made");
 }
+/// One branch in the hands and one in the pack make two, and stout wood will do.
+fn hauled_and_stout() {
+    let bar = |id: u64, length: f32, r: f32| {
+        let mut m = Mesh::default();
+        treeparts::record(&mut m, id);
+        treeparts::rod(&mut m, -1, TreeRole::Branch, V3::ZERO, Y * length, r, r, 9, 0x705038, treeparts::Species::Pine);
+        treeparts::to_artifact(&m, id).unwrap()
+    };
+    let mut inv = Inventory::default();
+    let (held, packed) = (bar(71, 0.8, 0.018), bar(72, 0.8, 0.018));
+    assert!(inv.stow(&packed) && inv.haul(held.clone()));
+    let jobs = [(Purpose::Handle, 2)];
+    let cut = cutting::packed(&inv, &jobs).expect("two branches are enough without an axe");
+    assert!(cut.inv.stock().iter().filter(|a| handcraft::handle(a)).count() == 2 && cut.inv.hauled().is_none());
+    let done = cutting::first(&bar(73, 2.6, 0.0325), &Purpose::Handle).expect("a stout branch makes a handle");
+    assert!(handcraft::handle(&done.piece) && done.piece.length < 1.16);
+}
+/// What does not fit in the pack is put down where the player stands.
+fn offcuts_at_the_feet() {
+    let mut w = site();
+    let eye = Eye::at(w.spawn.p + X * 6.);
+    w.step(eye, 1. / 120.);
+    assert!(distance(w.actions.here.p.xz(), eye.p.xz()) < 0.01);
+}
 fn main() {
+    hauled_and_stout();
+    offcuts_at_the_feet();
     let mut w = site();
     let e = w.spawn;
     w.actions.previous_eye = e;

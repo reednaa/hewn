@@ -26,7 +26,7 @@ impl Marks {
     pub fn fresh(&self, m: &Mesh) -> bool {
         self.skin == Self::key(m) && self.scars.len() == m.scars.len()
             && self.scars.iter().zip(&m.scars).all(|(a, b)| (a.limb, a.p, a.axis, a.radius, a.end) == (b.limb, b.p, b.axis, b.radius, b.end))
-            && self.list.iter().flat_map(|k| &k.skin).all(|(i, v, _)| { let u = &m.v[*i as usize]; (u.x, u.y, u.z, u.normal, u.attrs) == (v.x, v.y, v.z, v.normal, v.attrs) })
+            && self.list.iter().flat_map(|k| &k.skin).all(|(i, v, _)| { let u = &m.v[*i as usize]; (u.x, u.y, u.z, u.normal, u.albedo, u.attrs) == (v.x, v.y, v.z, v.normal, v.albedo, v.attrs) })
     }
     pub fn of(m: &Mesh) -> Marks {
         let mut list = vec![];

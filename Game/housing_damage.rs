@@ -58,12 +58,14 @@ impl HouseRelease {
         let loose = &mut self.loose;
         let mut k = 0;
         let mut earth = false;
+        let boxes: Vec<_> = w.forest.wood.iter().map(Forest::body_bounds).collect();
+        let mut woken = false;
         self.falling.retain_mut(|d| {
             let p = &mut d.body;
             let mut settled = !p.motion.fitted();
             if !settled {
                 if Self::limp(&loose[k]) { Self::slacken(w, p, d.fitted, dt); }
-                settled = Forest::step_among(w, p, dt);
+                settled = Forest::step_among(w, p, dt, &boxes, &mut woken);
                 let m = &p.motion;
                 if m.house_face >= 0 { w.timber_house(&m.house_hit, m.house_face); }
                 for contact in &m.strikes { w.timber_contact(&contact.hit, contact.stone); }
@@ -73,12 +75,17 @@ impl HouseRelease {
                 let mut at = p.pose.origin;
                 at.y = w.housing.floor(at.xz(), w.ground(at.x, at.z));
                 // The ground can only keep what lies on it. Anything else rolls off.
-                let low = || p.shape.v.iter().map(|v| p.pose.point(v.pos()).y).fold(f32::INFINITY, f32::min);
-                if p.motion.fitted() && !p.motion.grounded() && d.perched < Self::TRIES && low() > at.y + 0.05 {
-                    d.perched += 1;
-                    p.motion.velocity = radial(TAU * (hash32(p.id as u32) >> 8) as f32 / (1 << 24) as f32) * 1.2;
-                    k += 1;
-                    return true;
+                let low = |p: &Downwood| p.shape.v.iter().map(|v| p.pose.point(v.pos()).y).fold(f32::INFINITY, f32::min);
+                if p.motion.fitted() && !p.motion.grounded() {
+                    let gap = low(p) - at.y;
+                    if gap > 0.05 && d.perched < Self::TRIES {
+                        d.perched += 1;
+                        p.motion.velocity = radial(TAU * (hash32(p.id as u32) >> 8) as f32 / (1 << 24) as f32) * 1.2;
+                        k += 1;
+                        return true;
+                    }
+                    // Nothing may hang where its support can be taken away.
+                    if gap > 0.05 { p.pose.origin.y -= gap; }
                 }
                 let mut dir = p.pose.y.xz();
                 if length_squared(dir) > 0.00001 { dir = normalize(dir); }
@@ -89,6 +96,7 @@ impl HouseRelease {
             k += 1;
             true
         });
+        if woken { w.forest.rebuild(false); }
         if earth { w.bed.update_meshes(); }
     }
     pub fn draw(&self, moving: &mut Mesh, look: Option<crate::slicing::Look>) {

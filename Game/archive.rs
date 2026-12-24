@@ -542,9 +542,12 @@ impl<'a> Archive<'a> {
             ar.chip(chip, index <= natural)
         })?;
         check(f.debris.chips.len() >= natural)?;
+        // Ground that moved since the timber was last checked is still to be answered for.
+        let mut stirred = f.bed_revision != w.bed.revision;
+        fields!(self; stirred);
         if self.reading {
             f.debris.rebuild();
-            f.bed_revision = w.bed.revision;
+            f.bed_revision = if stirred { -1 } else { w.bed.revision };
             f.rebuild(true);
         }
         Ok(())

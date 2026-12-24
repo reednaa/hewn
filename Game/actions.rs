@@ -18,6 +18,8 @@ pub struct Actions {
     pub bow: Archery, pub airborne: Airborne, pub haul: Hauling,
     pub remainder: f64, pub swing: f32, pub notice: f32, pub repeating: bool, pub hit: bool,
     pub message: String, pub edge: StoneEdge, pub impact_phase: f32,
+    /// Where this player is, as of the last tick.
+    pub here: Eye,
     pub previous_eye: Eye, pub impact_eye: Eye, pub cues: Vec<Cue>,
 }
 impl Default for Actions {
@@ -27,7 +29,7 @@ impl Default for Actions {
             bow: Default::default(), airborne: Default::default(), haul: Default::default(),
             remainder: 0., swing: 0., notice: 0., repeating: false, hit: false,
             message: String::new(), edge: Default::default(), impact_phase: 0.,
-            previous_eye: Default::default(), impact_eye: Default::default(), cues: Vec::new(),
+            here: Default::default(), previous_eye: Default::default(), impact_eye: Default::default(), cues: Vec::new(),
         }
     }
 }
@@ -760,6 +762,7 @@ impl Actions {
         const TICK: f32 = STEP as f32;
         Self::mount(w);
         Self::follow_haul(w, eye);
+        w.actions.here = eye;
         let start_eye = w.actions.previous_eye;
         let arm_start = if w.body.active { w.body.view } else { w.arm.view };
         let own = &mut w.actions;

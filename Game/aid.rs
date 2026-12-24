@@ -39,9 +39,9 @@ pub struct Treatment {
     pub elapsed: f32,
 }
 pub fn craft(w: &mut World, form: Form) -> Res<u64> {
-    use crate::cutting::{missing, work_with, Purpose};
+    use crate::cutting::{packed, work_with, Purpose};
     if form == Form::Splint {
-        match missing(&w.survival.inv, &[], &[(Purpose::Splint, 2)]) {
+        match packed(&w.survival.inv, &[(Purpose::Splint, 2)]) {
             Ok(cut) if cut.cuts() => {
                 let mut made = Err(crate::error::Error::new("Need two suitable lengths of wood"));
                 work_with(w, cut, |w| {
