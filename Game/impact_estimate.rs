@@ -128,7 +128,7 @@ impl ImpactEstimate {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct AimKey { revisions: [i32; 11], strength: f32, shovel: bool, grip: V3, tool: u64, p: V3, yaw: f32, pitch: f32 }
 #[derive(Debug, Default)]
-pub struct AimCache { pub marks: Mesh, preview: Preview, key: Option<AimKey>, phase: f32, pub estimate: ImpactEstimate }
+pub struct AimCache { pub marks: Mesh, preview: Preview, key: Option<AimKey>, phase: f32, pub(crate) owed: f32, pub estimate: ImpactEstimate }
 impl AimCache {
     /// Whether the marker is still waiting for another batch of surface marks.
     pub fn metrics(&self) -> serde_json::Value {

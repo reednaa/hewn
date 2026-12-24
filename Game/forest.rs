@@ -9,7 +9,9 @@ use crate::grove::DistantTree;
 use crate::work_ranges::work_each;
 use crate::opened::{Opened, Source};
 use shaping::Frame;
+use crate::scars::Marks;
 use std::mem::take;
+use std::sync::OnceLock;
 
 pub mod wood { pub use crate::branch_failure::wood::*; }
 pub mod botany { pub use crate::leaf_shear::botany::*; }
@@ -52,6 +54,8 @@ pub struct Tree {
     pub cut: TreeCut,
     pub leaves: FoliageContact,
     pub stir: f32,
+    /// As for a fallen piece.
+    pub marks: OnceLock<Marks>,
 }
 impl Tree {
     #[inline] pub fn falling(&self) -> bool { self.cut.moving != 0 }
@@ -76,11 +80,13 @@ pub struct Downwood {
     pub record: Option<ArtifactRef>,
     /// What to add to a place in the shape to find it in the tree it grew on.
     pub home: V3,
+    /// Worked out when it is first drawn. Whatever changes the wood clears it.
+    pub marks: OnceLock<Marks>,
 }
 impl Default for Downwood {
     fn default() -> Self {
         Downwood { id: 0, shape: Mesh::default(), pose: Frame::default(), grams: 0, hinge: -1, motion: Default::default(),
-            bridge: Default::default(), leaves: Default::default(), resting: false, stir: 0., record: None, home: V3::ZERO }
+            bridge: Default::default(), leaves: Default::default(), resting: false, stir: 0., record: None, home: V3::ZERO, marks: OnceLock::new() }
     }
 }
 impl Downwood {
@@ -98,6 +104,7 @@ impl Downwood {
         // Grain and scars are kept along the limb, and move with it.
         self.pose.origin = self.pose.point(shift);
         self.home += shift;
+        self.marks.take();
     }
     pub fn weigh(shape: &Mesh) -> i32 { (treeparts::milligrams(shape) / 1000) as i32 }
     #[inline] pub fn moving(&self) -> bool { !self.resting || self.hinge >= 0 }
@@ -124,7 +131,10 @@ impl Downwood {
     pub fn wounds(&self, now: u64, g: &mut Mesh) {
         if self.shape.scars.is_empty() { return; }
         let frame = |limb: i32| self.motion.branches.frame(&self.pose, limb);
-        crate::scars::dress(&self.shape, now, g, |l, p| frame(l).point(p), |l, n| frame(l).direction(n));
+        let marks = self.marks.get_or_init(|| Marks::of(&self.shape));
+        let (place, turn) = (|l, p| frame(l).point(p), |l, n| frame(l).direction(n));
+        if marks.fresh(&self.shape) { marks.draw(&self.shape, now, g, place, turn); }
+        else { crate::scars::dress(&self.shape, now, g, place, turn); }
     }
     pub fn submit(&self, g: &mut Mesh) { self.leaves.submit(g, &self.shape, &self.pose, Some(&self.motion.branches)); }
     /// Sleeping snapshots store geometry and kinematics, not the inertial
@@ -140,6 +150,7 @@ impl Downwood {
     /// The shape gained limbs where it lies. Fit everything that is measured
     /// from it, as loading a save would, and leave its rest and bends alone.
     pub fn regrown(&mut self) {
+        self.marks.take();
         self.grams = Self::weigh(&self.shape);
         if let Some(a) = &mut self.record { std::sync::Arc::make_mut(a).shape = self.shape.clone(); }
         if !self.leaves.points.is_empty() { self.leaves.fit(&self.shape); }
@@ -152,6 +163,7 @@ impl Downwood {
     pub fn wake(&mut self) -> bool {
         self.resting = false;
         self.stir = 0.;
+        if self.marks.get().is_some_and(|m| !m.fresh(&self.shape)) { self.marks.take(); }
         self.grams = Self::weigh(&self.shape);
         self.leaves.fit(&self.shape);
         let prior = take(&mut self.motion.branches);
@@ -430,11 +442,17 @@ impl Forest {
     pub fn date(&mut self) {
         let now = self.now;
         for t in &mut self.trees { crate::scars::settle(&mut t.shape, now, true); }
-        for p in &mut self.wood { crate::scars::settle(&mut p.shape, now, false); }
+        for p in &mut self.wood {
+            crate::scars::settle(&mut p.shape, now, false);
+            if p.marks.get().is_some_and(|m| !m.fresh(&p.shape)) { p.marks.take(); }
+        }
         self.wounds.v.clear();
         self.wounded.clear();
-        for (i, t) in (0..).zip(&self.trees) {
-            crate::scars::dress(&t.shape, now, &mut self.wounds, |_, p| p, |_, n| n);
+        for (i, t) in (0..).zip(&mut self.trees) {
+            if !t.shape.scars.is_empty() {
+                if t.marks.get().is_some_and(|m| !m.fresh(&t.shape)) { t.marks.take(); }
+                t.marks.get_or_init(|| Marks::of(&t.shape)).draw(&t.shape, now, &mut self.wounds, |_, p| p, |_, n| n);
+            }
             self.wounded.push((i, -1, self.wounds.v.len() as u32));
         }
         for (i, p) in (0..).zip(&self.wood).filter(|(_, p)| !p.moving()) {

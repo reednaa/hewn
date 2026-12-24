@@ -601,7 +601,8 @@ impl World {
     /// Only callers publishing a display snapshot may defer vertex expansion.
     /// Synchronous gameplay and archive tests always receive complete meshes.
     pub fn step_for_display(&mut self, eye:Eye, dt:f64) { self.display_tick(eye,dt,true); }
-    pub(crate) fn display_tick(&mut self,eye:Eye,dt:f64,publish:bool) {
+    /// One of several ticks before a picture. Only the last is published.
+    pub fn display_tick(&mut self,eye:Eye,dt:f64,publish:bool) {
         let cfg=crate::scheduler::config();
         let defer=publish && cfg.geometry && !cfg.reference && self.meadow.flowers.points.len()>=16384;
         self.advance_frame(eye,dt,defer,publish);
@@ -649,7 +650,12 @@ impl World {
         let _geometry = crate::profile::Phase::Geometry.begin();
         if publish {self.draw_party();}
         Actions::draw(self, eye);
-        AimCache::draw(self, eye, dt as f32);
+        // Between two pictures only a swing under way needs the estimate.
+        self.aim.owed += dt as f32;
+        if publish || self.actions.swing > 0. {
+            let owed = std::mem::take(&mut self.aim.owed);
+            AimCache::draw(self, eye, owed);
+        }
         if dt > 0. { AimCache::prepare(self, eye); }
         // Multiple fixed ticks can precede a single presentation. Only
         // pure vertex expansion can be skipped on those intermediate ticks.

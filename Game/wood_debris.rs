@@ -319,8 +319,10 @@ impl WoodDebris {
     }
     fn resettle<W: DebrisWorld + ?Sized>(&mut self, w: &W) {
         let mut changed = false;
-        let soil = w.soil();
-        for (chip, g) in self.chips.iter_mut().zip(&self.cache).filter(|(c, _)| c.settled) {
+        let (soil, still) = (w.soil(), w.still());
+        // Every chip is measured against the same frozen ground. Then all of
+        // them move in their own order.
+        let measure = |chip: &WoodChip, g: &Geometry| -> Option<f32> {
             // Only changed terrain tiles can disturb settled chips.
             // Include neighbouring irregular cells along tile seams.
             if let Some(b) = soil.filter(|b| b.terrain.is_some()) {
@@ -328,11 +330,11 @@ impl WoodDebris {
                 // A rock's anchor can lie beyond the chip's footprint.
                 // Include any stone in these bins, even after it sank.
                 if b.revision > self.last_bed && !b.changed_near(p, g.radius, self.last_bed)
-                    && !near_stone(w, up(p, f32::MIN), g.radius + 0.001) { continue; }
+                    && !near_stone(&still, up(p, f32::MIN), g.radius + 0.001) { return None; }
             } else if let Some(b) = soil {
                 let center = chip.pose.point(g.center);
                 let r = g.radius;
-                if center.x + r < Bed::X0 || center.x - r > Bed::X1 || center.z + r < Bed::Z0 || center.z - r > Bed::Z1 { continue; }
+                if center.x + r < Bed::X0 || center.x - r > Bed::X1 || center.z + r < Bed::Z0 || center.z - r > Bed::Z1 { return None; }
                 let (span, r) = (Bed::PITCH * Bed::TILE as f32, r + Bed::PITCH * 2.);
                 let tiles = |x: f32, x0: f32, n: i32| {
                     let at = |x: f32| clamp(((x - x0) / span) as i32, 0, n - 1);
@@ -342,10 +344,24 @@ impl WoodDebris {
                     let slot = (j * Bed::ACROSS + k) as usize;
                     self.patch_versions.get(slot) != Some(&b.patches[slot].revision)
                 }));
-                if !touched { continue; }
+                if !touched { return None; }
             }
-            let dy = lift(w, &chip.pose, g.center, g.corners(&self.corners)) - chip.buried;
-            if dy.abs() <= 0.0015 { continue; }
+            Some(lift(&still, &chip.pose, g.center, g.corners(&self.corners)) - chip.buried)
+        };
+        let settled: Vec<usize> = (0..self.chips.len()).filter(|&i| self.chips[i].settled).collect();
+        let mut rise = vec![None; settled.len()];
+        const BLOCK: usize = 64;
+        let out = Shared::new(&mut rise);
+        let run = |job: usize| for k in job * BLOCK..settled.len().min((job + 1) * BLOCK) {
+            let i = settled[k];
+            // SAFETY: each index belongs to one block.
+            *unsafe { out.at(k) } = measure(&self.chips[i], &self.cache[i]);
+        };
+        let jobs = settled.len().div_ceil(BLOCK);
+        if jobs >= 4 && !crate::scheduler::config().reference { work_ranges(jobs, run); } else { (0..jobs).for_each(run); }
+        for (i, dy) in settled.into_iter().zip(rise) {
+            let Some(dy) = dy.filter(|dy| dy.abs() > 0.0015) else { continue };
+            let chip = &mut self.chips[i];
             if dy < 0. { chip.settled = false; } else { chip.pose.origin.y += dy; }
             changed = true;
         }
