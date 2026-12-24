@@ -1,6 +1,6 @@
 pub use crate::kerf::*;
 pub use crate::stroke::*;
-pub use crate::timber_dynamics::*;
+pub use crate::rigid_motion::*;
 
 pub mod wood {
     use super::*;
@@ -773,7 +773,7 @@ pub mod wood {
     impl Bridge {
         pub fn capacity(&self) -> f32 { self.ties.iter().map(|t| t.lever * t.force).sum() }
         /// `shift` is the origin of the loose piece in the coordinates of the slice.
-        pub fn setup(&mut self, s: &Slice, g: &WoodGrid, shift: V3, pose: &shaping::Frame, motion: &TimberDynamics, impulse: V3) {
+        pub fn setup(&mut self, s: &Slice, g: &WoodGrid, shift: V3, pose: &shaping::Frame, motion: &RigidMotion, impulse: V3) {
             self.local = s.center - shift;
             self.anchor = pose.point(self.local);
             let grain = pose.direction(g.y);

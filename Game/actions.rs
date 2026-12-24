@@ -485,7 +485,7 @@ impl Actions {
     /// Whether a blow gives a loose object more than friction takes to hold it.
     pub fn budges(a: &ArtifactRef, hit: &WoodImpact, energy: f32) -> bool {
         let kg = max(0.001, a.milligrams() as f32 * 1.0e-6);
-        min(0.7 * energy, sq(1.7 * hit.momentum) / (2. * kg)) > crate::timber_dynamics::hold(kg, 0.)
+        min(0.7 * energy, sq(1.7 * hit.momentum) / (2. * kg)) > crate::rigid_motion::hold(kg, 0.)
     }
     pub fn loosen(w: &mut World, a: &ArtifactRef, pose: &shaping::Frame, hit: &WoodImpact, energy: f32) {
         let kg = max(0.001, a.milligrams() as f32 * 1.0e-6);

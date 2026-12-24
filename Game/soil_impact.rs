@@ -1,5 +1,5 @@
 pub use crate::bed::*;
-pub use crate::timber_dynamics::*;
+pub use crate::rigid_motion::*;
 
 /// Work against a yielding bed moves grains, preserving both mass and the
 /// addresses of the original layers. The bed support used by the next

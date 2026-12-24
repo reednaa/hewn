@@ -70,7 +70,7 @@ pub struct Downwood {
     pub grams: i32,
     /// The stump that still holds this trunk, or -1.
     pub hinge: i32,
-    pub motion: TimberDynamics,
+    pub motion: RigidMotion,
     pub bridge: wood::Bridge,
     pub leaves: FoliageContact,
     pub resting: bool,
@@ -885,7 +885,7 @@ impl Forest {
     }
     /// Bend and cut the leaves of one plant. `motion` is set for a moving body.
     #[allow(clippy::too_many_arguments)]
-    fn shear(m: &mut Mesh, leaves: &mut FoliageContact, pose: &Frame, branches: &BranchStrain, motion: Option<&TimberDynamics>,
+    fn shear(m: &mut Mesh, leaves: &mut FoliageContact, pose: &Frame, branches: &BranchStrain, motion: Option<&RigidMotion>,
              sweep: &mut PlantSweep, clock: f32, mut hard: Option<&mut WoodImpact>, debris: &mut WoodDebris) -> Option<Shorn> {
         let mut hits = leaves.probe(m, pose, branches, sweep, clock);
         if hits.is_empty() { return None; }
@@ -1089,7 +1089,7 @@ impl Forest {
         for i in 0..w.forest().trees.len() {
             if w.forest().trees[i].stir <= 0. { continue; }
             let mut leaves = take(&mut w.forest_mut().trees[i].leaves);
-            leaves.step(&w.still(), &w.forest().trees[i].shape, &Frame::default(), &mut TimberDynamics::default(), dt, false, breeze);
+            leaves.step(&w.still(), &w.forest().trees[i].shape, &Frame::default(), &mut RigidMotion::default(), dt, false, breeze);
             let t = &mut w.forest_mut().trees[i];
             t.stir = max(0., t.stir - dt);
             if t.stir > 0. { t.leaves = leaves; }
@@ -1335,5 +1335,5 @@ impl Forest {
     }
 }
 impl Peers for [Downwood] {
-    #[inline] fn peer(&mut self, body: i32) -> &mut TimberDynamics { &mut self[body as usize].motion }
+    #[inline] fn peer(&mut self, body: i32) -> &mut RigidMotion { &mut self[body as usize].motion }
 }

@@ -77,9 +77,9 @@ pub struct SurfaceHit { pub hit: TimberStrike, pub stone: bool }
 
 /// The other loose bodies a `TimberNeighbor` refers to. Never asked for the
 /// body that is being stepped.
-pub trait Peers { fn peer(&mut self, body: i32) -> &mut TimberDynamics; }
+pub trait Peers { fn peer(&mut self, body: i32) -> &mut RigidMotion; }
 /// A body moving on its own.
-impl Peers for () { fn peer(&mut self, _: i32) -> &mut TimberDynamics { unreachable!("a contact with an unknown body") } }
+impl Peers for () { fn peer(&mut self, _: i32) -> &mut RigidMotion { unreachable!("a contact with an unknown body") } }
 
 /// The long axis of a slender branch can have very little rotational inertia.
 /// Its moments are accumulated in double precision.
@@ -151,7 +151,7 @@ impl Moments {
         self.square += result.square * density;
         self.product += result.product * density;
     }
-    fn finish(mut self, body: &mut TimberDynamics, base: V3) -> bool {
+    fn finish(mut self, body: &mut RigidMotion, base: V3) -> bool {
         if !(self.mass > 0.) { return false; }
         let com = self.first * (1. / self.mass);
         self.outer(com, -self.mass);
@@ -272,7 +272,7 @@ impl Rest {
 /// Free rotation uses the complete inertia tensor about the measured centre of
 /// mass. The mesh stays in its original coordinates. Only its frame changes.
 #[derive(Clone, Debug)]
-pub struct TimberDynamics {
+pub struct RigidMotion {
     tensor: Matrix, inverse: Matrix,
     support: Vec<Sample>,
     /// The first samples in `support` are wood. The joints of its sprays follow.
@@ -295,16 +295,16 @@ pub struct TimberDynamics {
     pub branches: BranchStrain,
     pub strikes: Vec<SurfaceHit>,
 }
-impl Default for TimberDynamics {
+impl Default for RigidMotion {
     fn default() -> Self {
         let none = TimberStrike::default();
-        TimberDynamics { tensor: Matrix::default(), inverse: Matrix::default(), support: vec![], woody: 0, corners: vec![], bark: Bark::default(), skins: vec![],
+        RigidMotion { tensor: Matrix::default(), inverse: Matrix::default(), support: vec![], woody: 0, corners: vec![], bark: Bark::default(), skins: vec![],
             contacts: vec![], tip: V3::ZERO, reach2: 0., envelope: 0., mass: 0., quiet: 0., rest: Rest::default(), soil: 0., local_center: V3::ZERO, velocity: V3::ZERO,
             omega: V3::ZERO, reaction: V3::ZERO, moment: V3::ZERO, angle_change: 0., impact_impulse: 0., stone_hit: none, soil_hit: none,
             house_hit: none, timber_hit: none, house_face: -1, disturbed: false, branches: BranchStrain::default(), strikes: vec![] }
     }
 }
-impl TimberDynamics {
+impl RigidMotion {
     fn skin(&mut self, v: &[Vertex], limb: &TreeLimb, index: i32, scar: Option<Arc<Scar>>) {
         let (first, end) = if let Some(scar) = &scar { (0, scar.bark.patches.len()) } else {
             let first = self.bark.patches.len();
@@ -320,7 +320,7 @@ impl TimberDynamics {
     /// samples and volume integral only if the frame, integration pole
     /// and every fracture triangle still agree. The local limb number
     /// and material mass may have changed after a fork detached.
-    fn reuse_surface(&mut self, before: &TimberDynamics, base: V3, v: &[Vertex], limb: &TreeLimb, index: i32) -> Option<Arc<Scar>> {
+    fn reuse_surface(&mut self, before: &RigidMotion, base: V3, v: &[Vertex], limb: &TreeLimb, index: i32) -> Option<Arc<Scar>> {
         let old = before.skins.iter().find(|old| old.uid == limb.uid)?;
         let scar = old.scar.as_ref()?;
         if scar.base != base || scar.pole != limb.a || !scar.bark.matches(v) { return None; }

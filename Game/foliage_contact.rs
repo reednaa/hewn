@@ -1,6 +1,6 @@
 pub use crate::leaf_geometry::*;
 pub use crate::plant_sweep::*;
-pub use crate::timber_dynamics::*;
+pub use crate::rigid_motion::*;
 use shaping::Frame;
 
 /// A point is a shared material vertex within one shoot. Anchors, edge
@@ -24,7 +24,7 @@ struct Work { velocity: V3, force: V3, before: V3, at: V3 }
 #[derive(Clone, Copy, Default, Debug)]
 struct Reaction { lift: f32, demand: f32, impulse: V3, at: V3, total: V3 }
 /// The motion shared by every spray of a body during one step.
-struct Course<'a, W: ?Sized> { world: &'a W, body: &'a Frame, motion: &'a TimberDynamics, dt: f32, settled: bool, breeze: Option<f32> }
+struct Course<'a, W: ?Sized> { world: &'a W, body: &'a Frame, motion: &'a RigidMotion, dt: f32, settled: bool, breeze: Option<f32> }
 
 #[derive(Clone, Copy, Debug)]
 pub struct FoliageTouch { pub limb: i32, pub pose: Frame, pub hit: SweepHit, pub flight: V3, pub spin: V3, pub tear: bool, pub bond: i32 }
@@ -335,7 +335,7 @@ impl FoliageContact {
     }
     /// `breeze` is the wind clock of a standing plant. A loose body has none.
     #[allow(clippy::too_many_arguments)]
-    pub fn step<W: TimberWorld + ?Sized>(&mut self, world: &W, m: &Mesh, body: &Frame, motion: &mut TimberDynamics,
+    pub fn step<W: TimberWorld + ?Sized>(&mut self, world: &W, m: &Mesh, body: &Frame, motion: &mut RigidMotion,
                                                 dt: f32, settled: bool, breeze: Option<f32>) {
         let _leaves = crate::profile::Phase::Leaves.begin();
         self.torn = -1;

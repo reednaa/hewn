@@ -10,7 +10,7 @@ impl TimberWorld for Slope {
     fn stone_contact(&self) -> Option<&StoneContact> { Some(&self.stone_contact) }
 }
 
-fn energy(b: &TimberDynamics, f: &Frame) -> f32 { 0.5 * (b.mass * length_squared(b.velocity) + dot(b.omega, b.inertia(f, b.omega))) }
+fn energy(b: &RigidMotion, f: &Frame) -> f32 { 0.5 * (b.mass * length_squared(b.velocity) + dot(b.omega, b.inertia(f, b.omega))) }
 fn display(leaves: &FoliageContact, m: &Mesh, pose: &Frame) -> Mesh {
     let mut g = Mesh::default();
     leaves.submit(&mut g, m, pose, None);
@@ -31,8 +31,8 @@ fn shoot(radius: f32) -> Mesh {
     assert!(treeparts::valid(&shape));
     shape
 }
-fn fitted(m: &Mesh) -> (FoliageContact, TimberDynamics) {
-    let (mut leaves, mut body) = (FoliageContact::default(), TimberDynamics::default());
+fn fitted(m: &Mesh) -> (FoliageContact, RigidMotion) {
+    let (mut leaves, mut body) = (FoliageContact::default(), RigidMotion::default());
     assert!(leaves.fit(m) && body.fit(m, 0));
     (leaves, body)
 }

@@ -149,7 +149,7 @@ pub mod surface_index;
 pub mod survival;
 pub mod tarn;
 pub mod timber_contact;
-pub mod timber_dynamics;
+pub mod rigid_motion;
 pub mod tool;
 pub mod tool_mesh;
 pub mod tree_parts;

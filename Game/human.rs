@@ -1,5 +1,5 @@
 pub use crate::forearm::*;
-pub use crate::timber_dynamics::*;
+pub use crate::rigid_motion::*;
 pub mod anatomy {
 pub use crate::circulation::anatomy::*;
 pub use crate::player_physics::anatomy::*;

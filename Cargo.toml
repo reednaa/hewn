@@ -316,8 +316,8 @@ path = "Tests/throw.rs"
 harness = false
 
 [[test]]
-name = "timber_dynamics"
-path = "Tests/timber_dynamics.rs"
+name = "rigid_motion"
+path = "Tests/rigid_motion.rs"
 harness = false
 
 [[test]]

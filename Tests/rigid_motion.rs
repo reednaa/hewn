@@ -7,7 +7,7 @@ struct Ground { slope: V2, level: f32 }
 impl TimberWorld for Ground { fn ground(&self, x: f32, z: f32) -> f32 { self.level + self.slope.x * x + self.slope.y * z } }
 const AIR: Ground = Ground { slope: V2::ZERO, level: -1000. };
 
-fn step(b: &mut TimberDynamics, w: &impl TimberWorld, pose: &mut Frame, dt: f32, tether: Option<&TimberTether>) -> bool {
+fn step(b: &mut RigidMotion, w: &impl TimberWorld, pose: &mut Frame, dt: f32, tether: Option<&TimberTether>) -> bool {
     b.step(w, pose, dt, tether, None, &[], &mut ())
 }
 #[track_caller] fn near(a: f32, b: f32, eps: f32) { assert!(a.is_finite() && (a - b).abs() <= eps, "{a} {b}"); }
@@ -18,8 +18,8 @@ fn basis(f: &Frame) {
     near(length(f.y), 1., EPS);
     near3(cross(f.x, f.y), f.z, EPS);
 }
-fn body(m: &Mesh) -> TimberDynamics {
-    let mut b = TimberDynamics::default();
+fn body(m: &Mesh) -> RigidMotion {
+    let mut b = RigidMotion::default();
     assert!(b.fit(m, 0));
     b
 }
@@ -31,7 +31,7 @@ fn straight(base: V3, length: f32, radius: f32) -> Mesh {
 }
 fn inertia() {
     let mut m = straight(v3(12., 1., -7.), 2., 0.10);
-    assert!(!TimberDynamics::default().fit(&Mesh::default(), 0));
+    assert!(!RigidMotion::default().fit(&Mesh::default(), 0));
     let mut b = body(&m);
     let mass = 0.001 * m.limbs[0].grams as f32;
     near3(b.local_center, v3(12., 2., -7.), EPS);
@@ -251,7 +251,7 @@ fn slender_branches() {
             let pose = along(V3::ZERO, unit(v3(0.3, 0.63, 0.1)));
             b.velocity = X * speed;
             b.omega = Z * speed;
-            let kinetic = |b: &TimberDynamics| 0.5 * (b.mass * length_squared(b.velocity) + dot(b.omega, b.inertia(&pose, b.omega)));
+            let kinetic = |b: &RigidMotion| 0.5 * (b.mass * length_squared(b.velocity) + dot(b.omega, b.inertia(&pose, b.omega)));
             let old = kinetic(&b);
             let point = b.center(&pose) + pose.y * arm;
             let j = b.bounded_impulse(&pose, point, X * 12., 1.25);
@@ -271,7 +271,7 @@ impl TimberWorld for Quarry {
     fn anchor_shift(&self, anchor: u32) -> f32 { support_shift(None, &self.supports, &self.support_mask, anchor) }
 }
 
-fn drop(b: &mut TimberDynamics, site: &Quarry, pose: &mut Frame, rock: bool) -> f32 {
+fn drop(b: &mut RigidMotion, site: &Quarry, pose: &mut Frame, rock: bool) -> f32 {
     let mut peak = TimberStrike::default();
     let mut asleep = false;
     for _ in 0..900 {

@@ -66,7 +66,7 @@ struct Motion {
     velocity: V3,
     omega: V3,
     quiet: f32,
-    rest: crate::timber_dynamics::Rest,
+    rest: crate::rigid_motion::Rest,
     disturbed: bool,
     joints: Vec<Joint>,
 }
@@ -124,10 +124,10 @@ impl Motion {
 // contacts with one peer share the same evolving response across substeps.
 #[derive(Clone, Default)]
 struct Responses {
-    peers: Vec<(usize, TimberDynamics)>,
+    peers: Vec<(usize, RigidMotion)>,
 }
 impl Peers for Responses {
-    fn peer(&mut self, body: i32) -> &mut TimberDynamics {
+    fn peer(&mut self, body: i32) -> &mut RigidMotion {
         let index = self.peers.binary_search_by_key(&(body as usize), |p| p.0).unwrap();
         &mut self.peers[index].1
     }

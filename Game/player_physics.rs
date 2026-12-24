@@ -1,12 +1,12 @@
 pub use crate::forearm::*;
-pub use crate::timber_dynamics::*;
+pub use crate::rigid_motion::*;
 pub mod anatomy {
 pub use crate::anatomy::anatomy::*;
 use super::*;
 use crate::shaping::shaping::{self, Frame};
 use crate::stone_contact::TimberWorld;
 #[derive(Clone, Default)]
-pub struct Segment { pub motion: TimberDynamics, pub offset: Frame }
+pub struct Segment { pub motion: RigidMotion, pub offset: Frame }
 pub type Frames = [Frame; PARTS];
 /// A driven rigid body for each anatomical section. Walking and aiming
 /// supply the unloaded frames. Dynamics produces the displacement from them.
