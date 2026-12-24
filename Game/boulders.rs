@@ -1,27 +1,43 @@
 //! Rocks. Each is one closed, welded solid cut from
 //! its bed by a few joint planes and then worn, so it still mines, rests and
 //! weighs like any other stone. Its rock type travels in the high byte of the
-//! colour, which stone leaves unused, and the shaders draw the mineral.
+//! colour, which stone leaves unused. Its surface is plain, in one tint.
 use crate::mesh::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum Rock { Granite, Sandstone, Chalk, Slate }
 impl Rock {
+    pub const ALL: [Rock; 4] = [Rock::Granite, Rock::Sandstone, Rock::Chalk, Rock::Slate];
     pub const FRESH: C = 1 << 27;
-    pub const MOSSY: C = 1 << 28;
     pub fn tag(self) -> C { (self as u32 + 1) << 24 }
-    /// Mark a colour of a newly broken face of the same rock.
-    #[inline] pub fn broken(from: &Vertex, c: C) -> C {
-        let kind = if from.grained() { 0 } else { from.albedo & (7 << 24) };
-        (c & 0xffffff) | if kind != 0 { kind | Self::FRESH } else { 0 }
+    /// The one colour of a piece of this rock, from the colour of the land.
+    pub fn tint(self, land: C) -> C {
+        let c = rgb(land);
+        let grey = blend(V3::splat(dot(c, v3(0.3, 0.59, 0.11))), c, 0.42);
+        hex(match self {
+            Rock::Granite => grey * v3(0.94, 0.917, 0.893),
+            Rock::Sandstone => grey * v3(0.99, 0.90, 0.80),
+            Rock::Chalk => blend(grey, v3(0.86, 0.845, 0.80), 0.5) * 0.965,
+            Rock::Slate => blend(grey, v3(0.39, 0.43, 0.475), 0.45),
+        }) | self.tag()
     }
+    /// A newly broken face of the same rock. It is paler than the old skin.
+    #[inline] pub fn broken(from: C) -> C {
+        if from & Self::FRESH != 0 { return from; }
+        let kind = from & 7 << 24;
+        mix_color(from, 0xc8c9ce, 0.36) | kind | if kind != 0 { Self::FRESH } else { 0 }
+    }
+    /// A broken face with this share of ore in it.
+    #[inline] pub fn ore(face: C, grade: f32) -> C { mix_color(face, 0xb45128, grade) | face & 0xff << 24 }
+    /// Old skin over ore, in the colour that `oreVein` gives it on bedrock.
+    #[inline] pub fn stained(skin: C, grade: f32) -> C { mix_color(skin, 0x804529, 0.7 * grade) | skin & 0xff << 24 }
 }
 /// How the outline came about.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Wear { pub sides: i32, pub skew: f32, pub water: bool, pub moss: bool }
-pub const WEATHERED: Wear = Wear { sides: 7, skew: 0.12, water: false, moss: false };
-pub const RIVER: Wear = Wear { sides: 7, skew: 0.12, water: true, moss: false };
+pub struct Wear { pub sides: i32, pub skew: f32, pub water: bool }
+pub const WEATHERED: Wear = Wear { sides: 7, skew: 0.12, water: false };
+pub const RIVER: Wear = Wear { sides: 7, skew: 0.12, water: true };
 
 /// Takes the extent and as many random draws as `Mesh::stone_as`.
 #[allow(clippy::too_many_arguments)]
@@ -75,7 +91,7 @@ fn solid(g: &mut Mesh, r: &mut RNG, kind: Rock, wear: Wear, base: V3, radius: V3
         let (p, slope) = place(unit(v));
         (base + p * radius, unit(slope / radius))
     };
-    let tone = color & 0xffffff | kind.tag() | if wear.moss { Rock::MOSSY } else { 0 };
+    let tone = kind.tint(color);
     for octant in 0..8 {
         let s = v3(if octant & 1 != 0 { -1. } else { 1. }, if octant & 2 != 0 { -1. } else { 1. }, if octant & 4 != 0 { -1. } else { 1. });
         let turned = s.x * s.y * s.z < 0.;

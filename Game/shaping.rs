@@ -284,7 +284,7 @@ pub mod shaping {
             let first = &source(ring[k])[0];
             let stock = if grown(widest) > 0. { crate::grain::Stock::fit(source(widest)) } else { None };
             let timber = stock.is_some() && first.attrs & 255 != STONE;
-            let inner = if timber { 0xdfae72 } else { mix_color(first.albedo, if first.attrs & 255 == STONE { 0xacbace } else { 0xf6c27a }, 0.42) };
+            let inner = if timber { 0xdfae72 } else if first.attrs & 255 == STONE { crate::boulders::Rock::broken(first.albedo) } else { mix_color(first.albedo, 0xf6c27a, 0.42) };
             let material = if timber { HANDLE } else { first.attrs };
             let mut center = V3::ZERO;
             for &p in &chain { center += p; }

@@ -41,18 +41,12 @@ impl Interior {
         Fill { color: if v.grained() { v.albedo & 0xffffff } else { v.albedo }, attrs: mark }
     }
     fn grain(&self, base: V3, salt: u32) -> f32 { (self.cells.field.key(base, self.cells.field.seed ^ salt) >> 8) as f32 / 16777216. }
+    /// The same colour as a face that a blow lays open, and the ore in it.
     fn stone(&self, p: V3) -> C {
-        let base = self.cells.field.address(self.cells.local(p));
-        // The same shades as a face that a blow lays open.
-        let (layer, grain) = (random2(base.y as i32, 1, self.cells.field.seed), self.grain(base, 61));
-        let mut c = shade(mix_color(self.skin.color, 0xc8c9ce, 0.41), 0.79 + 0.16 * layer + 0.19 * grain);
-        if grain > 0.962 { c = mix_color(c, 0xffefd0, 0.37); }
-        // The veins that `mineral_bond` makes hard to break.
+        let c = Rock::broken(self.skin.color);
+        if self.cells.kind != Kind::Ore { return c; }
         let q = self.cells.local(p) + self.cells.field.origin;
-        let vein = noise(q.x * 0.19 + q.y * 3., q.z * 0.21, self.cells.field.seed);
-        c = mix_color(c, 0xe6dfd0, 0.5 * smooth(0.80, 0.93, vein));
-        if self.cells.kind == Kind::Ore { c = mix_color(c, 0xa8431f, smooth(0.35, 0.75, noise(q.x * 0.4 + q.y * 0.9, q.z * 0.4, self.cells.field.seed ^ 9))); }
-        c
+        Rock::ore(c, smooth(0.35, 0.75, noise(q.x * 0.4 + q.y * 0.9, q.z * 0.4, self.cells.field.seed ^ 9)))
     }
 }
 impl Inside for Interior {
@@ -61,8 +55,7 @@ impl Inside for Interior {
         let skin = self.skin;
         let base = || self.cells.field.address(self.cells.local(p));
         let color = match self.cells.kind {
-            // The shader draws the minerals of the four rocks itself.
-            Kind::Rock | Kind::Ore => match skin.color & 7 << 24 { 0 => self.stone(p), _ => Rock::broken(&Vertex { albedo: skin.color, ..Vertex::default() }, mix_color(skin.color, 0xc8c9ce, 0.41)) },
+            Kind::Rock | Kind::Ore => self.stone(p),
             Kind::Iron => {
                 // Coarse crystals, and threads of the slag that is still in it,
                 // drawn out along its length.
@@ -90,7 +83,7 @@ impl Inside for Interior {
     }
     fn detail(&self) -> f32 {
         match self.cells.kind {
-            Kind::Rock | Kind::Ore if self.skin.color & 7 << 24 == 0 => 0.0016,
+            Kind::Ore => 0.0016,
             Kind::Iron => 0.0013,
             Kind::Slag | Kind::Charcoal => 0.0012,
             Kind::Plant | Kind::Cord => 0.0008,

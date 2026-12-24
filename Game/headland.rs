@@ -5,7 +5,7 @@ use crate::understory::skip_understory;
 use crate::world::World;
 
 fn crag(g: &mut Mesh, r: &mut RNG, p: V3, scale: V3, under: C) {
-    rock(g, Rock::Sandstone, Wear { skew: 0.19, moss: true, ..WEATHERED }, r, p, scale, under);
+    rock(g, Rock::Sandstone, Wear { skew: 0.19, ..WEATHERED }, r, p, scale, under);
     r.skip(1);
     // Moss is part of the rock's own surface. Skip the draws of a separate
     // cap, so everything after it stays in place.
@@ -168,10 +168,8 @@ pub fn littoral(w: &mut World) {
         if r.chance(0.24) { let h = r.range(1.9, 3.64); plant(g, treeparts::Species::Pine, r, q + Y * (1.43 * scale), h, 0x678438, 1); }
     }
 }
-/// Moss lives directly on the surface of each rock. This is useful on
-/// steep banks where an independently scaled green cap would float.
 fn moss_rock(g: &mut Mesh, r: &mut RNG, p: V3, size: V3, color: C, moss: C) {
-    rock(g, Rock::Granite, Wear { moss: moss != 0, ..RIVER }, &mut r.clone(), p, size, color);
+    rock(g, Rock::Granite, RIVER, &mut r.clone(), p, size, color);
     // The stream moves on as for a plain stone with a draw for every facet
     // that faces up, so the rest of the run stays in place.
     let mut plain = Mesh::default();

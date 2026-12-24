@@ -205,7 +205,7 @@ pub fn garden(w: &mut World) -> Res {
         }
         w.solid(p.xz(), s * 0.72, if s > 0.5 { s * 0.72 } else { 0. });
         if s > 0.5 { w.trunks.last_mut().unwrap().tree = -2; }
-        rock(&mut w.props, [Rock::Sandstone, Rock::Granite, Rock::Slate][w.base.scene as usize % 3], Wear { moss: true, ..WEATHERED }, &mut r, p - Y * 0.23 * s, v3(1., tall, 0.91) * s, c);
+        rock(&mut w.props, [Rock::Sandstone, Rock::Granite, Rock::Slate][w.base.scene as usize % 3], WEATHERED, &mut r, p - Y * 0.23 * s, v3(1., tall, 0.91) * s, c);
         if r.chance(0.68) { rosette(&mut w.meadow, &w.bed, &mut r, p + X * s * 0.9, s * 0.48, 0x80a13f, 10); }
     }
     // Rocks grow later in the same random stream. Test complete plants

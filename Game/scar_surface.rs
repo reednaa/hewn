@@ -222,19 +222,14 @@ impl Field {
         });
         cubes
     }
-    /// Colour varies with the bedding instead of from cell to cell.
     fn paint(&self, r: &StoneRock, dst: &mut Mesh, t: Triangle, n: V3, loose: bool) {
         let g = &r.grid;
         let [a, b, c] = t.map(|p| g.world(p * g.pitch));
         if length_squared(cross(b - a, c - a)) < 1.0e-25 { return; }
-        let q = (t[0] + t[1] + t[2]) / 3.;
-        let layer = noise(q.y * 0.31, (q.x + q.z) * 0.045, self.seed);
-        let cloud = noise(q.x * 0.12 + q.y * 0.05, q.z * 0.12, self.seed ^ 0x51f3);
         let first = r.original.v[0];
-        let mut color = shade(mix_color(first.albedo, 0xc8c9ce, 0.41), 0.87 + 0.1 * layer + 0.1 * cloud);
-        if r.anchor != 0 { color = mix_color(color, 0xc25529, mineral::grade((a + b + c) / 3.)); }
+        let mut color = crate::boulders::Rock::broken(first.albedo);
+        if r.anchor != 0 { color = crate::boulders::Rock::ore(color, mineral::grade((a + b + c) / 3.)); }
         let attrs = (first.attrs & 255) | if loose { 0 } else { r.anchor << 16 };
-        let color = crate::boulders::Rock::broken(&first, color);
         dst.tri_n(a, b, c, color, attrs, g.frame.direction(n));
     }
     /// Cut one original triangle. Keeps the solid side, or the loose one.

@@ -377,7 +377,7 @@ pub(crate) fn buried(w: &World, area: &Area) -> Vec<Resource> {
             let q = if i == 0 { p } else { p + r.disk() * 0.36 };
             let h = g.height(q);
             let size = 0.04 + 0.11 * sq(r.f()) * if bed { 1. } else { 0.7 };
-            let (seed, rock) = (hash32(r.seed ^ i as u32), r.pick(2) as u32);
+            let (seed, rock) = (hash32(r.seed ^ i as u32), crate::boulders::Rock::ALL[r.pick(2) as usize]);
             if !extent.inside(q, 0.5) || !area.clear(trunks, q, 0.12) || area.stony(stone, &surroundings, q, h) { continue; }
             let id = specimen_id(specimen_id(origin, key as u32), i as u32);
             row.push(Resource { p: up(q, h), seed, objects: vec![forage::field_stone(id, size, rock)], ..Default::default() });

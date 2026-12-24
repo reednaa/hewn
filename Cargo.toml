@@ -391,6 +391,10 @@ name = "interaction"
 path = "Trials/Display/interaction.rs"
 
 [[example]]
+name = "stones"
+path = "Trials/Display/stones.rs"
+
+[[example]]
 name = "cliff"
 path = "Trials/FineMatter/cliff.rs"
 

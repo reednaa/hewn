@@ -306,7 +306,7 @@ float oreVein(float3 p,float pixel){
     float seam=p.y+.27*p.x+.19*p.z+.062*sin(4.*p.x-2.*p.z);
     float d=abs(seam-.53*round(seam/.53));
     float ragged=.088*(.55+.75*noise3(p*9.));
-    return .62*(1.-smoothstep(ragged-.018-pixel,ragged+pixel,d))*(.6+.4*noise3(p*41.));
+    return .62*(1.-smoothstep(ragged-.018-pixel,ragged+pixel,d))*.8;
 }
 // Rounded stones of many sizes lying in soil. Returns how far a point is
 // inside the nearest one, and a random number for it.
@@ -415,103 +415,6 @@ Skin groundface(float3 p,float3 n,uint cover,float3 color,float pixel,float dry,
     float damp=1.-smoothstep(.02,.34,dry+.16*(medium-.5));
     s.albedo*=mix(float3(1.),float3(.56,.55,.53),damp);
     s.gloss=.35*damp*(1.-edge);
-    return s;
-}
-Skin rockface(float3 p,float3 n,uint type,bool fresh,bool mossy,float3 color,float pixel,float tide){
-    float luma=dot(color,float3(.3,.59,.11));
-    float broad=fbm3(p*1.35),medium=fbm3(p*6.3+3.1);
-    float fine=resolve(.008,pixel),mid=resolve(.09,pixel);
-    float grain=noiseIf(fine,p*240.);
-    Skin s;
-    s.gloss=0.;
-    s.height=.018*(medium-.5)*mid+.0011*(grain-.5)*fine;
-    float3 tint=mix(float3(luma),color,.42);
-    if(type==0){
-        // Granite: feldspar, quartz and dark mica, cut by a few pale veins.
-        float mica=smoothstep(.67,.76,noiseIf(fine,p*118.+7.)),quartz=smoothstep(.60,.72,noiseIf(fine,p*92.+31.));
-        s.albedo=tint*float3(.98,.955,.93)*(.80+.32*broad);
-        s.albedo*=1.+fine*(.24*quartz-.40*mica)+.10*(grain-.5)*fine;
-        float seam=abs(noise3(p*float3(1.1,2.3,1.1)+17.)-.5);
-        float vein=1.-smoothstep(.004+pixel*.6,.014+pixel,seam);
-        if(vein>0.)vein*=smoothstep(.5,.62,noise3(p*.8+40.));
-        s.albedo=mix(s.albedo,float3(.80,.77,.72),.6*vein);
-    }else if(type==1){
-        // Sandstone: beds of different grain and iron, worn back unevenly.
-        float level=p.y*1.+.10*p.x+.05*p.z+.20*(noise3(p*.7)-.5);
-        float bed=level*7.5,layer=floor(bed),f=bed-layer;
-        float hard=hash(float2(layer,3.7));
-        float lines=resolve(.02,pixel);
-        float lamina=noiseIf(lines,float2(level*95.,dot(p.xz,float2(.9,.7))*.8+layer));
-        float joint=(1.-smoothstep(.01,.10,min(f,1.-f)))*resolve(.05,pixel);
-        if(joint>0.)joint*=smoothstep(.36,.62,noise3(p*float3(2.3,5.,2.3)+layer));
-        s.albedo=mix(tint,tint*mix(float3(.86,.80,.73),float3(1.10,1.04,.94),hard),resolve(.13,pixel)*.85+.0);
-        s.albedo*=.86+.24*broad+.17*(lamina-.5)*lines;
-        s.albedo=mix(s.albedo,s.albedo*float3(1.09,.88,.70),smoothstep(.52,.72,medium)*.45);
-        s.albedo*=1.-.13*joint;
-        s.albedo*=1.+.16*(grain-.5)*fine;
-        s.height+=(.022*hard-.009*joint)*resolve(.10,pixel)*(1.-.7*abs(n.y))+.0035*lamina*lines;
-    }else if(type==2){
-        // Chalk: soft and pale, with rows of dark flint and rain stains.
-        float level=p.y+.06*p.x+.16*(noise3(p*.8)-.5);
-        float row=1.-smoothstep(.02,.05,abs(fract(level*.62)-.5));
-        float flint=row*resolve(.05,pixel);
-        if(flint>0.)flint*=smoothstep(.66,.74,noise3(p*float3(15.,21.,15.)));
-        s.albedo=mix(tint,float3(.86,.845,.80),.5)*(.88+.17*broad);
-        float stain=smoothstep(.45,.8,noise(float2((p.x+p.z)*3.1,p.y*.35)))*(1.-abs(n.y));
-        s.albedo*=1.-.17*stain*float3(.8,.95,1.2);
-        s.albedo=mix(s.albedo,float3(.33,.33,.335),.7*flint);
-        s.height+=.012*flint*mid;
-        s.gloss=.2*flint*mid;
-    }else{
-        // Slate: thin cleaved sheets with a dull sheen.
-        float level=p.y*.86+.44*p.x+.26*p.z+.06*(noise3(p*1.4)-.5);
-        float sheet=level*21.,layer=floor(sheet),f=sheet-layer;
-        float step=hash(float2(layer,floor(noise3(p*1.7+layer)*3.)));
-        float edge=(1.-smoothstep(0.,.17,f))*resolve(.03,pixel);
-        s.albedo=mix(tint,float3(.39,.43,.475),.45)*(.80+.22*broad+.17*step*resolve(.05,pixel));
-        s.albedo*=1.-.30*edge;
-        s.albedo=mix(s.albedo,float3(.52,.39,.28),.35*smoothstep(.62,.78,medium));
-        s.height+=.010*step*resolve(.05,pixel)-.004*edge;
-        s.gloss=.12;
-    }
-    // Open cracks follow the joints of every type.
-    float crack=0.,joints=resolve(.045,pixel);
-    if(joints>0.)for(int k=0;k<2;k++){
-        float3 dir=k?float3(.52,.20,-.83):float3(.86,.13,.49);
-        float a=dot(p,dir)*(k?.83:.61)+.10*noise3(p*2.3+20.*k)+.025*noise3(p*11.);
-        float gap=abs(fract(a)-.5);
-        float open=smoothstep(.50,.66,noise3(p*1.15+80.+31.*k+floor(a)*5.));
-        crack=max(crack,(1.-smoothstep(.0015+.2*pixel,.0075+.8*pixel,gap))*open);
-    }
-    crack*=joints;
-    s.albedo*=1.-.42*crack;
-    s.height-=.008*crack;
-    if(fresh){
-        s.albedo=mix(s.albedo,s.albedo*1.16+.05,.8);
-        s.gloss=max(s.gloss,.08);
-        return s;
-    }
-    // Weathering gathers where water stays. Lichen wants light, moss shade.
-    s.albedo*=mix(.80,1.03,smoothstep(-.7,.45,n.y));
-    float lichen=smoothstep(.38,.55,broad)*smoothstep(-.15,.3,n.y);
-    if(lichen>0.){
-        float ragged=resolve(.03,pixel);
-        lichen*=smoothstep(.665,.70,noise3(p*13.+90.)+.35*(noiseIf(ragged,p*47.)-.5)*ragged);
-        float3 crust=mix(float3(.70,.715,.63),float3(.735,.60,.26),step(.63,noise3(p*2.2+33.)));
-        s.albedo=mix(s.albedo,crust,.72*lichen*mix(.55,1.,mid));
-        s.height+=.0016*lichen*fine;
-    }
-    float moss=smoothstep(.54,.82,n.y+.42*(medium-.5)+.30*(broad-.5));
-    if(mossy&&moss>0.){
-        float cushion=noise3(p*55.)*.6+noise3(p*140.)*.4;
-        moss=smoothstep(.25,.6,moss+.35*(cushion-.5)*resolve(.02,pixel));
-        s.albedo=mix(s.albedo,mix(float3(.20,.27,.105),float3(.43,.50,.185),cushion*.7+.3*broad),moss);
-        s.height+=.013*moss*(.6+.4*cushion)*mid;
-    }
-    // The foot of a sea rock is dark with weed and never dries.
-    float wet=1.-smoothstep(.18,.52,p.y-tide+.25*(medium-.5));
-    s.albedo=mix(s.albedo,s.albedo*float3(.42,.45,.40),wet);
-    s.gloss=max(s.gloss,.5*wet);
     return s;
 }
 // Coverage of the leaves carried by one plate, in its tissue coordinates:

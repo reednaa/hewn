@@ -130,10 +130,10 @@ pub fn chert(a: &mut Artifact, r: &mut RNG, embedded: bool) {
     let g = &mut a.shape;
     for k in 0..7 {
         let l = (k + 1) % 7;
-        g.quad(foot[k], dark[k], dark[l], foot[l], shade(tint, 0.69), STONE);
-        g.quad(dark[k], band[k], band[l], dark[l], 0xfde6ba, STONE);
+        g.quad(foot[k], dark[k], dark[l], foot[l], tint, STONE);
+        g.quad(dark[k], band[k], band[l], dark[l], tint, STONE);
         g.quad(band[k], top[k], top[l], band[l], tint, STONE);
-        g.tri(peak, top[l], top[k], shade(tint, if k & 1 != 0 { 1.28 } else { 1.07 }), STONE);
+        g.tri(peak, top[l], top[k], tint, STONE);
         g.tri(-Y * length * 0.5, foot[k], foot[l], tint, STONE);
     }
     let size = shaping::bounds(g).size();
@@ -147,7 +147,7 @@ pub fn chert(a: &mut Artifact, r: &mut RNG, embedded: bool) {
 pub fn loose_stone(id: u64, slot: i32, water: bool) -> ArtifactRef { cobble(id, slot, water, None) }
 /// A field stone set in the soil, `size` metres long. The river or the frost
 /// has rounded it, so it shows its rock rather than a broken face.
-pub fn field_stone(id: u64, size: f32, rock: u32) -> ArtifactRef {
+pub fn field_stone(id: u64, size: f32, rock: crate::boulders::Rock) -> ArtifactRef {
     let mut stone = cobble(id, 0, true, Some(size));
     let a = std::sync::Arc::make_mut(&mut stone);
     let old: Vec<(V3, V3)> = a.shape.v.iter().map(|v| (v.pos(), v.normal_vector())).collect();
@@ -155,7 +155,7 @@ pub fn field_stone(id: u64, size: f32, rock: u32) -> ArtifactRef {
         let p = v.pos();
         let n = old.iter().filter(|o| distance_squared(o.0, p) < 1.0e-9).fold(V3::ZERO, |n, o| n + o.1);
         v.normal = Vertex::encode(unit(n));
-        v.albedo = v.albedo & 0xffffff | (rock + 1) << 24;
+        v.albedo = rock.tint(v.albedo);
     }
     stone
 }
@@ -175,14 +175,13 @@ fn cobble(id: u64, slot: i32, water: bool, size: Option<f32>) -> ArtifactRef {
     let flat = if water { r.range(0.54, 0.92) } else { r.range(0.69, 1.14) };
     let shear = r.range(-0.15, 0.15);
     let tint = [0x454950, 0x857567, 0x56606a, 0x888982, 0x434850, 0x927762][r.pick(6) as usize];
-    let vein = if r.chance(0.26) { 0.52 } else { 0.06 };
     for t in a.shape.v.chunks_exact_mut(3) {
         for v in t.iter_mut() {
             let rounding = if water { 1. + 1.28 * sq(v.y / a.length) } else { 1. };
             v.x = (v.x * wide * rounding + shear * v.y) * scale;
             v.z *= flat * scale * rounding;
             v.y *= scale;
-            v.albedo = mix_color(tint, v.albedo, if v.albedo == 0xfde6ba { vein } else { 0.32 });
+            v.albedo = mix_color(tint, v.albedo, 0.32);
         }
         let n = unit(cross(t[1].pos() - t[0].pos(), t[2].pos() - t[0].pos()));
         for v in t { v.normal = Vertex::encode(n); }

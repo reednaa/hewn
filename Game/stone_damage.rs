@@ -906,7 +906,11 @@ pub mod mineral {
         let corner = [f.a, f.b, f.c].iter().position(|&p| p == q);
         let mut v = r.original.v[3 * i + corner.unwrap_or(0)];
         if corner.is_none() { v.set_pos(r.grid.world(q * r.grid.pitch)); }
-        if loose { v.attrs &= 255; }
+        if loose {
+            v.attrs &= 255;
+            // The shader draws ore on bedrock only. A loose piece takes it along.
+            if r.anchor != 0 { v.albedo = crate::boulders::Rock::stained(v.albedo, grade(v.pos())); }
+        }
         v
     }
 
@@ -925,19 +929,13 @@ pub mod mineral {
         if triangles.is_empty() { return; }
         let g = &r.grid;
         let out = g.frame.direction(g.normal(base, side)) * if loose { 1. } else { -1. };
-        let lower = g.texture(if side & 1 == 0 { g.step(base, side) } else { base });
-        let salt = r.source as u32 ^ (r.source >> 32) as u32;
-        let axis = side as i32 / 2;
-        let (layer, grain) = (random2(base.y as i32, axis, salt), random2(lower, axis, salt));
         let first = r.original.v[0];
-        let mut color = shade(mix_color(first.albedo, 0xc8c9ce, 0.41), 0.79 + 0.16 * layer + 0.19 * grain);
-        if grain > 0.962 { color = mix_color(color, 0xffefd0, 0.37); }
         let attrs = (first.attrs & 255) | if loose { 0 } else { r.anchor << 16 };
-        let color = crate::boulders::Rock::broken(&first, color);
+        let color = crate::boulders::Rock::broken(first.albedo);
         for t in triangles {
             let [p, q, s] = t.map(|p| g.world(p * g.pitch));
             if length_squared(cross(q - p, s - p)) < 1.0e-25 { continue; }
-            let tint = if r.anchor != 0 { crate::boulders::Rock::broken(&first, mix_color(color, 0xc25529, grade((p + q + s) / 3.))) } else { color };
+            let tint = if r.anchor != 0 { crate::boulders::Rock::ore(color, grade((p + q + s) / 3.)) } else { color };
             if loose { dst.tri_n(p, q, s, tint, attrs, out) } else { dst.tri_n(p, s, q, tint, attrs, out) }
         }
     }

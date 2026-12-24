@@ -1,5 +1,5 @@
-// Wet soil deepens in colour. Upward facets catch a cool grazing reflection
-// and vertical rock faces darken in narrow, stone-anchored rivulets.
+// Wet soil and stone deepen in colour, soil in patches and stone evenly.
+// Upward facets catch a cool grazing reflection.
 float3 wetPigment(Hit i,uint m,float3 albedo,float d,constant U& u){
     float rain=saturate(u.quality.w);
     if(rain<=0.)return albedo;
@@ -7,14 +7,10 @@ float3 wetPigment(Hit i,uint m,float3 albedo,float d,constant U& u){
     float3 n=i.n;
     float up=saturate(n.y);
     if(m==Earth||m==Stone){
-        float patch=noise(floor(p.xz*13.)*.18);
+        float patch=m==Stone?.5:noise(floor(p.xz*13.)*.18);
         float edge=1.-saturate(dot(n,(u.eye.xyz-i.p)/max(.01,d)));
         float wet=rain*(.72+.28*patch);
-        if(m==Stone){
-            float2 q=floor(float2(p.x*.93+p.z,p.y*.16)*12.);
-            float line=noise(q*.315);
-            wet*=.752+.32*up+.22*smoothstep(.536,.758,line);
-        }
+        if(m==Stone)wet*=.80+.32*up;
         albedo*=1.-wet*float3(.232,.164,.11);
         float shine=edge*edge*wet*up*smoothstep(.34,.68,patch);
         albedo+=float3(.114,.172,.194)*shine;
@@ -40,32 +36,6 @@ float3 pigment(Hit i,uint m,float3 albedo,float d,float ndl,constant U& u){
         float grit=.994+.087*(flecks-.5)+.131*step(.944,flecks)-.18*step(flecks,.066);
         albedo*=mix(grit,1.,smoothstep(2.,6.,d));
         if(u.sun.w==0.)albedo=mix(albedo,albedo*float3(.94,.966,1.038),smoothstep(-.08,.43,p.y));
-    }else if(m==Stone){
-        float2 q=floor(uv*17.);
-        float cut=fbm(q*.063);
-        float stratum=sin(p.y*7.5+p.x*.75+p.z*1.73+cut*4.);
-        float mineral=.923+floor(cut*4.)*.0465+.063*step(.82,stratum)+.047*(hash(q)-.5);
-        albedo*=mineral;
-        if(u.sun.w==0.){
-            float tide=1.-smoothstep(.48,.61,p.y+.19*cut+.09*noise(p.xz*3.));
-            albedo*=1.-tide*float3(.264,.268,.23);
-            float organic=smoothstep(.62,.675,cut)*smoothstep(.627,.883,n.y)*smoothstep(.52,1.88,p.y);
-            albedo=mix(albedo,float3(.591,.67,.342),organic*.77);
-            // Large pale strata read through sea mist. A broken dark line
-            // and a cool reflected band trace the wet foot of the cliffs.
-            if(p.z<-.76&&p.y>-.04){
-                float2 bed=floor(float2(p.x+p.z*.72,p.y)*8.)*.125;
-                float layer=bed.y*.481+bed.x*.041+cut*.419;
-                float band=hash(float2(floor(layer),17.));
-                float seam=1.-smoothstep(.022,.087,fract(layer));
-                float surge=smoothstep(.35,.93,p.y+cut*.163)*(1.-smoothstep(.83,3.91,p.y+cut));
-                float face=1.-smoothstep(.58,.89,abs(n.y));
-                float3 chalk=albedo*mix(float3(.796,.839,.914),float3(1.091,1.036,.996),band);
-                chalk*=1.-seam*(.092+.12*band);
-                chalk+=surge*float3(.008,.124,.083)*(1.-saturate(ndl));
-                albedo=mix(albedo,chalk,face*.894*smoothstep(.76,2.08,-p.z));
-            }
-        }
     }else if(m==Timber){
         float2 q=float2(p.x*1.18+p.z,p.y*.109);
         float bark=noise(q*9.);

@@ -390,18 +390,10 @@ template<Drawn Kind,bool Warm> float4 shadeSurface(Hit i,constant U& u,depth2d<f
     constexpr bool Cut=Kind==Cutouts;
     bool natural=Kind!=Soil&&Kind!=Plain&&(i.attrs&Grained)&&(!Warm||m!=Finish)&&u.paint.y==0.;
     bool soil=(Kind==Soil||Kind==Solids)&&m==Earth&&u.paint.x==2.&&u.paint.y==0.;
-    bool mineral=Kind==Solids&&m==Stone&&(natural||(i.attrs>>8)&255)&&u.paint.y==0.;
-    if(mineral){
-        // A loose stone keeps its own frame. Bedrock is fixed in the world.
-        uint type=natural?(i.attrs>>8)&3:((i.attrs>>8)&7)-1;
-        bool fresh=natural?(i.attrs>>10)&1:(i.attrs>>11)&1;
-        bool mossy=!natural&&((i.attrs>>12)&1);
-        float pixel=length(fwidth(i.rest))*.6;
-        Skin s=rockface(i.rest,n,type,fresh,mossy,i.color,pixel,u.hydro.x>0.||u.sun.w>0.?-99.:0.);
-        if((i.attrs&Anchored)&&!fresh)s.albedo=mix(s.albedo,float3(.50,.27,.16),oreVein(i.rest,pixel));
-        albedo=s.albedo;
-        n=relief(n,i.p,s.height);
-        gloss=s.gloss;
+    if(Kind==Solids&&m==Stone&&u.paint.y==0.){
+        // Stone is plain. Only the ore in bedrock shows, where a miner has to
+        // find it. A face that broke, or came loose, has it in its colour.
+        if((i.attrs&Anchored)&&!((i.attrs>>11)&1))albedo=mix(albedo,float3(.50,.27,.16),oreVein(i.rest,length(fwidth(i.rest))*.6));
         natural=true;
     }else if(Cut&&m==Wound){
         if(u.paint.y!=0.)discard_fragment();
@@ -487,10 +479,9 @@ template<Drawn Kind,bool Warm> float4 shadeSurface(Hit i,constant U& u,depth2d<f
         const float3 spread=float3(.34,.12,.05);
         diffuse=(soft?float3(.80,.675,.475):float3(.707,.557,.318))*saturate((ndl+spread)/(1.+spread));
     }
-    if((m==Earth||m==Stone)&&!mineral&&!soil){
+    if(m==Earth&&!soil){
         float2 patch=floor(i.p.xz*22.)+floor(i.p.y*22.)*float2(31,17);
         float g=hash(patch);
-        if(m==Stone)albedo*=1.+(g-.5)*.19*(1.-smoothstep(3.,10.,d));
         float wet=1.-smoothstep(.04,.33,i.p.y+.07*g);
         albedo=mix(albedo,albedo*float3(.72,.731,.76),wet);
     }
