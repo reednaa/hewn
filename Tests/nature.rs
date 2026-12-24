@@ -228,12 +228,19 @@ fn fungi() {
     }
     let (one, two) = (archive::capture(&mut w, eye, 0.).unwrap(), archive::capture(&mut copy, e, t).unwrap());
     assert!(one == two, "a reload changed {} of {} bytes", one.iter().zip(&two).filter(|(a, b)| a != b).count(), one.len());
-    // Woken up, both go on alike.
-    for x in [&mut w, &mut copy] {
-        for b in x.forest.wood.iter_mut().filter(|b| b.id > 9000 && b.id < 9003) { b.pose.origin.y += 0.3; assert!(b.wake()); }
-        for _ in 0..90 { x.step(eye, 1. / 60.); }
-    }
-    assert!(archive::capture(&mut w, eye, 0.).unwrap() == archive::capture(&mut copy, eye, 0.).unwrap(), "a reload changed the fall of a log");
+    // Saved as they are and woken up, all three worlds go on alike.
+    let mut third = world();
+    archive::resume(&mut third, &mut e, &mut t, &one).unwrap();
+    let falls: Vec<_> = [&mut w, &mut copy, &mut third].into_iter().map(|x| {
+        let mut from = Vec::new();
+        for b in x.forest.wood.iter_mut().filter(|b| b.id > 9000 && b.id < 9003) { b.pose.origin.y += 0.3; from.push(b.pose.origin.y); assert!(b.wake()); }
+        x.forest.active += 2;
+        for _ in 0..60 { x.step(eye, 1. / 60.); }
+        for (b, y) in x.forest.wood.iter().filter(|b| b.id > 9000 && b.id < 9003).zip(from) { assert!(b.pose.origin.y < y - 0.1, "a log hangs in the air"); }
+        archive::capture(x, eye, 0.).unwrap()
+    }).collect();
+    assert!(falls[0] == falls[1], "a reload before the fungi changed the fall of a log");
+    assert!(falls[0] == falls[2], "a reload after the fungi changed the fall of a log");
 }
 /// A hazel cut to its stool grows back, shoot by shoot, and a dead one never does.
 fn coppice() {

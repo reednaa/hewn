@@ -74,11 +74,10 @@ pub(crate) fn wood(w: &mut World, batch: u64) {
     fitted(w, batch);
     dropped(w, batch);
 }
-/// Rot a piece by `n` grades. Returns whether it now shows moss and fungi.
+/// Rot a piece by `n` grades. Returns whether moss and fungi came up on it.
 fn soften(m: &mut Mesh, n: u8, id: u64, pose: &shaping::Frame) -> bool {
-    let firm = m.decay < woodland::SOFT;
     m.decay = m.decay.saturating_add(n);
-    firm && m.decay >= woodland::SOFT && woodland::fruit(m, &mut RNG::new(id as u32), overhead(pose))
+    m.decay >= woodland::SOFT && woodland::fruit(m, &mut RNG::new(id as u32), overhead(pose))
 }
 /// Straight up, as seen from a piece that lies in this pose.
 pub(crate) fn overhead(pose: &shaping::Frame) -> V3 { v3(pose.x.y, pose.y.y, pose.z.y) }
@@ -234,6 +233,7 @@ fn fitted(w: &mut World, batch: u64) {
         if failed { Housing::settle_frame(w); }
     }
     // The pieces of a framed house age by the same law.
+    let mut mossy = false;
     for i in 0..w.housing.houses.len() {
         for slot in 0..6 {
             let plan = &w.housing.houses[i].plan;
@@ -243,13 +243,23 @@ fn fitted(w: &mut World, batch: u64) {
             // Walls and roof take the rain that the floor is spared.
             if slot != 0 { open.wet = 0.25 + 0.75 * damp(w, p.xz()); }
             let age = w.age;
-            for a in &mut w.housing.houses[i].plan.stock[slot] {
+            let Housing { houses, members, .. } = &mut w.housing;
+            for a in &mut houses[i].plan.stock[slot] {
                 if !turn(a.id, batch) || !grained(&a.shape) || a.shape.decay >= DUST - 1 { continue; }
                 let n = grades(life(species(&a.shape), 0.5 * a.diameter, !a.shape.limbs.is_empty(), Contact::Clear, open), a.id, age);
-                if n > 0 { let a = Arc::make_mut(a); a.shape.decay = min(DUST - 1, a.shape.decay.saturating_add(n)); }
+                if n == 0 { continue; }
+                // Roof boughs are laid by their outline, which must not change.
+                let pose = members.iter().find(|m| m.id == a.id).map(|m| m.pose).filter(|_| slot != 5 && a.item == Item::Log);
+                let (id, a) = (a.id, Arc::make_mut(a));
+                let n = min(n, DUST - 1 - a.shape.decay);
+                match pose {
+                    Some(pose) => mossy |= soften(&mut a.shape, n, id, &pose),
+                    None => a.shape.decay += n,
+                }
             }
         }
     }
+    if mossy { w.housing.rebuild(); }
 }
 
 /// Wooden things that somebody left on the ground. Untouched woodland is in
@@ -262,8 +272,12 @@ fn dropped(w: &mut World, batch: u64) {
         let open = exposure(w, n.p, damp(w, n.p.xz()));
         let age = w.age;
         let count = n.objects.len();
-        // The slope below is only a cache. What stays on the wood must not hang on it.
-        let poses: Vec<_> = n.objects.iter().map(|a| crate::world::forage::resting_frame(n, a, V2::ZERO)).collect();
+        // The slope that the item is drawn with is only a cache, which a reload
+        // refreshes. What stays on the wood is worked out from the ground itself.
+        let d = 0.48 * n.objects[0].length;
+        let rise = |x: f32, z: f32| w.ground(n.p.x + x, n.p.z + z) - w.ground(n.p.x - x, n.p.z - z);
+        let slope = vclamp(v2(rise(d, 0.), rise(0., d)) * (0.5 / d), V2::splat(-1.), V2::splat(1.));
+        let poses: Vec<_> = n.objects.iter().map(|a| crate::world::forage::resting_frame(n, a, slope)).collect();
         let (mut poses, mut shown) = (poses.into_iter(), false);
         n.objects.retain_mut(|a| {
             let pose = poses.next().unwrap();

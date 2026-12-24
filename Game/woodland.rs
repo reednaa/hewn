@@ -244,6 +244,8 @@ mod checks {
         assert!(fruit(&mut m, &mut RNG::new(4), X) && treeparts::valid(&m));
         assert!(m.limbs.len() >= limbs + 3 && m.v.len() > corners);
         assert!(treeparts::milligrams(&m) == mass, "fungi grew out of nothing");
+        let shelves: i64 = m.limbs[limbs..].iter().map(|l| l.milligrams()).sum();
+        assert!(shelves >= 1000 && m.limbs[..limbs].iter().map(|l| l.milligrams()).sum::<i64>() == mass - shelves);
         assert!(!fruit(&mut m, &mut RNG::new(4), X), "fungus grew on fungus");
     }
     #[test]

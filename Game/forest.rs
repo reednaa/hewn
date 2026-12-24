@@ -131,9 +131,9 @@ impl Downwood {
     pub fn prime(&mut self) -> bool {
         if self.motion.fitted() { return true; }
         let m = &mut self.motion;
-        let (branches, velocity, omega, quiet) = (take(&mut m.branches), m.velocity, m.omega, m.quiet);
+        let (branches, velocity, omega, quiet, rest) = (take(&mut m.branches), m.velocity, m.omega, m.quiet, m.rest);
         let ok = m.fit(&self.shape, self.grams);
-        (m.branches, m.velocity, m.omega, m.quiet) = (branches, velocity, omega, quiet);
+        (m.branches, m.velocity, m.omega, m.quiet, m.rest) = (branches, velocity, omega, quiet, rest);
         ok
     }
     /// The shape gained limbs where it lies. Fit everything that is measured
@@ -144,10 +144,8 @@ impl Downwood {
         if !self.leaves.points.is_empty() { self.leaves.fit(&self.shape); }
         if !self.motion.branches.bends.is_empty() { self.motion.branches.fit(&self.shape); }
         if self.motion.fitted() {
-            let rest = self.motion.rest;
             self.motion.mass = 0.;
             self.prime();
-            self.motion.rest = rest;
         }
     }
     pub fn wake(&mut self) -> bool {
