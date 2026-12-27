@@ -124,7 +124,9 @@ impl StoneContact {
             order.extend(old);
             runs.push((group[0].0, first..order.len()));
         }
-        self.place.resize(mesh.v.len().max(3 * self.place.len()) / 3, NONE);
+        // Several blows in a row can have used faces that are gone again.
+        let last = swaps.iter().map(|s| s.face as usize / 3 + 1).max().unwrap_or(0);
+        self.place.resize((mesh.v.len() / 3).max(self.place.len()).max(last), NONE);
         for s in swaps {
             let place = &mut self.place[s.face as usize / 3];
             if *place != NONE { self.spare.push(*place); *place = NONE; }

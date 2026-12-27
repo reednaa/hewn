@@ -3,6 +3,7 @@ pub use crate::housing_art::*;
 pub use crate::housing_contact::*;
 pub use crate::housing_failure::*;
 pub use crate::housing_stock::*;
+use crate::error::FastMap;
 use crate::housing_stock::with_bag;
 use crate::world::{shaping::{self, Frame}, treeparts, work, workshop, Basket, Downwood, Home, Impact, Mix, Resource, WoodImpact, World, WorldSpec};
 use std::sync::Arc;
@@ -52,6 +53,8 @@ pub struct Housing {
     pub members: Vec<house_art::Member>,
     pub houses: Vec<House>,
     pub revision: i32, pub footprint_revision: i32,
+    /// Where the last rebuilds changed something, with their revision.
+    changed: Vec<(i32, V3, V3)>,
     pub active: bool, pub valid: bool,
     pub preview_color: C,
     pub title: String, pub cost: String, pub hint: String, pub feedback: String,
@@ -65,7 +68,7 @@ impl Default for Housing {
             manual: HousePart::Empty, nearby: Default::default(), expanded: false, field_build: false, structure: Default::default(), free_build: false,
             hinged: false, survey: false, fit: Fit::Rest, assist: true, choice_index: 0, selected_member: 0, tilt: V3::ZERO, reach: 1.8,
             candidate: Default::default(), solids: Default::default(), preview: Default::default(), members: Vec::new(), houses: Vec::new(),
-            revision: 0, footprint_revision: 0, active: false, valid: false, preview_color: READY,
+            revision: 0, footprint_revision: 0, changed: Vec::new(), active: false, valid: false, preview_color: READY,
             title: String::new(), cost: String::new(), hint: String::new(), feedback: String::new() }
     }
 }
@@ -470,8 +473,8 @@ impl Housing {
         use house_art::Assembly;
         let Housing { contact, members, solids, houses, structure, .. } = self;
         contact.clear();
-        members.clear();
-        solids.v.clear();
+        let (was, old) = (std::mem::take(members), std::mem::take(&mut solids.v));
+        solids.v.reserve(old.len());
         solids.limbs.clear();
         for (id, h) in (0..).zip(houses.iter()) {
             for slot in 0..6 {
@@ -494,6 +497,30 @@ impl Housing {
             contact.add(solids, start, -1, HousePart::Deck);
         }
         self.revision += 1;
+        self.compare(&was, &old);
+    }
+    /// Note where members have appeared, gone or taken another shape.
+    fn compare(&mut self, was: &[house_art::Member], old: &[Vertex]) {
+        let key = |m: &house_art::Member| (m.house, m.slot, m.id);
+        let mut before: FastMap<_, Vec<&[Vertex]>> = FastMap::default();
+        for m in was { before.entry(key(m)).or_default().push(&old[m.first as usize..m.end as usize]); }
+        let revision = self.revision;
+        let mut note = |v: &[Vertex]| if let Some(first) = v.first() {
+            let (lo, hi) = v.iter().fold((first.pos(), first.pos()), |(lo, hi), v| (vmin(lo, v.pos()), vmax(hi, v.pos())));
+            self.changed.push((revision, lo, hi));
+        };
+        for m in &self.members {
+            let now = &self.solids.v[m.first as usize..m.end as usize];
+            let same = before.get_mut(&key(m)).and_then(|v| Some(v.swap_remove(v.iter().position(|v| crate::mesh::vertex_bytes(v) == crate::mesh::vertex_bytes(now))?)));
+            if same.is_none() { note(now); }
+        }
+        for v in before.into_values().flatten() { note(v); }
+        self.changed.retain(|c| c.0 > revision - 8);
+    }
+    /// The places that differ from what `revision` looked like, or None if
+    /// that is not known any more.
+    pub fn changed_since(&self, revision: i32) -> Option<impl Iterator<Item = (V3, V3)>> {
+        (revision > 0 && self.revision - revision < 8).then(|| self.changed.iter().filter(move |c| c.0 > revision).map(|c| (c.1, c.2)))
     }
 
     pub fn next_fit(&mut self) {

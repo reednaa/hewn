@@ -1,8 +1,9 @@
 //! What a hit costs. The same rifle round strikes a boulder and the wall of a
 //! house over and over, and every part of the work it causes is timed.
-//! `cargo run --profile checked --example gunfire -- [rounds [rifle]]`
+//! `cargo run --profile checked --example gunfire -- [rounds [rifle | house]]`
 use engine::ballistics::{Fragment, Origin};
 use hewn::error::{Res, fail};
+use hewn::field_run::FieldRun;
 use hewn::metal::*;
 use hewn::renderer::seconds;
 use hewn::session::*;
@@ -80,8 +81,86 @@ fn aim(w: &World, from: V3, at: V3, random: &mut RNG) -> Option<V3> {
         (sweep_contact(w, from, from + d * 1.4, &mut hit) == Impact::Rock).then_some(hit)
     })
 }
+/// Rounds at the wall of a finished house in the third landscape.
+fn house(rounds: usize) -> Res {
+    let mut s = Session::new(Options::new("--scene 2 --size 2560x1440 --png unused.png".split_whitespace().map(String::from))?)?;
+    let target = s.renderer.texture(2560, 1440, hewn::renderer::Renderer::PIXEL, true)?;
+    let eye = {
+        let mut f = FieldRun::new(&mut s.world);
+        f.first_tools()?;
+        f.backpack()?;
+        f.house(6)?;
+        f.building_view()
+    };
+    s.player = eye;
+    for _ in 0..40 { s.world.step(eye, 1. / 120.); frame(&mut s, &target, eye)?; }
+    let (mut step, mut cpu, mut gpu) = (vec![], vec![], vec![]);
+    for _ in 0..40 { step.push(time(|| s.world.step(eye, 1. / 120.))); let f = frame(&mut s, &target, eye)?; cpu.push(f.0); gpu.push(f.1); }
+    println!("Quiet, {} triangles of house", s.world.housing.solids.v.len() / 3);
+    show("tick", step); show("frame, processor", cpu); show("frame, graphics", gpu);
+    let mut random = RNG::new(5);
+    let middle = up(s.world.housing.houses[0].plan.center, eye.p.y - 0.5);
+    let (mut anew, mut step, mut cpu, mut gpu, mut hits, mut after) = (vec![], vec![], vec![], vec![], 0, 0);
+    for _ in 0..rounds {
+        let w = &mut *s.world;
+        let Some(mark) = (0..400).find_map(|_| {
+            let at = middle + v3(random.range(-1.3, 1.3), random.range(-0.7, 0.9), 0.);
+            let mut hit = V3::ZERO;
+            (sweep_contact(w, eye.p, eye.p + (at - eye.p) * 1.4, &mut hit) == Impact::House).then_some(hit)
+        }) else { break };
+        let before = w.housing.revision;
+        fire(w, eye.p, eye.p + (mark - eye.p) * 1.2);
+        let mut worst = 0f64;
+        for _ in 0..3 { worst = worst.max(time(|| w.step(eye, 1. / 120.))); }
+        let f = frame(&mut s, &target, eye)?;
+        if s.world.housing.revision == before { continue; }
+        hits += 1;
+        step.push(worst); cpu.push(f.0); gpu.push(f.1);
+        for _ in 0..4 {
+            let before = s.world.housing.revision;
+            s.world.step(eye, 1. / 120.);
+            frame(&mut s, &target, eye)?;
+            after += (s.world.housing.revision != before) as i32;
+        }
+        let w = &mut *s.world;
+        anew.push(time(|| w.housing.restore_frame()));
+        frame(&mut s, &target, eye)?;
+    }
+    // The shadow of a struck post is drawn again by itself. It has to look as
+    // if everything had been drawn anew. No time passes in between.
+    s.renderer.refresh();
+    frame(&mut s, &target, eye)?;
+    let before = s.renderer.read(&target);
+    let h = &s.world.housing;
+    let toward = unit(eye.p - middle);
+    let face = |i: i32| { let v = &h.solids.v[i as usize..]; ((v[0].pos() + v[1].pos() + v[2].pos()) / 3., cross(v[1].pos() - v[0].pos(), v[2].pos() - v[0].pos())) };
+    let seen = |p: V3| { let mut hit = V3::ZERO; sweep_contact(&*s.world, eye.p, eye.p + (p - eye.p) * 1.1, &mut hit) == Impact::House && distance(hit, p) < 0.002 };
+    let Some(i) = h.members.iter().filter(|m| m.house == 0).flat_map(|m| (m.first..m.end).step_by(3))
+        .filter(|&i| h.solids.v[i as usize].attrs & 255 == TIMBER && dot(unit(face(i).1), toward) > 0.6 && seen(face(i).0))
+        .max_by(|&a, &b| length(face(a).1).total_cmp(&length(face(b).1))) else { fail!("No timber left to strike") };
+    let hit = WoodImpact { surface: Impact::House, face: i, material: TIMBER, normal: unit(face(i).1), point: face(i).0, motion: -toward * BULLET.1,
+        momentum: BULLET.0 * BULLET.1, energy: 0.5 * BULLET.0 * BULLET.1 * BULLET.1, contacts: vec![face(i).0],
+        span: 0.0079, thickness: 0.0079, edge: Y, blade: unit(cross(toward, Y)), stone: true, ..Default::default() };
+    let old = s.world.housing.solids.v.clone();
+    if hewn::flight::FreeImpact::transfer(&mut s.world, hit, 4.9e-5, StoneDriver::Shot) <= 0. { fail!("The post was not struck: {}", s.world.housing.feedback); }
+    frame(&mut s, &target, eye)?;
+    println!("DBG changed {:?} feedback {}", old.len() != s.world.housing.solids.v.len() || hewn::mesh::vertex_bytes(&old) != hewn::mesh::vertex_bytes(&s.world.housing.solids.v), s.world.housing.feedback);
+    s.renderer.png(&target, "/private/tmp/claude-501/s/429800292554/scratchpad/house.png")?;
+    let patched = s.renderer.read(&target);
+    s.renderer.refresh();
+    frame(&mut s, &target, eye)?;
+    let fresh = s.renderer.read(&target);
+    let differ = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+    println!("One more round changes {} values of the picture. {} differ from one drawn anew", differ(&before, &patched), differ(&patched, &fresh));
+    if differ(&before, &patched) == 0 || differ(&patched, &fresh) > 40 { fail!("The parts drawn again don't match"); }
+    println!("{rounds} rifle rounds at a house, {hits} changed it, {after} of the ticks after them did");
+    show("tick with the hit", step); show("    (the house, built anew)", anew); show("next frame, processor", cpu); show("next frame, graphics", gpu);
+    if let Ok(path) = std::env::var("PICTURE") { frame(&mut s, &target, eye)?; s.renderer.png(&target, &path)?; }
+    Ok(())
+}
 fn main() -> Res {
     let rounds: usize = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(24);
+    if std::env::args().nth(2).is_some_and(|a| a == "house") { return house(rounds); }
     let mut s = Session::new(Options::new("--seed 7 --size 2560x1440 --png unused.png".split_whitespace().map(String::from))?)?;
     let target = s.renderer.texture(2560, 1440, hewn::renderer::Renderer::PIXEL, true)?;
     let Some((from, at)) = boulder(&s.world) else { fail!("No boulder in the open") };
@@ -151,6 +230,7 @@ fn main() -> Res {
     if let Ok(path) = std::env::var("PICTURE") { s.renderer.png(&target, &path)?; }
     let differ = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 2).count();
     println!("Four pick blows change {} values of the picture. {} differ from one drawn anew", differ(&before, &patched), differ(&patched, &anew));
+    if differ(&before, &patched) == 0 { fail!("The blows left no mark"); }
     if differ(&patched, &anew) > 40 { fail!("The parts drawn again don't match"); }
     println!("{rounds} rifle rounds at stone, {hits} took some away");
     show("tick with the hit", step); show("next frame, processor", cpu); show("next frame, graphics", gpu);

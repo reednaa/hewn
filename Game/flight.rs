@@ -18,7 +18,10 @@ impl FreeImpact {
         let normal = hit.energy * sq(saturate(-dot(unit(hit.motion), hit.normal)));
         if normal <= 0.001 { return 0.; }
         if hit.surface==Impact::Person{return w.injure(&hit)}
-        if hit.surface==Impact::Fragment{return crate::fracture::fragment(w,&hit,area)}
+        if hit.surface==Impact::Fragment{
+            hit.energy*=driver.crack();
+            return crate::fracture::fragment(w,&hit,area)
+        }
         if hit.surface == Impact::Machine { return crate::machines::Machines::struck(w, &hit); }
         if hit.surface == Impact::Rock && hit.material == STONE {
             return w.strike_stone(&StoneStrike { face: hit.face, point: hit.point, motion: hit.motion, energy: hit.energy, area, driver }).work;
@@ -48,7 +51,8 @@ impl FreeImpact {
         let mut source = w.survival.contact(hit.source, hit.face);
         let Some(mut object) = source.object.clone() else { return false };
         if (object.item!=Item::Stone || object.matter.iron>0 || object.matter.slag>0 || object.shape.v.len()>12288)
-            && crate::fracture::loose(w,&source,&object,&WoodImpact{face:hit.face-source.first,..hit.clone()},(hit.span*hit.thickness).max(0.0001)){return true}
+            && crate::fracture::loose(w,&source,&object,&WoodImpact{face:hit.face-source.first,
+                energy:hit.energy*if hit.material==STONE{driver.crack()}else{1.},..hit.clone()},(hit.span*hit.thickness).max(0.0001)){return true}
         if matches!(hit.material, STONE | STEEL | FINISH) {
             let local = shaping::inverse_point(&source.pose, hit.point);
             if let Some(change) = MineralFracture::cut(&object, &source.pose, local, hit.normal, hit.motion, hit.energy * if driver == StoneDriver::Shot { 0.017 } else { 0.17 }, driver) {

@@ -254,6 +254,8 @@ pub struct Renderer {
     pub opened: Geometry,
     pub downwood: TreeBuffers,
     last_structure: i32,
+    /// The revision of the houses that the sun map shows.
+    last_house: i32,
     struck: StruckStone,
     grass_batches: Batches,
     blade_indices: Buffer,
@@ -498,7 +500,7 @@ impl Renderer {
             flowers:None, marker_count: 0, space: false, terrain: Geometry::default(), objects: Geometry::default(), anchored: Geometry::default(), moving: Geometry::default(),
             litter: Geometry::default(), fragments: Geometry::default(), pickups: Geometry::default(), structures: Geometry::default(),
             baskets: Geometry::default(), forest: TreeBuffers::default(), wounds: Geometry::default(), opened: Geometry::default(), downwood: TreeBuffers::default(),
-            last_structure: -1, struck: StruckStone::default(), grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
+            last_structure: -1, last_house: -1, struck: StruckStone::default(), grass_batches: Batches::default(), blade_indices, uploads: FrameUploads::default(),
             debris, active, stem_slot: Vec::new(), water: ReflectionWindow::default(), look: 1, inspect: 0,
             stems: None, retained: None, last_grass: -1, stem_count: 0,
             edits: (0..PATCH_COUNT).map(|_| Geometry::default()).collect(), horizon: Geometry::default(),
@@ -753,21 +755,30 @@ impl Renderer {
         let device = &self.device;
         self.litter.append(device, &w.litter.mesh, w.litter.revision, upload.submitted.as_ref())?;
         let mut fixed = false;
-        let mut refresh = |g: &mut Geometry, mesh: &Mesh, revision: i32, spread: bool, source: Option<Source>| -> Res {
+        let refresh = |g: &mut Geometry, mesh: &Mesh, revision: i32, spread: bool, source: Option<Source>| -> Res<bool> {
             let revision = source.map_or(revision, |s| w.opened.stamp(s, revision));
-            if g.revision == revision { return Ok(()); }
+            if g.revision == revision { return Ok(false); }
             let mesh = &*source.map_or(Cow::Borrowed(mesh), |s| w.opened.rest(s, mesh));
             if spread { g.group(None, device, mesh, None, |_, _| 0)?; }
             else { g.batches.groups.clear(); g.set(device, mesh)?; }
             g.revision = revision;
-            fixed = true;
-            Ok(())
+            Ok(true)
         };
-        refresh(&mut self.pickups, &w.survival.mesh, w.survival.revision, w.terrain.is_some(), Some(Source::Loose))?;
-        refresh(&mut self.baskets, &w.storage.mesh, w.storage.revision, false, Some(Source::Baskets))?;
-        refresh(&mut self.wounds, &w.forest.wounds, w.forest.revision, false, None)?;
-        refresh(&mut self.structures, &w.housing.solids, w.housing.revision, false, Some(Source::Houses))?;
-        refresh(&mut self.opened, &w.opened.mesh, w.opened.revision, false, None)?;
+        fixed |= refresh(&mut self.pickups, &w.survival.mesh, w.survival.revision, w.terrain.is_some(), Some(Source::Loose))?;
+        fixed |= refresh(&mut self.baskets, &w.storage.mesh, w.storage.revision, false, Some(Source::Baskets))?;
+        fixed |= refresh(&mut self.wounds, &w.forest.wounds, w.forest.revision, false, None)?;
+        if refresh(&mut self.structures, &w.housing.solids, w.housing.revision, false, Some(Source::Houses))? {
+            // A hit on a wall changes a few members. Only their shadows are
+            // drawn again.
+            match w.housing.changed_since(self.last_house) {
+                Some(places) if !fixed => for (lo, hi) in places {
+                    if self.patches[0].len() < 8 { self.patches[0].push(Bounds { lo, hi }); } else { fixed = true; }
+                },
+                _ => fixed = true,
+            }
+            self.last_house = w.housing.revision;
+        }
+        fixed |= refresh(&mut self.opened, &w.opened.mesh, w.opened.revision, false, None)?;
         if self.forest.revision != w.forest.root_revision {
             self.forest.sync(device, &w.forest, true)?;
             self.forest.revision = w.forest.root_revision;
@@ -967,6 +978,7 @@ impl Renderer {
         self.fixed_dirty = true;
         self.litter = Geometry::default();
         self.last_structure = -1;
+        self.last_house = -1;
         self.forest.revision = -1;
         self.downwood.revision = -1;
         for g in [&mut self.fragments, &mut self.pickups, &mut self.structures, &mut self.baskets, &mut self.wounds, &mut self.opened] { g.revision = -1; }

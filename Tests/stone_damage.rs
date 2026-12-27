@@ -376,7 +376,124 @@ fn irregular_section() {
     println!("Irregular section released {} mg after {hits} swings and {ticks} ticks", effect.milligrams);
     w.check();
 }
+/// Whatever is severed, the largest piece stays the rock. Small stones are
+/// cut to pieces at random, and the search has to agree with a walk over all
+/// the cells that are left.
+fn largest_stays(size: V3) {
+    let mut m = Mesh::default();
+    m.stone(&mut RNG { seed: 353 }, V3::ZERO, size, 0x978485);
+    let mut blank = mineral::source(&m, m.v.len(), 6, 0, None).unwrap();
+    let count = blank.count() as i32;
+    let mut links = vec![vec![]; count as usize];
+    for id in 0..count {
+        let atom = mineral::measure(&blank, blank.grid.base(id)).atom;
+        for side in 0..mineral::SIDES {
+            let next = blank.grid.neighbor(id, side);
+            if atom.links[side] > 1e-7 && next >= 0 { links[id as usize].push(next); }
+        }
+    }
+    let real: Vec<i32> = (0..count).filter(|&id| !links[id as usize].is_empty()).collect();
+    let (mut splits, mut close, mut random) = (0, 0, RNG { seed: 77 });
+    for _ in 0..3000 {
+        // A crooked cut, and holes here and there.
+        let d = unit(v3(random.range(-1., 1.), random.range(-1., 1.), random.range(-1., 1.)));
+        let (at, wide, holes) = (random.range(-0.6, 0.6) * size.x, random.range(0.3, 1.3) * blank.grid.pitch, random.range(0., 0.4));
+        let gone: BTreeSet<i32> = real.iter().copied().filter(|&id| (dot(blank.grid.center(id), d) - at).abs() < wide || random.f() < holes).collect();
+        if gone.is_empty() || gone.len() == real.len() { continue; }
+        let mut seen = gone.clone();
+        let mut parts: Vec<Vec<i32>> = vec![];
+        // Only pieces beside a hole can have been severed by it.
+        for &start in gone.iter().flat_map(|&id| &links[id as usize]) {
+            if !seen.insert(start) { continue; }
+            let (mut part, mut at) = (vec![start], 0);
+            while at < part.len() {
+                for &next in &links[part[at] as usize] { if seen.insert(next) { part.push(next); } }
+                at += 1;
+            }
+            parts.push(part);
+        }
+        let mut r = blank.clone();
+        r.removed = gone.iter().copied().collect();
+        let mut cut = mineral::Fracture::new(&mut r, mineral::Fracture::aim(V3::ZERO, d, -d, StoneDriver::Pick));
+        cut.release_around(&gone.iter().copied().collect::<Vec<_>>());
+        let loose: BTreeSet<i32> = cut.freed.iter().copied().collect();
+        let mut sizes: Vec<usize> = parts.iter().map(|p| p.len()).collect();
+        let kept: Vec<usize> = parts.iter().filter(|p| !p.iter().any(|id| loose.contains(id))).map(|p| p.len()).collect();
+        sizes.sort_unstable();
+        assert!(parts.is_empty() || kept == [*sizes.last().unwrap()], "{kept:?} of {sizes:?} stayed");
+        assert_eq!(loose.len() + kept.iter().sum::<usize>(), sizes.iter().sum::<usize>(), "a piece was torn");
+        splits += (parts.len() > 1) as i32;
+        close += (sizes.len() > 1 && sizes[sizes.len() - 1] < 2 * sizes[sizes.len() - 2]) as i32;
+    }
+    println!("{splits} severed stones of {} cells kept their largest piece, {close} after a close call", real.len());
+    assert!(splits > 1000 && close > 200);
+}
+/// A long crack can take the last hold of something beside it.
+fn orphans() {
+    let mut w = Outcrop::new();
+    let hit = w.aim(w.a, Y, 14.);
+    w.strike(&hit);
+    let before = w.damage.rocks[0].milligrams;
+    // Take away the shell around a lump under the surface, as a crack would.
+    let r = &mut w.damage.rocks[0];
+    let middle = r.grid.at(w.a + Y * 0.2);
+    let mut ball: Vec<i32> = vec![];
+    for x in -7..=7 { for y in -7..=7 { for z in -7..=7 {
+        let id = r.grid.at(w.a + Y * 0.2 + v3(x as f32, y as f32, z as f32) * r.grid.pitch * 0.5);
+        if id >= 0 && !ball.contains(&id) { ball.push(id); }
+    } } }
+    let center = r.grid.center(middle);
+    let far = |r: &StoneRock, id: i32| length(r.grid.center(id) - center) / r.grid.pitch;
+    let shell: Vec<i32> = ball.iter().copied().filter(|&id| far(r, id) > 1.4).collect();
+    let lump: BTreeSet<i32> = ball.iter().copied().filter(|&id| far(r, id) <= 1.4).collect();
+    let lost: i64 = shell.iter().map(|&id| mineral::nanograms(r, &mineral::measure(r, r.grid.base(id)).atom)).sum();
+    r.removed.extend_from_slice(&shell);
+    r.removed.sort_unstable();
+    r.released_nanograms += lost;
+    let mut rock = r.clone();
+    let (out, chips) = StoneDamage::orphans(&mut rock, &w, &shell, Y, 0.).expect("the lump has to come loose");
+    assert_eq!(chips.iter().flat_map(|c| c.atoms.iter().copied()).collect::<BTreeSet<_>>(), lump);
+    assert!(out.atoms as usize == lump.len() && rock.milligrams > before && lump.iter().all(|id| rock.removed.binary_search(id).is_ok()));
+    assert!(StoneDamage::orphans(&mut rock, &w, &shell, Y, 0.).is_none(), "nothing else was held by it");
+}
+/// Several blows may land before anyone follows them.
+fn many_at_once() {
+    let mut w = Outcrop::new();
+    let mut random = RNG { seed: 9 };
+    for round in 0..6 {
+        // The faces renumber under the later ones. They have to search.
+        let blows: Vec<StoneStrike> = (0..if round == 5 { 60 } else { 1 + round }).map(|_| {
+            let d = unit(v3(random.range(-1., 1.), random.range(0.1, 1.), random.range(-1., 1.)));
+            StoneStrike { face: -1, ..w.aim(w.a, d, 60.) }
+        }).collect();
+        for hit in &blows { StoneDamage::strike(&mut w, hit); }
+        match w.damage.swapped() {
+            Some(swaps) => {
+                w.index.patch(&w.props, &swaps, true);
+                w.contact.patch(&w.props, &swaps);
+                let mut anew = StoneContact::default();
+                anew.build(&w.props);
+                assert!(anew.matches(&w.contact), "Height grid differs after {} blows at once", round + 1);
+            }
+            None => w.index_rocks(),
+        }
+    }
+    // A mesh that grows and shrinks again in between.
+    let long = w.props.clone();
+    w.props.v.truncate(long.v.len() - 300);
+    let swaps: Vec<_> = (0..100).map(|k| { let i = long.v.len() - 300 + 3 * k; hewn::contact::Swap { face: (i + 900) as i32, old: [long.v[0]; 3] } }).collect();
+    let mut grid = StoneContact::default();
+    grid.build(&w.props);
+    grid.patch(&w.props, &swaps);
+    let mut anew = StoneContact::default();
+    anew.build(&w.props);
+    assert!(anew.matches(&grid), "Faces that are gone again left something behind");
+}
 fn main() {
+    largest_stays(v3(0.018, 0.007, 0.014));
+    largest_stays(v3(0.008, 0.005, 0.007));
+    orphans();
+    many_at_once();
     surrounded();
     additions();
     irregular_section();

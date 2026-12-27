@@ -10,6 +10,11 @@ pub enum StoneDriver { #[default] Pick, Axe, Timber,
     /// A bullet or a flying splinter. Nearly all of its energy goes into its
     /// own ruin and into dust, and what it breaks out is a shallow dish.
     Shot }
+impl StoneDriver {
+    /// The share of a blow that can drive a long crack. The shock of a bullet
+    /// has mostly passed before one can follow it.
+    pub fn crack(self) -> f32 { if self == StoneDriver::Shot { 0.05 } else { 1. } }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct StoneStrike {
@@ -227,6 +232,7 @@ impl StoneDamage {
         }
         for (k, t) in m.v[at..].chunks_exact(3).enumerate() { swaps.push(Swap { face: (at + 3 * k) as i32, old: [t[0], t[1], t[2]] }); }
         m.v.truncate(at);
+        swaps.truncate(Self::MANY);
     }
     /// Scenery was added behind the faces that the rocks have gained. Move
     /// those faces to the end again, so that no blow takes it for its own.
@@ -242,7 +248,8 @@ impl StoneDamage {
     }
     /// The faces replaced since the last call, or None if there are so many
     /// that it is quicker to read the whole mesh again.
-    pub fn swapped(&mut self) -> Option<Vec<Swap>> { Some(std::mem::take(&mut self.swaps)).filter(|s| s.len() < 30000) }
+    pub fn swapped(&mut self) -> Option<Vec<Swap>> { Some(std::mem::take(&mut self.swaps)).filter(|s| s.len() < Self::MANY) }
+    const MANY: usize = 30000;
     /// Reconstruct everything from the persistent state of the rocks.
     pub fn restore<W: StoneWorld + ?Sized>(w: &mut W) -> bool {
         let scene = w.scene();
@@ -309,9 +316,7 @@ impl StoneDamage {
         if rock.front.is_some() {
             return Some((StoneEffect{source:rock.source,hardness:rock.hardness,normal:aim.normal,..Default::default()},vec![]))
         }
-        // The shock of a bullet has passed before a long crack can follow it.
-        let slow = if hit.driver == StoneDriver::Shot { 0.05 * normal_work } else { normal_work };
-        if let Some(est)=crate::cleavage::estimate(rock,aim,slow,hit.area,||true)
+        if let Some(est)=crate::cleavage::estimate(rock,aim,normal_work*hit.driver.crack(),hit.area,||true)
             && (est.work>0. || est.result.failed) {
             let out=StoneEffect{work:est.work,normal:aim.normal,source:rock.source,hardness:rock.hardness,..Default::default()};
             let (state, failed) = (est.state.clone(), est.result.failed);
@@ -406,12 +411,35 @@ impl StoneDamage {
         };
         chip.pose.origin = Y * offset;
         chip.matter.ore = ((f.ore / 1e6).round() as i64).min(mg as i64);
+        let gone = chip.atoms.clone();
         debris.launch(chip);
-        damage.publish(mesh, idx..idx + 1);
+        let (mut damage, mut mesh) = (std::mem::take(damage), std::mem::take(mesh));
+        let more = Self::orphans(&mut damage.rocks[idx], w, &gone, out.normal, offset);
+        damage.publish(&mut mesh, idx..idx + 1);
+        let parts = w.stone_parts();
+        (*parts.0, *parts.1) = (damage, mesh);
+        if let Some((o, chips)) = more {
+            out.atoms += o.atoms;
+            out.milligrams += o.milligrams;
+            out.fragments += o.fragments;
+            (out.low, out.high, out.depth) = (vmin(out.low, o.low), vmax(out.high, o.high), max(out.depth, o.depth));
+            for chip in chips { parts.2.launch(chip); }
+        }
         Some(out)
     }
+    /// The cells that a rock has lost may have been the last hold of others.
+    /// Those come loose as well.
+    pub fn orphans<W: StoneWorld + ?Sized>(rock: &mut StoneRock, w: &W, gone: &[i32], normal: V3, offset: f32) -> Option<(StoneEffect, Vec<WoodChip>)> {
+        let aim = Fracture::aim(rock.grid.center(*gone.first()?), normal, -normal, StoneDriver::Pick);
+        let out = StoneEffect { normal, source: rock.source, hardness: rock.hardness, ..Default::default() };
+        let mut fracture = Fracture::new(rock, aim);
+        let parts = fracture.release_around(gone);
+        let Fracture { grains, freed, wear, lost, .. } = fracture;
+        if freed.is_empty() { return None; }
+        Self::carry_off(rock, w, aim, offset, out, Loose { parts, grains, freed, wear, lost })
+    }
     fn excavate<W: StoneWorld + ?Sized>(rock: &mut StoneRock, w: &W, aim: mineral::Aim, offset: f32, budget: f32) -> Option<(StoneEffect, Vec<WoodChip>)> {
-        let (point, n, motion) = (aim.point, aim.normal, aim.incoming);
+        let n = aim.normal;
         let mut out = StoneEffect { normal: n, source: rock.source, hardness: rock.hardness, ..Default::default() };
         if !(budget > 0.00001) { return Some((out, vec![])); }
         let mut fracture = Fracture::new(rock, aim);
@@ -423,6 +451,12 @@ impl StoneDamage {
             rock.wear = wear;
             return Some((out, vec![]));
         }
+        Self::carry_off(rock, w, aim, offset, out, Loose { parts, grains, freed, wear, lost })
+    }
+    /// Turn the released cells into chips and close the skin behind them.
+    fn carry_off<W: StoneWorld + ?Sized>(rock: &mut StoneRock, w: &W, aim: mineral::Aim, offset: f32, mut out: StoneEffect, loose: Loose) -> Option<(StoneEffect, Vec<WoodChip>)> {
+        let (point, n, motion) = (aim.point, aim.normal, aim.incoming);
+        let Loose { parts, grains, freed, wear, lost } = loose;
         let mass = (rock.released_nanograms + lost + 500000) / 1000000;
         let gone = mass - rock.milligrams;
         let count = parts.len();
@@ -480,6 +514,9 @@ impl StoneDamage {
         Some((out, debris))
     }
 }
+
+/// What a blow has released, before it becomes chips.
+struct Loose { parts: Vec<Vec<i32>>, grains: mineral::Grains, freed: Vec<i32>, wear: Vec<Crack>, lost: i64 }
 
 pub mod mineral {
     use super::*;
@@ -1237,8 +1274,8 @@ pub mod mineral {
         }
         /// Measure cells that will probably be asked for, side by side. The
         /// result of each depends on the rock alone.
-        fn measure_ahead(&mut self, ids: impl Iterator<Item = i32>) {
-            let ids: Vec<i32> = ids.filter(|id| !self.grains.contains_key(id)).take(64).collect();
+        fn measure_ahead(&mut self, ids: impl Iterator<Item = i32>, most: usize) {
+            let ids: Vec<i32> = ids.filter(|id| !self.grains.contains_key(id)).take(most).collect();
             if ids.len() < 8 { return; }
             let mut batch = vec![Grain::default(); ids.len()];
             striped(&mut batch, min(8, ids.len() / 2), |i, grain| *grain = self.fresh(ids[i]));
@@ -1332,7 +1369,7 @@ pub mod mineral {
                 // Measure immutable geometry for a small batch of candidates
                 // ahead of it. No work, wear or page addresses change here.
                 if !PREVIEW && front.len() >= 16 && !self.grains.contains_key(&id) {
-                    self.measure_ahead(std::iter::once(id).chain(front.iter().map(|n| n.0.1)));
+                    self.measure_ahead(std::iter::once(id).chain(front.iter().map(|n| n.0.1)), 64);
                 }
                 let atom = *self.atom(id);
                 if atom.fill <= CONTACT { continue; }
@@ -1360,15 +1397,29 @@ pub mod mineral {
         /// Release severed islands, then divide everything into fragments.
         pub fn release_pieces(&mut self) -> Vec<Vec<i32>> {
             if self.freed.is_empty() { return vec![]; }
-            self.unsupported();
+            self.unsupported(&self.freed.clone());
+            self.pieces()
+        }
+        /// Release what only cells that are gone already still held.
+        pub fn release_around(&mut self, gone: &[i32]) -> Vec<Vec<i32>> {
+            // Most of a long section lies away from what is left.
+            let g = &self.r.grid;
+            let beside: Vec<i32> = gone.iter().copied().filter(|&id| (0..SIDES).any(|side| {
+                let q = g.step(g.base(id), side);
+                let next = g.find(q);
+                if next < 0 { g.inside(q) } else { self.present(next) }
+            })).collect();
+            self.measure_ahead(beside.iter().copied(), usize::MAX);
+            self.unsupported(&beside);
             self.pieces()
         }
         /// A fragment can be severed without being crushed. Search from every
         /// cell around the hole at once, the smallest search first. Searches
         /// that meet have found one piece. One that runs out of cells has
-        /// found an island, which is released. The last one left is the rock,
-        /// and of that only what lies near the hole was looked at.
-        fn unsupported(&mut self) {
+        /// found an island, which is released. The last one left is the rock
+        /// once it has grown larger than any of the islands. Of the rock only
+        /// what lies near the hole is looked at.
+        fn unsupported(&mut self, gone: &[i32]) {
             /// A piece that takes longer to walk over counts as held. That is
             /// about six kilograms. Larger ones part along a crack instead.
             const LIMIT: usize = 40000;
@@ -1377,8 +1428,7 @@ pub mod mineral {
             fn root(up: &mut [usize], mut i: usize) -> usize { while up[i] != i { up[i] = up[up[i]]; i = up[i]; } i }
             let mut all: Vec<Search> = vec![];
             let mut owner: FastMap<i32, usize> = FastMap::default();
-            for i in 0..self.freed.len() {
-                let id = self.freed[i];
+            for &id in gone {
                 let links = self.atom(id).links;
                 for side in 0..SIDES {
                     if links[side] <= CONTACT { continue; }
@@ -1391,10 +1441,11 @@ pub mod mineral {
             let mut up: Vec<usize> = (0..all.len()).collect();
             loop {
                 let going: Vec<usize> = (0..all.len()).filter(|&i| up[i] == i && !all[i].done).collect();
-                // A search is over when it is the only one. If the rock has
-                // been found already, even the last one has to run its course.
-                let known = (0..all.len()).any(|i| up[i] == i && all[i].heavy);
-                if going.len() + (known as usize) < 2 { break; }
+                // The last search is over once it has grown larger than any
+                // island. If the rock has been found already, even the last
+                // one has to run its course.
+                let most = (0..all.len()).filter(|&i| up[i] == i && all[i].done).map(|i| if all[i].heavy { usize::MAX } else { all[i].cells.len() }).max().unwrap_or(0);
+                if going.is_empty() || going.len() == 1 && all[going[0]].cells.len() > most { break; }
                 let least = going.iter().map(|&i| all[i].cells.len()).min().unwrap();
                 let mut front: Vec<(usize, i32, bool)> = vec![];
                 for i in going {
@@ -1408,7 +1459,7 @@ pub mod mineral {
                     else if late { front.extend(std::mem::take(&mut s.deep).into_iter().map(|id| (i, id, false))); }
                     else { s.done = true; }
                 }
-                self.measure_ahead(front.iter().filter(|f| !f.2).map(|f| f.1));
+                self.measure_ahead(front.iter().filter(|f| !f.2).map(|f| f.1), 4096);
                 for (i, id, deep) in front {
                     let mut i = root(&mut up, i);
                     let links = if deep { all[i].deep.push(id); None } else { Some(self.atom(id).links) };
